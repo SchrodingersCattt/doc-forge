@@ -531,7 +531,8 @@ def test_metadata_prototypes_can_preserve_direct_formatting(tmp_path: Path) -> N
     assert title.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert title.runs[0].font.name == "Georgia"  # Explicit font overrides the sample.
     assert title.runs[0].font.size.pt == 16
-    manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["rendering"]["preserve_metadata_prototypes"] is True
 
 
@@ -1704,7 +1705,8 @@ def test_opt_in_caption_samples_override_unused_builtin_caption_style(tmp_path: 
     cli_caption = next(p for p in Document(cli_output).paragraphs if p.text.startswith("Figure 1."))
     assert cli_caption.style.name == "Normal"
     assert all(run.font.size == Pt(10) for run in cli_caption.runs if run.text)
-    cli_manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    cli_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert cli_manifest["rendering"]["preserve_caption_prototypes"] is True
 
 

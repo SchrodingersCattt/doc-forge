@@ -65,9 +65,9 @@ Pipe-table alignment markers (`:---`, `:---:`, `---:`) are written on header and
 
 ## Assembly sidecars (#72)
 
-`md2docx --template` still writes `<stem>.manifest.json` and `<stem>.sha256` beside the DOCX when no destination flag is set. `--manifest-dir DIR` still moves only the manifest; the checksum stays beside the DOCX. `--sidecar-dir DIR` opts in to storing both sidecars in `DIR`. `--checksum-path FILE` opts in to a separate checksum file. The same three arguments are `manifest_dir`, `sidecar_dir`, and `checksum_path` on `write_assembly_sidecars`.
+`md2docx --template` now puts `<stem>.manifest.json` and `<stem>.sha256` in `_manifests/` within the DOCX output directory when no destination flag is set. Update paths in build scripts and in `--citation-base` references. To use the previous adjacent layout, pass `--sidecar-dir` with the DOCX's output directory. An explicit `--manifest-dir DIR` or `--checksum-path FILE` can still override just one path. The Python equivalents are `manifest_dir`, `sidecar_dir`, and `checksum_path` on `write_assembly_sidecars`.
 
-The checksum is the SHA-256 of the finished DOCX bytes, not of an intermediate package. After any external program rewrites that DOCX, call `refresh_assembly_sidecars` so the manifest digest and the checksum are replaced together. `docforge contract` still publishes both sidecars beside its DOCX. See [template roles and layout](template-layout.md).
+The checksum records the hash of the finished DOCX. With the default layout its filename is relative to the checksum and starts with `../`. After an external rewrite, `refresh_assembly_sidecars` looks in `_manifests/` first and falls back to existing adjacent sidecars. The `contract` and `deliver` bundle layouts continue to use adjacent per-document sidecars. [Template roles and layout](template-layout.md)
 
 ## Intentionally unchanged
 

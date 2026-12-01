@@ -162,8 +162,9 @@ def test_cli_v1_profile_and_audit_sidecars(fixture):
                                   "roles": {"body": {"word_style": "P1", "font": {"size_pt": 12}}}}), encoding="utf-8")
     assert main(["md2docx", str(source), "-o", str(output), "--template", str(template),
                  "--metadata", str(metadata), "--style", str(profile)]) == 0
-    assert output.with_suffix(".sha256").is_file()
-    assert output.with_suffix(".manifest.json").is_file()
+    receipts = output.parent / "_manifests"
+    assert (receipts / f"{output.stem}.sha256").is_file()
+    assert (receipts / f"{output.stem}.manifest.json").is_file()
     doc = Document(output)
     body = next(p for p in doc.paragraphs if p.text == "Body.")
     assert body.style.font.size.pt == 12

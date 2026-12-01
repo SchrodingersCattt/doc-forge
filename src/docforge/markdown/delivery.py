@@ -918,7 +918,17 @@ def deliver(profile: Mapping[str, Any] | Path | str, *, accept_revisions: bool =
             stage_output.parent.mkdir(parents=True, exist_ok=True)
             result: AssemblyResult = assemble_markdown_template(inputs, template_path=template, output=stage_output, metadata_path=metadata, bibliography_path=bibliography, citation_base_path=citation_base, force=True, **options)
             output_paragraphs = _stamp_output_paragraph_ids(stage_output, review)
-            stage_manifest, stage_checksum = write_assembly_sidecars(result, inputs=inputs, template_path=template, metadata_path=metadata, bibliography_path=bibliography, citation_base_path=citation_base, command=["docforge", "deliver", "--profile", source, *( ["--accept-revisions"] if accept_revisions else [] )])
+            stage_manifest, stage_checksum = write_assembly_sidecars(
+                result,
+                inputs=inputs,
+                template_path=template,
+                metadata_path=metadata,
+                bibliography_path=bibliography,
+                citation_base_path=citation_base,
+                command=["docforge", "deliver", "--profile", source,
+                         *(["--accept-revisions"] if accept_revisions else [])],
+                sidecar_dir=stage_output.parent,
+            )
             stage_manifests.append(stage_manifest)
             final_output = delivery_dir / output_rel
             final_manifest, final_checksum = final_output.with_suffix(".manifest.json"), final_output.with_suffix(".sha256")
