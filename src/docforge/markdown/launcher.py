@@ -1946,7 +1946,7 @@ def accept_docx_revisions(path: Path) -> None:
             node.getparent().remove(node)
             changed = True
         if name == "word/settings.xml":
-            for marker in list(root.xpath("//*[local-name()='trackRevisions']")):
+            for marker in list(root.xpath("//*[local-name()='trackRevisions' or local-name()='revisionView']")):
                 if marker.getparent() is not None:
                     marker.getparent().remove(marker)
                     changed = True
@@ -2002,7 +2002,7 @@ def remove_docx_comments(path: Path) -> None:
                     override.getparent().remove(override)
                     changed = True
         if name == "word/settings.xml":
-            for marker in list(root.xpath("//*[local-name()='trackRevisions']")):
+            for marker in list(root.xpath("//*[local-name()='trackRevisions' or local-name()='revisionView']")):
                 if marker.getparent() is not None:
                     marker.getparent().remove(marker)
                     changed = True
@@ -2043,7 +2043,7 @@ def verify_clean_review_state(path: Path) -> None:
         "cellMerge",
         "numberingChange",
     }
-    review_markers = {"commentRangeStart", "commentRangeEnd", "commentReference", "trackRevisions"}
+    review_markers = {"commentRangeStart", "commentRangeEnd", "commentReference", "trackRevisions", "revisionView"}
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         retained_parts = sorted(review_parts & names)
