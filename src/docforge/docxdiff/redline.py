@@ -2234,6 +2234,19 @@ def _strip_incomplete_header_footer_refs(root: etree._Element) -> None:
                 parent.remove(element)
 
 
+def _bare_drawing_paragraph(paragraph: etree._Element) -> bool:
+    """True when a paragraph holds one drawing and no text or extra objects."""
+    drawings = paragraph.findall(".//w:drawing", NS)
+    if len(drawings) != 1:
+        return False
+    if paragraph.findall(".//w:t", NS) or paragraph.findall(".//w:delText", NS):
+        return False
+    for local in ("bookmarkStart", "bookmarkEnd", "hyperlink", "fldSimple", "sectPr"):
+        if paragraph.findall(f".//w:{local}", NS):
+            return False
+    return True
+
+
 def _validate_package_relationships(package: Package) -> None:
     """Reject package-local relationship ids copied from another DOCX."""
     document = package.xml("word/document.xml")
@@ -2676,6 +2689,22 @@ def create_tracked_docx(
                     continue
                 # Atomic drawing revisions may retain baseline XML. Remap its
                 # package-local relationships before merging into the output.
+                if (
+                    old.drawing
+                    and new.drawing
+                    and not changed_drawing
+                    and _bare_drawing_paragraph(old.element)
+                    and _bare_drawing_paragraph(new.element)
+                ):
+                    # Identical image bytes in a figure-only paragraph: keep the
+                    # current paragraph whole. Word-level merging compares
+                    # relationship ids, so it would report an unchanged figure
+                    # as a deleted and an inserted image.
+                    children.append(copy.deepcopy(new.element))
+                    summary["matched"] += 1
+                    record("match", "identical-drawing", base_index, current_index,
+                           ratio=ratio, summary_key="matched")
+                    continue
                 children.append(
                     _merge_paragraph(
                         _carry_if_drawing(old.element, carry_base),
