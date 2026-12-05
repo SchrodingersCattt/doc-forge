@@ -2247,11 +2247,11 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
             i = j
             continue
 
-        # --- bare tabular (not wrapped in table/longtable) ---
-        if r"\begin{tabular" in line and r"\begin{table" not in line and r"\begin{longtable" not in line:
+        # --- bare tabular / tabular* (not tabularx; not wrapped in table/longtable) ---
+        if re.search(r"\\begin\{tabular\*?\}", line) and r"\begin{table" not in line and r"\begin{longtable" not in line:
             blk = line
             j = i + 1
-            while j < len(lines) and r"\end{tabular" not in blk:
+            while j < len(lines) and not re.search(r"\\end\{tabular\*?\}", blk):
                 blk += "\n" + lines[j]
                 j += 1
             rows, alignments = _parse_tabular_rows(blk)

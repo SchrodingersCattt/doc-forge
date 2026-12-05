@@ -226,3 +226,22 @@ Na & +1 \\
     table = next(block for block in loaded.document.blocks if block.kind == "table")
     assert _cell_alignments(table) == [["left", "right"], ["left", "right"]]
     assert r"\begin{tabular}{lr}" in render_latex(loaded.document)
+
+def test_tabularx_is_not_treated_as_bare_tabular(tmp_path: Path) -> None:
+    """tabularx is not a tabular/tabular* environment; do not emit w:tbl or fail validation."""
+
+    source = _write(
+        tmp_path,
+        "tabularx.tex",
+        r"""
+\begin{tabularx}{\textwidth}{lr}
+ion & charge \\
+Na & +1 \\
+\end{tabularx}
+""",
+    )
+    output = tmp_path / "tabularx.docx"
+    convert(source, output, force=True)
+    document = Document(output)
+    assert len(document.tables) == 0
+    assert _docx_w_jc(output) == []
