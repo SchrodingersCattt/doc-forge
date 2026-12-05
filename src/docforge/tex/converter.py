@@ -1229,15 +1229,65 @@ def _parse_table_cells(line: str) -> list[TableCell]:
     return cells
 
 
-def _parse_tabular_rows(body: str) -> list[list[TableCell]]:
-    m_begin = re.search(r"\\begin\{tabular\}", body)
-    m_end = re.search(r"\\end\{tabular\}", body)
+_COLUMN_ALIGNMENTS = {"l": "left", "c": "center", "r": "right"}
+_ALIGNMENT_TO_WD = {
+    "left": WD_ALIGN_PARAGRAPH.LEFT,
+    "center": WD_ALIGN_PARAGRAPH.CENTER,
+    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+}
+
+
+def _parse_column_alignments(spec: str) -> tuple[str, ...]:
+    """Extract ``l`` / ``c`` / ``r`` from a tabular preamble; ignore other tokens."""
+
+    alignments: list[str] = []
+    index = 0
+    while index < len(spec):
+        char = spec[index]
+        if char in _COLUMN_ALIGNMENTS:
+            alignments.append(_COLUMN_ALIGNMENTS[char])
+            index += 1
+            continue
+        if char == "|" or char.isspace():
+            index += 1
+            continue
+        if char in "pmb@!*><":
+            index += 1
+            while index < len(spec) and spec[index].isspace():
+                index += 1
+            if index < len(spec) and spec[index] in "{[":
+                opener = spec[index]
+                closer = "}" if opener == "{" else "]"
+                depth = 1
+                index += 1
+                while index < len(spec) and depth:
+                    if spec[index] == opener:
+                        depth += 1
+                    elif spec[index] == closer:
+                        depth -= 1
+                    index += 1
+            continue
+        index += 1
+    return tuple(alignments)
+
+
+def _parse_tabular_rows(body: str) -> tuple[list[list[TableCell]], tuple[str, ...]]:
+    m_begin = re.search(r"\\begin\{tabular\*?\}", body)
+    m_end = re.search(r"\\end\{tabular\*?\}", body)
+    alignments: tuple[str, ...] = ()
     if m_begin and m_end:
         start = m_begin.end()
         while start < len(body) and body[start].isspace():
             start += 1
+        if start < len(body) and body[start] == "[":
+            end = body.find("]", start + 1)
+            start = len(body) if end < 0 else end + 1
+            while start < len(body) and body[start].isspace():
+                start += 1
         if start < len(body) and body[start] == "{":
-            start = _find_matching_brace(body, start)
+            spec_end = _find_matching_brace(body, start)
+            alignments = _parse_column_alignments(body[start + 1:spec_end - 1])
+            start = spec_end
         inner = body[start:m_end.start()]
     else:
         inner = body
@@ -1254,8 +1304,7 @@ def _parse_tabular_rows(body: str) -> list[list[TableCell]]:
         cells = _parse_table_cells(line)
         if any(_cell_text(c).strip() for c in cells):
             rows.append(cells)
-    return rows
-
+    return rows, alignments
 
 def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     inner = body
@@ -1651,7 +1700,8 @@ def _set_table_column_widths(tbl, ncols: int, rows: list[list[TableCell]]):
 
 def add_table(doc: Document, rows: list[list[TableCell]], caption_tex: str | None,
               resolver: CitationResolver, extended: bool = False,
-              float_prefix: str = "", labels: list[str] | None = None):
+              float_prefix: str = "", labels: list[str] | None = None,
+              alignments: tuple[str, ...] | None = None):
     context=_context()
     if extended:
         context.ed_tbl_counter+=1
@@ -1715,11 +1765,12 @@ def add_table(doc: Document, rows: list[list[TableCell]], caption_tex: str | Non
             if is_indented_label:
                 cell_text = re.sub(r"^\s*(?:\\quad\s*)+", "", cell_text)
                 p.paragraph_format.left_indent = Cm(0.35)
-            p.alignment = (
-                WD_ALIGN_PARAGRAPH.LEFT
-                if cell_tex.colspan > 1 or is_indented_label
-                else WD_ALIGN_PARAGRAPH.CENTER
-            )
+            if cell_tex.colspan > 1 or is_indented_label:
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            elif alignments and j < len(alignments) and alignments[j] in _ALIGNMENT_TO_WD:
+                p.alignment = _ALIGNMENT_TO_WD[alignments[j]]
+            else:
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p.paragraph_format.first_line_indent = Cm(0)
             add_rich_text(p, cell_text, resolver, font_size=Pt(8), citations_superscript=False)
             if i < header_rows:
@@ -2196,6 +2247,27 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
             i = j
             continue
 
+        # --- bare tabular / tabular* (not tabularx; not wrapped in table/longtable) ---
+        if re.search(r"\\begin\{tabular\*?\}", line) and r"\begin{table" not in line and r"\begin{longtable" not in line:
+            blk = line
+            j = i + 1
+            while j < len(lines) and not re.search(r"\\end\{tabular\*?\}", blk):
+                blk += "\n" + lines[j]
+                j += 1
+            rows, alignments = _parse_tabular_rows(blk)
+            add_table(
+                doc,
+                rows,
+                None,
+                resolver,
+                extended=in_extended_data,
+                float_prefix=float_prefix,
+                labels=[],
+                alignments=alignments,
+            )
+            i = j
+            continue
+
         # --- table / longtable ---
         if r"\begin{table" in line or r"\begin{longtable" in line:
             is_lt = "longtable" in line
@@ -2206,7 +2278,11 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
                 blk += "\n" + lines[j]
                 j += 1
             caption_raw = _extract_braced_arg(blk, r"\caption")
-            rows = _parse_longtable_rows(blk) if is_lt else _parse_tabular_rows(blk)
+            if is_lt:
+                rows = _parse_longtable_rows(blk)
+                alignments: tuple[str, ...] = ()
+            else:
+                rows, alignments = _parse_tabular_rows(blk)
             table_labels = re.findall(r"\\label\{([^}]+)\}", blk)
             add_table(
                 doc,
@@ -2216,6 +2292,7 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
                 extended=in_extended_data,
                 float_prefix=float_prefix,
                 labels=table_labels,
+                alignments=alignments,
             )
             i = j
             continue
@@ -2380,7 +2457,16 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
         )
     expected_tables = len(re.findall(
         r"\\begin\{(?:table\*?|longtable)\}", primary_source
-    )) + len(re.findall(r"\\lstinputlisting\b", primary_source))
+    ))
+    # Bare tabular (no table/longtable wrapper) also becomes a Word table.
+    without_floats = re.sub(
+        r"\\begin\{(?:table\*?|longtable)\}.*?\\end\{(?:table\*?|longtable)\}",
+        "",
+        primary_source,
+        flags=re.DOTALL,
+    )
+    expected_tables += len(re.findall(r"\\begin\{tabular\*?\}", without_floats))
+    expected_tables += len(re.findall(r"\\lstinputlisting\b", primary_source))
     actual_tables = 0
     for table in root.findall("./w:body/w:tbl", DIFF_NS):
         rows = table.findall("./w:tr", DIFF_NS)

@@ -227,11 +227,17 @@ def _parse_body(text: str, filename: str, counter: _Counter, diagnostics: list[D
             if command == "begin":
                 flush()
                 env, after = _argument_after(text, index + len("\\begin"))
+                alignments: tuple[str, ...] = ()
                 if env.rstrip("*") == "tabular":
-                    after = _skip_tabular_spec(text, after)
+                    alignments, after = _read_tabular_spec(text, after)
                 body, end = _environment_body(text, after, env)
                 index = end
-                blocks.extend(_environment(env, body, filename, counter, diagnostics, references))
+                blocks.extend(
+                    _environment(
+                        env, body, filename, counter, diagnostics, references,
+                        alignments=alignments,
+                    )
+                )
                 continue
             if command in {"end", "maketitle", "tableofcontents"}:
                 flush()
@@ -263,8 +269,49 @@ def _argument_after(text: str, index: int) -> tuple[str, int]:
     return "", index
 
 
-def _skip_tabular_spec(text: str, index: int) -> int:
-    """Skip the optional position and the column specification after ``\\begin{tabular}``."""
+_COLUMN_ALIGNMENTS = {"l": "left", "c": "center", "r": "right"}
+
+
+def _parse_column_alignments(spec: str) -> tuple[str, ...]:
+    """Extract ``l`` / ``c`` / ``r`` alignments from a tabular preamble.
+
+    Vertical rules and other non-alignment preamble tokens (``|``, ``p{}``,
+    ``m{}``, ``b{}``, ``@{}``, ``!{}``, ``*{}``, ``>{}``, ``<{}``) are ignored.
+    """
+
+    alignments: list[str] = []
+    index = 0
+    while index < len(spec):
+        char = spec[index]
+        if char in _COLUMN_ALIGNMENTS:
+            alignments.append(_COLUMN_ALIGNMENTS[char])
+            index += 1
+            continue
+        if char == "|" or char.isspace():
+            index += 1
+            continue
+        if char in "pmb@!*><":
+            index += 1
+            while index < len(spec) and spec[index].isspace():
+                index += 1
+            if index < len(spec) and spec[index] in "{[":
+                opener = spec[index]
+                closer = "}" if opener == "{" else "]"
+                depth = 1
+                index += 1
+                while index < len(spec) and depth:
+                    if spec[index] == opener:
+                        depth += 1
+                    elif spec[index] == closer:
+                        depth -= 1
+                    index += 1
+            continue
+        index += 1
+    return tuple(alignments)
+
+
+def _read_tabular_spec(text: str, index: int) -> tuple[tuple[str, ...], int]:
+    """Read the optional position and column specification after ``\\begin{tabular}``."""
 
     while index < len(text) and text[index].isspace():
         index += 1
@@ -273,8 +320,17 @@ def _skip_tabular_spec(text: str, index: int) -> int:
         index = len(text) if end < 0 else end + 1
         while index < len(text) and text[index].isspace():
             index += 1
+    alignments: tuple[str, ...] = ()
     if index < len(text) and text[index] == "{":
-        _spec, index = _balanced(text, index)
+        spec, index = _balanced(text, index)
+        alignments = _parse_column_alignments(spec)
+    return alignments, index
+
+
+def _skip_tabular_spec(text: str, index: int) -> int:
+    """Skip the optional position and the column specification after ``\\begin{tabular}``."""
+
+    _alignments, index = _read_tabular_spec(text, index)
     return index
 
 
@@ -297,7 +353,16 @@ def _environment_body(text: str, index: int, env: str) -> tuple[str, int]:
     return text[index:], len(text)
 
 
-def _environment(env: str, body: str, filename: str, counter: _Counter, diagnostics: list[Diagnostic], references: list[Reference]) -> list[BlockNode]:
+def _environment(
+    env: str,
+    body: str,
+    filename: str,
+    counter: _Counter,
+    diagnostics: list[Diagnostic],
+    references: list[Reference],
+    *,
+    alignments: tuple[str, ...] = (),
+) -> list[BlockNode]:
     provenance = Provenance(filename)
     name = env.rstrip("*")
     if name in {"itemize", "enumerate"}:
@@ -325,19 +390,20 @@ def _environment(env: str, body: str, filename: str, counter: _Counter, diagnost
     if name == "verbatim" or name == "lstlisting":
         return [BlockNode(counter.next("b"), "code", attrs=(("language", ""), ("code", body.strip("\n"))), provenance=provenance)]
     if name == "tabular":
-        return [_tabular(body, provenance, counter)]
+        return [_tabular(body, provenance, counter, alignments)]
     if name == "figure":
         _note_float_labels(body, diagnostics)
         return [_figure(body, provenance, counter, diagnostics)]
     if name == "table":
         _note_float_labels(body, diagnostics)
         opened = re.search(r"\\begin\{tabular\*?\}", body)
+        table_alignments: tuple[str, ...] = ()
         if opened:
-            spec_end = _skip_tabular_spec(body, opened.end())
+            table_alignments, spec_end = _read_tabular_spec(body, opened.end())
             inner = _environment_body(body, spec_end, "tabular")[0]
         else:
             inner = body
-        tabular = _tabular(inner, provenance, counter)
+        tabular = _tabular(inner, provenance, counter, table_alignments)
         caption = _command_arg(body, "caption")
         children = [tabular]
         if caption:
@@ -350,7 +416,12 @@ def _environment(env: str, body: str, filename: str, counter: _Counter, diagnost
     return [BlockNode(counter.next("b"), "opaque", attrs=(("environment", env), ("tex", body.strip())), provenance=provenance)]
 
 
-def _tabular(body: str, provenance: Provenance, counter: _Counter) -> BlockNode:
+def _tabular(
+    body: str,
+    provenance: Provenance,
+    counter: _Counter,
+    alignments: tuple[str, ...] = (),
+) -> BlockNode:
     rows = []
     for raw in body.split("\\\\"):
         if not raw.strip() or raw.strip().startswith("\\hline"):
@@ -358,8 +429,19 @@ def _tabular(body: str, provenance: Provenance, counter: _Counter) -> BlockNode:
         if not raw.strip():
             continue
         cells = []
-        for cell in raw.split("&"):
-            cells.append(BlockNode(counter.next("b"), "table_cell", inlines=parse_latex_inlines(cell.strip()), provenance=provenance))
+        for index, cell in enumerate(raw.split("&")):
+            attrs = ()
+            if index < len(alignments) and alignments[index]:
+                attrs = (("alignment", alignments[index]),)
+            cells.append(
+                BlockNode(
+                    counter.next("b"),
+                    "table_cell",
+                    inlines=parse_latex_inlines(cell.strip()),
+                    attrs=attrs,
+                    provenance=provenance,
+                )
+            )
         rows.append(BlockNode(counter.next("b"), "table_row", children=tuple(cells), provenance=provenance))
     return BlockNode(counter.next("b"), "table", children=tuple(rows), provenance=provenance)
 
