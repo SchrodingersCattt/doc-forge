@@ -537,6 +537,29 @@ def _is_invisible_tex_line(line: str) -> bool:
     ))
 
 
+def _starts_macro_definition_block(line: str) -> bool:
+    """Return True for the opening line of a TeX-internal macro block."""
+    return bool(re.match(r"\\makeatletter\b", line.strip()))
+
+
+def _macro_definition_block_end(lines: list[str], start: int) -> int | None:
+    """Return the index just past the ``\\makeatother`` closing *start*.
+
+    Everything between ``\\makeatletter`` and ``\\makeatother`` exists to define
+    macros for TeX itself. It is never reader-facing text, and a ``\\def`` body
+    is not brace-balanced within one line, so emitting it leaks macro source
+    into the document. Returns None when the block is not closed, which leaves
+    the caller's normal handling in place rather than swallowing the rest of the
+    document.
+    """
+    if re.search(r"\\makeatother\b", lines[start]):
+        return start + 1
+    for index in range(start + 1, len(lines)):
+        if re.match(r"\\makeatother\b", lines[index].strip()):
+            return index + 1
+    return None
+
+
 def _strip_latex_comments(text: str) -> str:
     """Remove unescaped LaTeX line comments while preserving escaped percent signs."""
     placeholder = "\x00PERCENT\x00"
@@ -2349,6 +2372,11 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
         if re.match(r"\\(begin|end)\{(document|abstract)\}", line):
             i += 1
             continue
+        if _starts_macro_definition_block(line):
+            definition_end = _macro_definition_block_end(lines, i)
+            if definition_end is not None:
+                i = definition_end
+                continue
         if re.match(r"\\(bibliographystyle|usepackage|renewcommand|newcommand|setcounter)", line):
             i += 1
             continue

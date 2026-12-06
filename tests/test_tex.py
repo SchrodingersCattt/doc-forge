@@ -285,6 +285,28 @@ class TokenizeTests(unittest.TestCase):
     def test_relation_that_is_its_own_math_group_is_not_double_spaced(self) -> None:
         self.assertEqual(spans_to_plain(tokenize_tex(r"X $>$ A $\approx$ B")), "X > A ≈ B")
 
+    def test_named_operators_survive_conversion(self) -> None:
+        plain = spans_to_plain(tokenize_tex(r"$\ln x$, $\log y$, $\exp z$ and $\sin t$"))
+        self.assertEqual(plain, "lnx, logy, expz and sint")
+
+    def test_named_operator_inside_a_fraction_is_not_dropped(self) -> None:
+        plain = spans_to_plain(tokenize_tex(r"$\frac{\mathrm{d}\ln f}{\mathrm{d}\ln V}$"))
+        self.assertEqual(plain, "dlnf/dlnV")
+
+    def test_operator_names_do_not_shadow_longer_symbols(self) -> None:
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\infty$ and $\in$ and $\inf$")),
+            "∞ and ∈ and inf",
+        )
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\limsup a_n$ and $\liminf a_n$")),
+            "limsupan and liminfan",
+        )
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\tanh u$ and $\tan u$")),
+            "tanhu and tanu",
+        )
+
     def test_tokenize_tex_bold(self) -> None:
         spans = tokenize_tex(r"\textbf{bold}")
         self.assertTrue(spans[0].bold)
@@ -551,6 +573,37 @@ class LabelMapTests(unittest.TestCase):
         )
         text = "\n".join(paragraph.text for paragraph in document.paragraphs)
         self.assertIn("Equation 1", text)
+
+    def test_macro_definition_block_is_not_emitted_as_text(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \makeatletter
+        \newcommand{\name}[1]{\texttt{\expandafter\split@dot#1.\split@end}}
+        \def\split@dot#1.#2\split@end{%
+          #1%
+          \ifx\split@mark#2\split@mark\else
+            .\hspace{0pt}\split@dot#2\split@end
+          \fi}
+        \def\split@mark{\split@mark}
+        \makeatother
+        Visible text.
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "macro.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Visible text.", text)
+        for leaked in (
+            "makeatletter",
+            "makeatother",
+            "split@dot",
+            "split@end",
+            "split@mark",
+            "ifx",
+        ):
+            self.assertNotIn(leaked, text)
 
     def test_starred_display_does_not_shift_next_equation_number(self) -> None:
         source = r"""
