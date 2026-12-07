@@ -542,6 +542,46 @@ def _starts_macro_definition_block(line: str) -> bool:
     return bool(re.match(r"\\makeatletter\b", line.strip()))
 
 
+def _is_typesetting_wrapper(line: str) -> bool:
+    """Return True for a line that only sets type size, spacing or orientation.
+
+    These carry no text of their own. Left in the paragraph stream, the
+    tokenizer drops the command and leaves its bare argument behind, so
+    ``\\begin{landscape}`` reaches the reader as ``landscape`` and
+    ``\\setlength{\\tabcolsep}{5pt}`` as ``5pt``.
+
+    Only a line that is nothing but such a declaration is skipped. A line such
+    as ``\\noindent Some text.`` carries prose and must be kept.
+    """
+    stripped = line.strip()
+    environment = re.fullmatch(
+        r"\\(?:begin|end)\{([A-Za-z*]+)\}(?:\{[^{}]*\})?", stripped
+    )
+    if environment and environment.group(1).rstrip("*") in _WRAPPER_ENVIRONMENTS:
+        return True
+    return bool(_TYPESETTING_DECLARATION_RE.fullmatch(stripped))
+
+
+_WRAPPER_ENVIRONMENTS = frozenset({
+    "landscape",
+    "small",
+    "footnotesize",
+    "scriptsize",
+    "tiny",
+    "normalsize",
+    "singlespacing",
+    "onehalfspacing",
+    "doublespacing",
+    "spacing",
+})
+_TYPESETTING_DECLARATION_RE = re.compile(
+    r"\\(?:centering|raggedright|raggedleft|setlength|addtolength|linespread"
+    r"|small|footnotesize|scriptsize|tiny|normalsize|large|Large|LARGE|huge|Huge"
+    r"|vspace|hspace|clearpage|newpage|pagebreak)"
+    r"(?:\s*\{[^{}]*\}){0,2}\s*"
+)
+
+
 def _is_literal_listing(element) -> bool:
     """Return True for the table that carries a verbatim source listing.
 
@@ -1315,6 +1355,62 @@ def _parse_column_alignments(spec: str) -> tuple[str, ...]:
     return tuple(alignments)
 
 
+_STACKED_CELL_RE = re.compile(r"\\(?:shortstack|makecell)\*?(?:\[[^\]]*\])?\{")
+
+
+def _flatten_stacked_cells(text: str) -> str:
+    """Inline the content of a stacking cell macro.
+
+    ``\\shortstack{a\\\\b}`` stacks two lines inside one cell. A Word cell holds
+    the same text either way, so the wrapper is dropped and its row separators
+    become spaces. Leaving them in place would put a literal backslash in front
+    of the next token.
+    """
+    pieces: list[str] = []
+    index = 0
+    while True:
+        match = _STACKED_CELL_RE.search(text, index)
+        if match is None:
+            pieces.append(text[index:])
+            break
+        pieces.append(text[index : match.start()])
+        brace = match.end() - 1
+        end = _find_matching_brace(text, brace)
+        pieces.append(re.sub(r"\\\\", " ", text[brace + 1 : end - 1]))
+        index = end
+    return "".join(pieces)
+
+
+def _split_table_rows(text: str) -> list[str]:
+    """Split tabular source on ``\\\\`` at brace depth zero.
+
+    A row separator inside a brace group belongs to a cell macro such as
+    ``\\shortstack{a\\\\b}`` or ``\\makecell{...}``, which stacks lines inside one
+    cell. Splitting there breaks that cell apart and shifts every later cell of
+    the row into the wrong column.
+    """
+    text = _flatten_stacked_cells(text)
+    rows: list[str] = []
+    current: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and text.startswith("\\\\", index) and depth == 0:
+            rows.append("".join(current))
+            current = []
+            index += 2
+            continue
+        if char == "{" and (index == 0 or text[index - 1] != "\\"):
+            depth += 1
+        elif char == "}" and (index == 0 or text[index - 1] != "\\"):
+            depth = max(0, depth - 1)
+        current.append(char)
+        index += 1
+    rows.append("".join(current))
+    return [row.strip() for row in rows if row.strip()]
+
+
 def _parse_tabular_rows(body: str) -> tuple[list[list[TableCell]], tuple[str, ...]]:
     m_begin = re.search(r"\\begin\{tabular\*?\}", body)
     m_end = re.search(r"\\end\{tabular\*?\}", body)
@@ -1339,7 +1435,7 @@ def _parse_tabular_rows(body: str) -> tuple[list[list[TableCell]], tuple[str, ..
     inner = re.sub(r"\\toprule|\\midrule|\\bottomrule|\\hline", "", inner)
     inner = re.sub(r"\\centering", "", inner)
     inner = re.sub(r"\\label\{[^}]*\}", "", inner)
-    lines = [l.strip() for l in inner.split("\\\\") if l.strip()]
+    lines = _split_table_rows(inner)
     rows = []
     for line in lines:
         line = re.sub(r"\\(?:addlinespace|smallskip|medskip|bigskip)\b(?:\[[^\]]*\])?", "", line).strip()
@@ -1385,9 +1481,14 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     if m_endhead:
         inner = inner[m_endhead.end():]
 
-    # Remove footer markers
-    for tag in (r"\\endfoot", r"\\endlastfoot"):
-        inner = re.sub(tag, "", inner)
+    # Everything between \endhead and \endlastfoot defines the running footer.
+    # That is page furniture, such as a "continued" marker, not table data.
+    m_endlastfoot = re.search(r"\\endlastfoot", inner)
+    if m_endlastfoot:
+        inner = inner[m_endlastfoot.end():]
+    else:
+        for tag in (r"\\endfoot", r"\\endlastfoot"):
+            inner = re.sub(tag, "", inner)
 
     # Clean up table environment and formatting commands
     inner = re.sub(r"\\begin\{longtable\}\{(?:[^{}]|\{[^{}]*\})*\}", "", inner)
@@ -1407,7 +1508,7 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     # Parse first header rows
     rows = []
     if first_header.strip():
-        header_lines = [l.strip() for l in first_header.split("\\\\") if l.strip()]
+        header_lines = _split_table_rows(first_header)
         for line in header_lines:
             if line.startswith("%") or re.match(r"^\s*$", line):
                 continue
@@ -1416,7 +1517,7 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
                 rows.append(cells)
 
     # Parse data rows
-    lines = [l.strip() for l in inner.split("\\\\") if l.strip()]
+    lines = _split_table_rows(inner)
     for line in lines:
         if line.startswith("%") or re.match(r"^\s*$", line):
             continue
@@ -2398,6 +2499,9 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
             if definition_end is not None:
                 i = definition_end
                 continue
+        if _is_typesetting_wrapper(line):
+            i += 1
+            continue
         if re.match(r"\\(bibliographystyle|usepackage|renewcommand|newcommand|setcounter)", line):
             i += 1
             continue

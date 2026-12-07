@@ -673,6 +673,65 @@ class LabelMapTests(unittest.TestCase):
         ):
             self.assertNotIn(leaked, text)
 
+    def test_typesetting_wrappers_do_not_reach_the_document(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \begin{landscape}
+        \begin{small}
+        \setlength{\tabcolsep}{5pt}
+        Visible paragraph.
+        \end{small}
+        \end{landscape}
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "wrapper.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Visible paragraph.", text)
+        for leaked in ("landscape", "tabcolsep", "5pt", "setlength", "small"):
+            self.assertNotIn(leaked, text)
+
+    def test_declaration_sharing_a_line_with_prose_is_kept(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \noindent Prose on the same line.
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "inline.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Prose on the same line.", text)
+
+    def test_stacked_cell_macro_stays_in_one_cell(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \begin{table}
+        \begin{tabular}{ll}
+        \toprule
+        A & \shortstack{First\\Second} \\
+        \midrule
+        1 & 2 \\
+        \bottomrule
+        \end{tabular}
+        \end{table}
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "stacked.docx"
+            document = latex_to_docx(source, output=output)
+        tables = document.tables
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0].rows), 2)
+        header = [cell.text for cell in tables[0].rows[0].cells]
+        self.assertEqual(len(header), 2)
+        self.assertIn("First", header[1])
+        self.assertIn("Second", header[1])
+
     def test_starred_display_does_not_shift_next_equation_number(self) -> None:
         source = r"""
         \documentclass{article}
