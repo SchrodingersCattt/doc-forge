@@ -16,6 +16,7 @@ from docforge.docxdiff.redline import (
     _align_dp,
     _align_scored,
     _band_ratio_pairs,
+    _common_affix_lengths,
     _pair_ratio,
     _pair_ratios_sequential,
 )
@@ -129,3 +130,31 @@ def test_ratio_cache_round_trip_unchanged(tmp_path: Path) -> None:
     )
     assert plain == cold == warm
     assert cache.is_file()
+
+
+def _bookmarked_block(text: str, bookmark: str) -> Block:
+    paragraph = etree.Element(f"{{{W}}}p", nsmap={"w": W})
+    marker = etree.SubElement(paragraph, f"{{{W}}}bookmarkStart")
+    marker.set(f"{{{W}}}name", bookmark)
+    run = etree.SubElement(paragraph, f"{{{W}}}r")
+    etree.SubElement(run, f"{{{W}}}t").text = text
+    return Block(paragraph, "p", text, "Bibliography", False)
+
+
+def test_align_rejects_affix_match_for_conflicting_bookmarks() -> None:
+    wording = "Doe et al. Paper A."
+    base = [_bookmarked_block(wording, "ref_alpha"), _bookmarked_block(wording, "ref_gamma")]
+    current = [_bookmarked_block(wording, "ref_beta"), _bookmarked_block(wording, "ref_delta")]
+    assert _common_affix_lengths(base, current) == (0, 0)
+    ratios = _RatioTable(None)
+    full, _touched = _align_dp(base, current, ratios, width=None)
+    scored = _align_scored(base, current, ratios)
+    banded = _align(base, current, workers=1)
+    assert banded == scored
+    assert banded == full
+    assert banded == [
+        ("insert", None, 0),
+        ("insert", None, 1),
+        ("delete", 0, None),
+        ("delete", 1, None),
+    ]

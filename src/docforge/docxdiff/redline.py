@@ -713,29 +713,39 @@ def _exact_key(block: Block) -> tuple[str, bool, str] | None:
     return (block.kind, block.drawing, text)
 
 
+def _affix_pair_accepted(left: Block, right: Block) -> bool:
+    """Whether a leading or trailing pair can be stripped as a forced match.
+
+    An exact-key hit is not enough. ``_stable_block_label`` matches score 7.0,
+    and identical wording with conflicting ``ref_*`` bookmarks scores -8.0, so
+    a same-text pair can be a worse choice than two gaps. Empty-text blocks are
+    never stripped. Same-text ``_score`` paths do not need a ratio table.
+    """
+    left_key = _exact_key(left)
+    right_key = _exact_key(right)
+    if left_key is None or left_key != right_key:
+        return False
+    # Two gaps cost -2.70; only force a match when ``_score`` would accept it.
+    return _score(left, right) > -2.70
+
+
 def _common_affix_lengths(
     base: list[Block], current: list[Block]
 ) -> tuple[int, int]:
-    """Return exact-equal common prefix and suffix lengths.
+    """Return common prefix and suffix lengths that ``_score`` would accept.
 
-    When the leading (or trailing) blocks share the same exact key their match
-    score is maximal (6.0), so matching that corner and aligning the remainder
-    is always optimal for ``_score``. Empty-text blocks are never stripped.
+    Pairs must share an exact key and receive an accepted ``_score`` (without a
+    ratio table) so conflicting bibliography bookmarks cannot be forced into a
+    match. Empty-text blocks are never stripped.
     """
     prefix = 0
     limit = min(len(base), len(current))
-    while prefix < limit:
-        left = _exact_key(base[prefix])
-        right = _exact_key(current[prefix])
-        if left is None or left != right:
-            break
+    while prefix < limit and _affix_pair_accepted(base[prefix], current[prefix]):
         prefix += 1
     suffix = 0
-    while suffix < limit - prefix:
-        left = _exact_key(base[len(base) - 1 - suffix])
-        right = _exact_key(current[len(current) - 1 - suffix])
-        if left is None or left != right:
-            break
+    while suffix < limit - prefix and _affix_pair_accepted(
+        base[len(base) - 1 - suffix], current[len(current) - 1 - suffix]
+    ):
         suffix += 1
     return prefix, suffix
 
