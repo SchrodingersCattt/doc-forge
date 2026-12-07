@@ -221,6 +221,47 @@ class TokenizeTests(unittest.TestCase):
             summary = validate_docx_package(output, tex)
         self.assertEqual(summary["figures"], 1)
 
+    def test_straight_quotes_in_a_source_listing_do_not_fail_validation(self) -> None:
+        from docforge.tex.converter import add_listing_text, validate_docx_package
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            document = Document()
+            document.add_paragraph("Body prose with \u201cproper\u201d marks.")
+            add_listing_text(document, ['Never turn "low" into "high".'])
+            output = root / "record.docx"
+            document.save(str(output))
+            tex = root / "record.tex"
+            tex.write_text(
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "Body prose.\n"
+                "\\lstinputlisting{record.txt}\n"
+                "\\end{document}\n",
+                encoding="utf-8",
+            )
+            summary = validate_docx_package(output, tex)
+        self.assertIsInstance(summary, dict)
+
+    def test_straight_quote_in_prose_fails_validation(self) -> None:
+        from docforge.tex.converter import validate_docx_package
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = "\n".join([
+                r"\documentclass{article}",
+                r"\begin{document}",
+                r"\section*{Body}",
+                'Prose carrying a straight "quote" pair.',
+                r"\end{document}",
+            ])
+            tex = root / "main.tex"
+            tex.write_text(source, encoding="utf-8")
+            output = root / "main.docx"
+            latex_to_docx(source, output=output)
+            with self.assertRaises(ValueError):
+                validate_docx_package(output, tex)
+
     def test_starred_equations_do_not_shift_label_numbers(self) -> None:
         source = r"""
         \begin{equation*}x = 0\label{eq:unpublished}\end{equation*}

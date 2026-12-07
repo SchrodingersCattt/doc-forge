@@ -542,6 +542,27 @@ def _starts_macro_definition_block(line: str) -> bool:
     return bool(re.match(r"\\makeatletter\b", line.strip()))
 
 
+def _is_literal_listing(element) -> bool:
+    """Return True for the table that carries a verbatim source listing.
+
+    A listing reproduces a file byte for byte, so its punctuation is data rather
+    than authored prose, and the quotation-mark rule does not apply to it. The
+    listing table is the one whose every run is set in the monospaced face, which
+    distinguishes it from a data table that merely contains some code-valued
+    cells.
+    """
+    if element.tag != f"{{{DIFF_W}}}tbl":
+        return False
+    runs = element.findall(f".//{{{DIFF_W}}}r")
+    if not runs:
+        return False
+    for run in runs:
+        fonts = run.find(f"./{{{DIFF_W}}}rPr/{{{DIFF_W}}}rFonts")
+        if fonts is None or fonts.get(f"{{{DIFF_W}}}ascii") != FONT_MONO:
+            return False
+    return True
+
+
 def _macro_definition_block_end(lines: list[str], start: int) -> int | None:
     """Return the index just past the ``\\makeatother`` closing *start*.
 
@@ -2428,8 +2449,16 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
 
     document = Document(str(path))
     root = _accepted_revision_view(Package.load(path).xml("word/document.xml"))
+    blocks = _blocks(root)[1]
     visible = "\n".join(
-        visible_text(block.element, "final") for block in _blocks(root)[1]
+        visible_text(block.element, "final") for block in blocks
+    )
+    # Prose carries the quotation-mark rule; a verbatim listing is a transcript
+    # and its punctuation is data.
+    prose = "\n".join(
+        visible_text(block.element, "final")
+        for block in blocks
+        if not _is_literal_listing(block.element)
     )
     normalized_visible = re.sub(r"\s+", " ", visible).strip()
 
@@ -2464,7 +2493,7 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
     leak = _LATEX_LEAK_RE.search(visible)
     if leak:
         raise ValueError(f"LaTeX command leaked into DOCX: {leak.group(0)}")
-    quote_errors = unpaired_quote_errors(visible)
+    quote_errors = unpaired_quote_errors(prose)
     if quote_errors:
         raise ValueError("unpaired quotation marks in DOCX: " + "; ".join(quote_errors[:3]))
     if r"\bibliography{" in primary_source and "References" not in visible:
