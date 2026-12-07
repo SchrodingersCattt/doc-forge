@@ -24,6 +24,10 @@ from docforge.tex.converter import (
     latex_to_docx,
 )
 
+# TeX separates a named operator from its operand, and the tokenizer carries
+# that as a thin space because ordinary spaces are discarded in math mode.
+THIN_SPACE = "\u2009"
+
 TEX_DOC = r"""
 \section{Introduction}
 A molecule with $\alpha$ and $x_i^{2}$ and \textbf{bold} text.
@@ -287,11 +291,34 @@ class TokenizeTests(unittest.TestCase):
 
     def test_named_operators_survive_conversion(self) -> None:
         plain = spans_to_plain(tokenize_tex(r"$\ln x$, $\log y$, $\exp z$ and $\sin t$"))
-        self.assertEqual(plain, "lnx, logy, expz and sint")
+        self.assertEqual(
+            plain,
+            f"ln{THIN_SPACE}x, log{THIN_SPACE}y, exp{THIN_SPACE}z and sin{THIN_SPACE}t",
+        )
+
+    def test_named_operator_is_upright(self) -> None:
+        spans = tokenize_tex(r"$\ln x$")
+        operator = [span for span in spans if "ln" in span.text]
+        self.assertTrue(operator)
+        self.assertFalse(operator[0].italic)
+        greek = tokenize_tex(r"$\alpha x$")
+        self.assertTrue(all(span.italic for span in greek if span.text))
 
     def test_named_operator_inside_a_fraction_is_not_dropped(self) -> None:
         plain = spans_to_plain(tokenize_tex(r"$\frac{\mathrm{d}\ln f}{\mathrm{d}\ln V}$"))
-        self.assertEqual(plain, "dlnf/dlnV")
+        self.assertEqual(
+            plain,
+            f"d{THIN_SPACE}ln{THIN_SPACE}f/d{THIN_SPACE}ln{THIN_SPACE}V",
+        )
+
+    def test_operator_spacing_drops_before_a_script_and_at_a_boundary(self) -> None:
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\log_{10} N$")), "log10N")
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\lim_{x}$")), "limx")
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\ln$")), "ln")
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\ln$, $\log y$")),
+            f"ln, log{THIN_SPACE}y",
+        )
 
     def test_operator_names_do_not_shadow_longer_symbols(self) -> None:
         self.assertEqual(
@@ -300,11 +327,11 @@ class TokenizeTests(unittest.TestCase):
         )
         self.assertEqual(
             spans_to_plain(tokenize_tex(r"$\limsup a_n$ and $\liminf a_n$")),
-            "limsupan and liminfan",
+            f"lim sup{THIN_SPACE}an and lim inf{THIN_SPACE}an",
         )
         self.assertEqual(
             spans_to_plain(tokenize_tex(r"$\tanh u$ and $\tan u$")),
-            "tanhu and tanu",
+            f"tanh{THIN_SPACE}u and tan{THIN_SPACE}u",
         )
 
     def test_tokenize_tex_bold(self) -> None:

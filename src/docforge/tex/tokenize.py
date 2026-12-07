@@ -74,11 +74,16 @@ GREEK = {
     r"\to": "→",
     r"\rightarrow": "→",
     r"\longrightarrow": "⟶",
-    # Named operators are words rather than symbols, and TeX sets them upright.
-    # Every operator a document uses has to be listed here. _preprocess
-    # substitutes this table before the span parser runs, and the parser drops
-    # a command it does not recognise, so a missing entry silently deletes the
-    # operator and changes what the exported formula says.
+}
+
+# Named operators are words rather than symbols, and TeX sets them upright and
+# separates them from the following operand. _preprocess substitutes each one as
+# \mathrm{name} plus a thin space, which the span parser renders roman and keeps
+# apart from the next symbol. An operator missing from this table is dropped by
+# the span parser, which silently changes what the formula says, so the table
+# has to be complete. The substitution runs before GREEK because a shorter
+# symbol name would otherwise eat into a longer operator name.
+_OPERATOR_NAMES = {
     r"\gcd": "gcd",
     r"\arg": "arg",
     r"\max": "max",
@@ -112,6 +117,31 @@ GREEK = {
     r"\Pr": "Pr",
     r"\bmod": "mod",
 }
+
+# An operator takes its spacing unless a script attaches to it, the math span
+# ends, punctuation follows, or the operator closes the text. Without the guard
+# a span such as $\ln$ would leave a space in front of the comma that follows it
+# in the sentence. The substitution itself is never skipped, because an operator
+# left in place is dropped by the span parser.
+_OPERATOR_RE = re.compile(
+    "(?P<op>"
+    + "|".join(re.escape(cmd) for cmd in sorted(_OPERATOR_NAMES, key=len, reverse=True))
+    + r")(?![A-Za-z])"
+)
+_OPERATOR_NO_SPACE_AFTER = frozenset("_^$}],);:.!?")
+_OPERATOR_GLUED_BEFORE = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789}"
+)
+
+
+def _operator_replacement(match: re.Match[str]) -> str:
+    name = _OPERATOR_NAMES[match.group("op")]
+    before = match.string[match.start() - 1 : match.start()] if match.start() else ""
+    following = match.string[match.end() : match.end() + 1]
+    lead = "\u2009" if before in _OPERATOR_GLUED_BEFORE else ""
+    tail = "" if following == "" or following in _OPERATOR_NO_SPACE_AFTER else "\u2009"
+    return f"{lead}\\mathrm{{{name}}}{tail}"
+
 
 # Relations take a space on each side. TeX inserts that space and then
 # discards the author's spaces, so a converter that drops math spaces
@@ -958,6 +988,7 @@ def _preprocess(
     s = re.sub(r"\\left\s*([(\[|.])", r"\1", s)
     s = re.sub(r"\\right\s*([)\]|.])", r"\1", s)
     s = re.sub(r"\\mathbb\{R\}", "ℝ", s)
+    s = _OPERATOR_RE.sub(_operator_replacement, s)
     for cmd, uni in sorted(GREEK.items(), key=lambda item: len(item[0]), reverse=True):
         s = s.replace(cmd, uni)
     s = re.sub(r"\\binom\{([^}]*)\}\{([^}]*)\}", r"C(\1,\2)", s)
