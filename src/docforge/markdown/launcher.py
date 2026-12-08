@@ -1586,6 +1586,18 @@ def verify_image_relationships(path: Path) -> None:
             raise RuntimeError(f"Generated DOCX contains an unresolved image relationship: {rid}")
 
 
+def verify_hyperlink_relationships(path: Path) -> None:
+    """Require every external hyperlink in the saved package to resolve."""
+    check = Document(str(path))
+    for link in check._element.iter(qn("w:hyperlink")):
+        rid = link.get(qn("r:id"))
+        if not rid:
+            continue
+        relationship = check.part.rels.get(rid)
+        if relationship is None or relationship.reltype != RT.HYPERLINK:
+            raise RuntimeError(f"Generated DOCX contains an unresolved hyperlink relationship: {rid}")
+
+
 def render_blocks_to_doc(
     blocks: Iterable[Block],
     *,
@@ -1826,6 +1838,23 @@ def remap_image_relationships(element, source: DocumentType, target: DocumentTyp
             raise ValueError(f"Generated image has an invalid relationship: {old_rid}")
         new_rid, _ = target.part.get_or_add_image(BytesIO(source_rel.target_part.blob))
         blip.set(qn("r:embed"), new_rid)
+
+
+def remap_hyperlink_relationships(element, source: DocumentType, target: DocumentType) -> None:
+    """Point cloned hyperlinks at the target package's own relationships.
+
+    Inline Markdown is first rendered into a scratch document whose
+    relationships do not exist in the assembled package, so each external link
+    is re-created against the target part.
+    """
+    for link in element.iter(qn("w:hyperlink")):
+        old_rid = link.get(qn("r:id"))
+        if not old_rid:
+            continue
+        source_rel = source.part.rels.get(old_rid)
+        if source_rel is None or source_rel.reltype != RT.HYPERLINK or not source_rel.is_external:
+            continue
+        link.set(qn("r:id"), target.part.relate_to(source_rel.target_ref, RT.HYPERLINK, is_external=True))
 
 
 def remap_heading_style_ids(element, target: DocumentType) -> None:

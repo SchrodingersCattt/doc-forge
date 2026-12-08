@@ -11,6 +11,7 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Pt, RGBColor
 from PIL import Image
 from docforge.cli import build_parser, main
@@ -65,6 +66,31 @@ def test_template_writer_materializes_canonical_inline_atoms(tmp_path: Path) -> 
     assert paragraph.text == "A\tB\nC and a_b"
     assert "<w:tab" in paragraph._p.xml
     assert "<w:br" in paragraph._p.xml
+
+
+def test_template_writer_emits_resolvable_external_hyperlinks(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text(
+        "# TITLE\n\nA title\n\n# DATA AND SOFTWARE AVAILABILITY\n\n"
+        "Code at [the repository](https://example.org/code).\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / "source.md"
+    source.write_text("Body cites [a dataset](https://example.org/data).\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    assemble_markdown_template([source], template_path=template, output=output, metadata_path=metadata)
+
+    document = Document(output)
+    links = list(document._element.iter(qn("w:hyperlink")))
+    targets = []
+    for link in links:
+        relationship = document.part.rels.get(link.get(qn("r:id")))
+        assert relationship is not None and relationship.reltype == RT.HYPERLINK
+        assert relationship.is_external
+        targets.append(relationship.target_ref)
+    assert sorted(targets) == ["https://example.org/code", "https://example.org/data"]
 
 
 def test_figure_groups_consume_emphasized_caption_and_ignore_filename_alt():
