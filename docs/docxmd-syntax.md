@@ -181,6 +181,14 @@ the `ascii` font anyway. Spans nest outermost first:
 revision, link, span, highlight, underline, strike, bold, italic,
 superscript/subscript.
 
+A link becomes a `w:hyperlink` with an external relationship to its URL, and
+adjacent runs that carry the same URL share one hyperlink element. No
+hyperlink character style is applied, so the visible text keeps the
+surrounding run formatting instead of turning blue and underlined, which is
+what a print delivery usually wants. Assembly re-creates each relationship
+against the target package, so links survive the scratch documents used for
+paragraph prototypes.
+
 The characters `\ * < { } |` are always escaped with a backslash, and doubled
 `==` and `~~` are escaped too. Leading or trailing spaces of a paragraph are
 written as `&#32;`. A paragraph that would start like a heading or an

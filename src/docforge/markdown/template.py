@@ -59,10 +59,12 @@ from .launcher import (
     convert_unicode_scripts_in_docx,
     normalize_document_typography,
     parse_markdown,
+    remap_hyperlink_relationships,
     remap_image_relationships,
     remove_docx_comments,
     render_blocks_to_doc,
     verify_clean_review_state,
+    verify_hyperlink_relationships,
     verify_image_relationships,
     verify_navigation_headings,
 )
@@ -846,6 +848,7 @@ def _new_paragraph(
             for direct in list(properties.findall(qn("w:" + tag))):
                 properties.remove(direct)
     _override_run_fonts(element, font_family, east_asia_font)
+    remap_hyperlink_relationships(element, temporary, document)
     return element
 
 
@@ -1217,6 +1220,7 @@ def _clone_body(blocks: Iterable[Block], target: DocumentType, styles: Mapping[s
             continue
         clone = copy.deepcopy(child)
         remap_image_relationships(clone, source, target)
+        remap_hyperlink_relationships(clone, source, target)
         _remap_styles(clone, source, target)
         _add_body_style(clone, styles["body"])
         _fit_tables(clone, body_width)
@@ -2327,6 +2331,7 @@ def verify_template_output(
 ) -> dict[str, object]:
     verify_navigation_headings(path)
     verify_image_relationships(path)
+    verify_hyperlink_relationships(path)
     verify_clean_review_state(path)
     _verify_images(path)
     with zipfile.ZipFile(path) as archive:
