@@ -54,6 +54,7 @@ GREEK = {
     r"\infty": "∞",
     r"\ell": "ℓ",
     r"\circ": "°",
+    r"\prime": "′",
     r"\deg": "°",
     r"\AA": "Å",
     r"\star": "★",
@@ -76,6 +77,11 @@ GREEK = {
     r"\to": "→",
     r"\rightarrow": "→",
     r"\longrightarrow": "⟶",
+}
+
+MATH_FUNCTIONS = {
+    "arccos", "arcsin", "arctan", "cos", "cosh", "cot", "coth",
+    "csc", "exp", "ln", "log", "sec", "sin", "sinh", "tan", "tanh",
 }
 
 # Relations take a space on each side. TeX inserts that space and then
@@ -270,6 +276,28 @@ def tokenize_tex(raw: str, resolve_ref: Callable[[str], str] | None = None) -> l
                             color=color,
                             hl="yellow",
                         )
+                        i = brace_end
+                        continue
+                    if cmd[1:] in MATH_FUNCTIONS:
+                        before = "\u2009" if i > 0 and s[i - 1].isalnum() else ""
+                        after = "\u2009" if cmd == r"\ln" or s[cmd_end:].lstrip()[:1].isalnum() else ""
+                        _emit(
+                            before + cmd[1:] + after,
+                            bold=bold,
+                            italic=False,
+                            superscript=sup,
+                            subscript=sub,
+                            color=color,
+                            highlight=hl,
+                        )
+                        i = cmd_end
+                        continue
+                    if cmd == r"\hat" and cmd_end < len(s) and s[cmd_end] == "{":
+                        brace_end = _find_matching_brace(s, cmd_end)
+                        first = len(spans)
+                        _parse_math(s[cmd_end + 1 : brace_end - 1], bold=bold, sup=sup, sub=sub, color=color, hl=hl)
+                        if len(spans) > first:
+                            spans[-1].text += "\u0302"
                         i = brace_end
                         continue
                     if cmd in SPACED_RELATIONS:
@@ -767,9 +795,6 @@ def _preprocess(s: str, resolve_ref: Callable[[str], str] | None = None) -> str:
         lambda match: script_capitals[match.group(1) or match.group(2)],
         s,
     )
-    # An inline natural-log operator is upright text. Leaving it as an
-    # unknown control sequence silently discarded it from Word runs.
-    s = re.sub(r"\\ln\b", lambda _: r"\mathrm{ln}" + "\u2009", s)
     s = re.sub(r"\\binom\{([^}]*)\}\{([^}]*)\}", r"C(\1,\2)", s)
     return s
 

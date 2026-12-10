@@ -153,6 +153,44 @@ class OmmlTests(unittest.TestCase):
         self.assertTrue(any("f\u0305" in run.text and run.bold for run in paragraph.runs))
         self.assertTrue(any(run.text == "i" and run.font.subscript for run in paragraph.runs))
 
+    def test_inline_math_preserves_functions_accents_and_primes_in_word_xml(self) -> None:
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        from lxml import etree
+
+        document = render_blocks_to_doc([
+            Block("paragraph", r"Angles use $\theta_i=\arccos|\hat{\mathbf{n}}_i\cdot\hat{\mathbf{n}}_0|$."),
+            Block("paragraph", r"Other terms include $a\ln(2)$, $\sin(x)$, and $c^{\prime *}$."),
+        ])
+        artifact = BytesIO()
+        document.save(artifact)
+        with ZipFile(artifact) as bundle:
+            root = etree.fromstring(bundle.read("word/document.xml"))
+        w = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        runs = root.xpath("//w:r", namespaces=w)
+
+        def run_text(run):
+            return "".join(run.xpath("w:t/text()", namespaces=w)).strip()
+
+        for function in ("arccos", "ln", "sin"):
+            (operator,) = [run for run in runs if function in run_text(run)]
+            self.assertIn(
+                operator.xpath("w:rPr/w:i/@w:val", namespaces=w),
+                ([], ["0"], ["false"]),
+            )
+        vectors = [run for run in runs if run_text(run) == "n\u0302"]
+        self.assertEqual(len(vectors), 2)
+        self.assertTrue(all(run.xpath("w:rPr/w:b", namespaces=w) for run in vectors))
+        self.assertIn(
+            "\u2032",
+            "".join(
+                run_text(run)
+                for run in runs
+                if run.xpath("w:rPr/w:vertAlign/@w:val", namespaces=w) == ["superscript"]
+            ),
+        )
+
     def test_inline_math_spaces_binary_operators(self) -> None:
         document = render_blocks_to_doc(
             [Block("paragraph", r"$\tau=t-t_{\mathrm{chem}}$ and $E=-mR$.")]

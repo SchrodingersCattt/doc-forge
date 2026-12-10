@@ -446,9 +446,8 @@ def append_inline_math(
         run.bold = bold_default or span.bold
         run.italic = span.italic
         set_run_font(run, size=size)
-        if any(character in MATH_SCRIPT_CAPITALS for character in text):
-            # Times New Roman lacks mathematical script capitals; explicitly
-            # use a math font so Word and LibreOffice do not render blanks.
+        if any(character in MATH_SCRIPT_CAPITALS + "\u0302" for character in text):
+            # Use a math font for script capitals and combining vector hats.
             run.font.name = "Cambria Math"
         # Explicit baseline is required. Omitting vertAlign lets Word keep the
         # previous subscript position on a following delimiter such as ")" or "]".
