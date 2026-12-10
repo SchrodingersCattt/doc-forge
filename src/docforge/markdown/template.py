@@ -582,6 +582,9 @@ def _override_run_size(element, points: float) -> None:
 
 def _remove_run_emphasis(element, *, preserve_math: bool = False) -> None:
     for properties in element.iter(qn("w:rPr")):
+        if preserve_math and properties.find(qn("w:vertAlign")) is not None:
+            # The inline math renderer gives every run explicit baseline/script placement.
+            continue
         tags = ("b", "bCs") if preserve_math else ("b", "bCs", "i", "iCs")
         for tag in tags:
             for node in list(properties.findall(qn("w:" + tag))):
@@ -589,7 +592,7 @@ def _remove_run_emphasis(element, *, preserve_math: bool = False) -> None:
 
 
 def _format_caption_runs(element, points: float = 10) -> None:
-    """Apply 10 pt roman caption text and bold only the leading label run."""
+    """Apply caption sizing and bold the leading label while preserving math styles."""
     _remove_run_emphasis(element, preserve_math=True)
     _override_run_size(element, points)
     first = next(

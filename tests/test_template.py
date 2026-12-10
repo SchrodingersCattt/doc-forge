@@ -888,7 +888,8 @@ def test_caption_preserves_inline_math_italics_and_superscripts(tmp_path: Path) 
     metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
     source = tmp_path / "source.md"
     source.write_text(
-        "![Figure 1](source.png)\n\nFigure 1. The $f^{+}$ response.\n",
+        r"![Figure 1](source.png)" "\n\n"
+        r"Figure 1. The $f^{+}$ response along $\hat{\mathbf{n}}_i$." "\n",
         encoding="utf-8",
     )
     output = tmp_path / "output.docx"
@@ -900,6 +901,9 @@ def test_caption_preserves_inline_math_italics_and_superscripts(tmp_path: Path) 
     sign_run = next(run for run in caption.runs if run.text == "+")
     assert f_run.italic is True
     assert sign_run.font.superscript is True
+    normal = next(run for run in caption.runs if run.text == "n\u0302")
+    assert normal.bold is True
+    assert normal.italic is True
 
 
 def test_no_title_strips_level_one_and_generated_reference_heading(tmp_path: Path) -> None:
