@@ -290,6 +290,23 @@ def build_parser() -> argparse.ArgumentParser:
     style.add_argument("paths", nargs="*", type=Path)
     style.add_argument("--config", type=Path, required=True)
     style.add_argument("--baseline", type=Path)
+    evidence = gate_sub.add_parser(
+        "evidence",
+        help="Report numbers and DOIs that are absent from the source pack (an occurrence check, not claim verification)",
+        description=(
+            "Report each number and DOI in DRAFT that does not occur in the source pack. This is an occurrence "
+            "check, not claim verification: a pass means every checked value occurs somewhere in the sources, "
+            "nothing more."
+        ),
+    )
+    evidence.add_argument("draft", type=Path)
+    evidence.add_argument("--sources", type=Path, action="append", required=True, help="Source text file or directory; repeatable; the draft itself is never read as a source")
+    evidence.add_argument("--config", type=Path, help="JSON config: placeholder, units, years, reference_labels")
+    evidence.add_argument("--repair", action="store_true", help="Also write a copy with unattested values replaced (requires --output; still exits 1)")
+    evidence.add_argument("-o", "--output", type=Path, help="Path for the repaired copy (only with --repair; must not be the draft, a source file, or the config)")
+    figures = gate_sub.add_parser("figures", help="Check a figure manifest against exported bytes")
+    figures.add_argument("manifest", type=Path)
+    figures.add_argument("--root", type=Path, default=None, help="Directory manifest paths are relative to (default: the manifest's directory)")
 
     pipeline = sub.add_parser("pipeline", help="Run a versioned, auditable document pipeline spec")
     pipeline.add_argument("spec", type=Path, help="JSON (or optional YAML) docforge.pipeline.v1 spec")
@@ -343,6 +360,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_evidence_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject inconsistent ``gate evidence`` options as usage errors (exit 2)."""
+
+    if args.output is not None and not args.repair:
+        parser.error("gate evidence: --output requires --repair")
+    if args.repair and args.output is None:
+        parser.error("gate evidence: --repair requires --output")
+    from ..gates.evidence import _evidence_path_error
+
+    problem = _evidence_path_error(args.draft, args.sources, args.output if args.repair else None, args.config)
+    if problem:
+        parser.error(f"gate evidence: {problem}")
+
+
 def _preflight_docx(*paths: Path | None) -> None:
     """Reject non-DOCX sources before an exporter creates any directories."""
 
@@ -358,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     args = parser.parse_args(raw_argv)
     args._command_argv = ["docforge", *raw_argv]
+    if args.command == "gate" and args.gate_kind == "evidence":
+        _check_evidence_args(parser, args)
     try:
         if args.command == "md2docx":
             return _cmd_md2docx(args)
@@ -983,6 +1016,32 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         for finding in findings:
             print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
         return 1 if findings else 0
+    if args.gate_kind == "evidence":
+        from ..gates import load_evidence_config, read_sources, repair_unattested
+        from ..gates.evidence import _publish_repaired, read_text_strict, select_source_files
+
+        config = load_evidence_config(args.config)
+        draft = read_text_strict(args.draft)
+        files, skipped = select_source_files(args.sources, exclude=[args.draft, *([args.output] if args.repair else [])])
+        for path in skipped:
+            print(f"note: {path}: not read as a source (it is the draft or the repair output)", file=sys.stderr)
+        repaired, findings = repair_unattested(draft, read_sources(files), path=str(args.draft), config=config)
+        for finding in findings:
+            print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
+        if args.repair:
+            _publish_repaired(args.output, repaired)
+            print(args.output)
+        return 1 if findings else 0
+    if args.gate_kind == "figures":
+        import json
+        from ..gates import check_figure_freshness
+
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
+        root = args.root if args.root is not None else args.manifest.parent
+        issues = check_figure_freshness(manifest, root)
+        for issue in issues:
+            print(issue, file=sys.stderr)
+        return 1 if issues else 0
     raise ValueError(f"Unknown gate: {args.gate_kind}")
 
 

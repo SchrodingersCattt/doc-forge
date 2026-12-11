@@ -41,6 +41,8 @@ Details are in `docforge <command> --help`.
 - `slides` — write an editable PPTX from a JSON list of titles and bullets; see [docs/slides.md](docs/slides.md)
 - `check` — check a DOCX
 - `gate abbr`, `gate references`, `gate style` — source checks from a JSON config
+- `gate evidence` — report numbers and DOIs that are absent from a supplied source pack. It checks that values occur in the sources, not that claims are true. `--repair -o FILE` also writes a copy with a placeholder. See [docs/gates.md](docs/gates.md)
+- `gate figures` — check a path and sha256 manifest against exported figure bytes; see [docs/gates.md](docs/gates.md)
 - `pipeline` — run a `docforge.pipeline.v1` spec; see [docs/pipeline.md](docs/pipeline.md)
 - `convert`, `restyle`, `audit` — semantic conversion, DOCX restyle, and package audit; see [docs/migration.md](docs/migration.md)
 
@@ -71,6 +73,8 @@ docforge contract main.md -o main.docx --template template.docx \
 
 docforge gate abbr main.tex si.tex --config gates.json --project paper
 docforge gate references --root . --config reference-gate.json
+docforge gate evidence draft.md --sources sources/
+docforge gate figures figures/manifest.json
 
 docforge pipeline pipeline.json --workspace . --output-dir dist
 ```
@@ -141,7 +145,7 @@ Abbreviation lists stay in configuration:
 }
 ```
 
-`docforge gate abbr` reports an abbreviation that is undefined or used once. `docforge gate style` checks the rules in its config and can compare them with a baseline. `docforge gate references` checks TeX figure and table labels from its config.
+`docforge gate abbr` reports an abbreviation that is undefined or used once. `docforge gate style` checks the rules in its config and can compare them with a baseline. `docforge gate references` checks TeX figure and table labels from its config. `docforge gate evidence` and `docforge gate figures` are described in [docs/gates.md](docs/gates.md).
 
 ## Library layout
 
