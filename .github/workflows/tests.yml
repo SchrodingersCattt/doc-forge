@@ -76,7 +76,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/pandoc.deb" "$PANDOC_DEB_URL"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "$RUNNER_TEMP/pandoc.deb" libreoffice-writer-nogui fonts-liberation
+            "$RUNNER_TEMP/pandoc.deb" libreoffice-writer-nogui libreoffice-math-nogui fonts-liberation
           test "$(pandoc --version | head -n 1)" = "pandoc $PANDOC_VERSION"
           soffice --version
 
