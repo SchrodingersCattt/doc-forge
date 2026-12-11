@@ -1765,40 +1765,6 @@ def set_cell_run_font_only(cell, font_name: str) -> None:
             fonts.attrib.pop(qn(f"w:{attribute}"), None)
 
 
-def find_abstract_value_cell(doc: DocumentType, label: str):
-    """Return the retained template cell paired with an abstract row label."""
-    for table in doc.tables:
-        row = next(
-            (item for item in table.rows if normalize_text(item.cells[0].text) == normalize_text(label)),
-            None,
-        )
-        if row is not None:
-            return row.cells[1]
-    raise ValueError(f"Could not locate abstract field in template: {label}")
-
-
-def verify_english_abstract_font(doc: DocumentType) -> None:
-    """Require explicit Times New Roman in every textual English-abstract run."""
-    cell = find_abstract_value_cell(doc, "英文摘要")
-    textual_runs = [
-        run
-        for run in cell._tc.iter(qn("w:r"))
-        if any((node.text or "") for tag in ("w:t", "w:delText") for node in run.iter(qn(tag)))
-    ]
-    if not textual_runs:
-        raise RuntimeError("English abstract contains no text runs")
-    expected = "Times New Roman"
-    for run in textual_runs:
-        properties = run.find(qn("w:rPr"))
-        fonts = properties.find(qn("w:rFonts")) if properties is not None else None
-        values = {
-            attribute: fonts.get(qn(f"w:{attribute}")) if fonts is not None else None
-            for attribute in ("ascii", "hAnsi", "eastAsia", "cs")
-        }
-        if any(value != expected for value in values.values()):
-            raise RuntimeError(f"English abstract run has incorrect font slots: {values}")
-
-
 def find_body_index(body, text: str) -> int:
     target = normalize_text(text)
     for index, child in enumerate(body.iterchildren()):
@@ -1883,14 +1849,22 @@ def replace_report_and_resume(
     template: DocumentType,
     generated: DocumentType,
     *,
-    start_marker: str = "报告正文",
-    end_markers: tuple[str, ...] = ("依托单位推荐意见", "依托单位：中山大学", "附件信息"),
+    start_marker: str,
+    end_markers: tuple[str, ...],
 ) -> None:
     """Splice generated body blocks between marker paragraphs in the template.
 
-    The default markers keep the historical zero-argument call working.
-    Pass ``start_marker`` and ``end_markers`` for any other template.
+    The template body from the paragraph whose text equals ``start_marker``
+    up to, but not including, the first later paragraph matching one of
+    ``end_markers`` is replaced by the generated body. Both markers are
+    required: the template's section labels belong to the caller.
     """
+    if not start_marker.strip():
+        raise ValueError("start_marker must be a non-empty paragraph text")
+    if isinstance(end_markers, str):
+        raise TypeError("end_markers must be a sequence of paragraph texts, not a string")
+    if not any(marker.strip() for marker in end_markers):
+        raise ValueError("end_markers must contain at least one non-empty paragraph text")
     body = template._element.body
     start = find_body_index(body, start_marker)
     end = find_body_index_after(body, start, end_markers)
@@ -2089,41 +2063,3 @@ def verify_clean_review_state(path: Path) -> None:
                     retained_nodes.append((name, local))
         if retained_nodes:
             raise RuntimeError(f"Clean DOCX retained review nodes: {retained_nodes[:20]}")
-
-
-def verify_retained_metadata(
-    doc: DocumentType,
-    metadata: dict[str, str],
-    chinese: str,
-    english: str,
-    title: str,
-) -> None:
-    """Fail generation if retained basic-information or abstract fields were lost."""
-    retained_text = "\n".join(
-        cell.text
-        for table in doc.tables
-        for row in table.rows
-        for cell in row.cells
-    )
-    required = {
-        "项目名称": title,
-        "姓名": metadata.get("姓名", ""),
-        "性别": metadata.get("性别", ""),
-        "出生年月": metadata.get("出生年月", ""),
-        "民族": metadata.get("民族", ""),
-        "国别/地区": metadata.get("国别/地区", ""),
-        "博士入学年份": metadata.get("博士入学年份", ""),
-        "博士类别": metadata.get("博士类别", ""),
-        "博士年级": metadata.get("博士年级", ""),
-        "专业": metadata.get("专业", ""),
-        "英文名称": metadata.get("英文名称", ""),
-        "申请代码1": metadata.get("申请代码1", ""),
-        "研究方向": metadata.get("研究方向", ""),
-        "中文关键词": metadata.get("中文关键词", ""),
-        "英文关键词": metadata.get("英文关键词", ""),
-        "中文摘要": chinese,
-        "英文摘要": english,
-    }
-    missing = [label for label, value in required.items() if not value or value not in retained_text]
-    if missing:
-        raise RuntimeError(f"Generated DOCX lost retained metadata fields: {', '.join(missing)}")
