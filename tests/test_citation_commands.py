@@ -320,6 +320,77 @@ def test_tex_to_docx_unsupported_citation_command_blocks_error_policy(tmp_path: 
     assert "latex.unsupported_command" in {item.code for item in caught.value.diagnostics}
 
 
+_SI_BIB = "".join(
+    f"@article{{{key},\n  author = {{Alpha, A.}},\n  title = {{Title}},\n  year = {{2020}}\n}}\n"
+    for key in ("KeyA", "KeyB")
+)
+
+
+def _main_and_si(tmp_path: Path, si_body: str, main_body: str = r"Text cites\cite{KeyA}.") -> tuple[Path, Path, Path]:
+    main = tmp_path / "main.tex"
+    main.write_text(_tex_without_bibliography(main_body), encoding="utf-8")
+    si = tmp_path / "si.tex"
+    si.write_text(_tex_without_bibliography(si_body), encoding="utf-8")
+    bib = tmp_path / "ref.bib"
+    bib.write_text(_SI_BIB, encoding="utf-8")
+    return main, si, bib
+
+
+@pytest.mark.parametrize(
+    ("target", "si_body", "main_body"),
+    [
+        ("main", r"Text cites\cite{Missing}.", r"Text cites\cite{KeyA}."),
+        ("si", r"Text cites\mainref{KeyA}.", r"Text cites\cite{KeyA}."),
+        ("si", r"Text cites\cite{KeyB}.", r"Text cites\cite{KeyA}."),
+        # The SI output does not contain the main text, so its losses do not apply.
+        ("si", r"Text cites\cite{KeyB}.", r"Text by \citet{KeyA}."),
+    ],
+)
+def test_tex_to_docx_strict_publishes_resolved_citations_for_each_target(
+    tmp_path: Path, target: str, si_body: str, main_body: str,
+) -> None:
+    main, si, bib = _main_and_si(tmp_path, si_body, main_body)
+    output = tmp_path / "out.docx"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = convert(main, output, force=True, si=si, bib=bib, target=target, loss_policy="error")
+    assert output.exists()
+    assert not [item for item in result.loss_report.diagnostics if is_loss(item)]
+
+
+@pytest.mark.parametrize(
+    ("si_body", "code", "detail"),
+    [
+        (r"Text cites\cite{Missing}.", "citation.unresolved", ("key", "Missing")),
+        # convert passes no inherited main-text numbers, so tex2docx lists a
+        # \mainref key only when it is in the bibliography.
+        (r"Text cites\mainref{Missing}.", "citation.unresolved", ("key", "Missing")),
+        (r"Text by \citet{KeyB}.", "latex.unsupported_command", ("command", "citet")),
+    ],
+)
+def test_tex_to_docx_strict_refuses_si_citation_losses(
+    tmp_path: Path, si_body: str, code: str, detail: tuple[str, str],
+) -> None:
+    main, si, bib = _main_and_si(tmp_path, si_body)
+    output = tmp_path / "si.docx"
+    with pytest.raises(ConversionError) as caught:
+        convert(main, output, force=True, si=si, bib=bib, target="si", loss_policy="error")
+    assert caught.value.code == "LOSS_POLICY"
+    found = [item for item in caught.value.diagnostics if item.code == code]
+    assert [item.details.get(detail[0]) for item in found] == [detail[1]]
+    assert not output.exists()
+
+
+def test_tex_to_docx_warn_publishes_and_reports_si_missing_key(tmp_path: Path) -> None:
+    main, si, bib = _main_and_si(tmp_path, r"Text cites\cite{KeyB} and \cite{Missing}.")
+    output = tmp_path / "si.docx"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = convert(main, output, force=True, si=si, bib=bib, target="si", loss_policy="warn")
+    assert output.exists()
+    assert [item["key"] for item in _losses(result)["citation.unresolved"]] == ["Missing"]
+
+
 def test_markdown_reader_reports_unsupported_citation_commands(tmp_path: Path) -> None:
     source = tmp_path / "in.md"
     source.write_text(

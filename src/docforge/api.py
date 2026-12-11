@@ -300,16 +300,17 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
         run_tex2docx,
         tex2docx_citation_findings,
         tex2docx_namespace,
+        tex2docx_rendered_source,
     )
 
-    loaded = read(source, fidelity="semantic", loss_policy=policy)
+    # Read the file the renderer writes: for target="si" that is the SI file.
+    rendered = source if source_format == "markdown" else tex2docx_rendered_source(source, si, target)
+    loaded = read(rendered, fidelity="semantic", loss_policy=policy)
     # The legacy renderer, not the reader, decides which citations resolve.
     if source_format == "markdown":
         renderer_findings = md2docx_citation_findings(loaded.document)
-    elif target == "main":
-        renderer_findings = tex2docx_citation_findings(loaded.document, bib)
     else:
-        renderer_findings = ()
+        renderer_findings = tex2docx_citation_findings(loaded.document, bib)
     diagnostics = loaded.diagnostics + renderer_findings
     ensure_publishable(LossReport(policy, diagnostics))
     if style is None:

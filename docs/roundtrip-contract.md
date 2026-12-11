@@ -107,9 +107,16 @@ category `loss`). `loss_policy=error` therefore refuses to publish, and
   DOCX, use legacy `md2docx`, which has no bibliography input. Every
   distinct citation token is one diagnostic (detail `token`, such as
   `\citep{k1}`).
-- LaTeX to DOCX through `tex2docx` (`target="main"`) reports each cited key
-  that is not in `bib`, or every key when no `bib` is given (detail `key`).
-  `tex2docx` prints a number for such a key but has no reference entry.
+- LaTeX to DOCX through `tex2docx` reports each cited key that is not in
+  `bib`, or every key when no `bib` is given (detail `key`). `tex2docx`
+  prints a number for such a key but has no reference entry. This applies to
+  `target="main"` and `target="si"`. For `target="si"`, `convert` reads and
+  checks the file that `tex2docx` renders, the `si` file. Its read
+  diagnostics, including unsupported citation commands, go on the report;
+  the main file's do not. `convert` does not pass inherited main-text numbers
+  to `tex2docx`, so `\mainref` in the SI file gets an `S` number like `\cite`
+  and needs its key in `bib`. Whether the main file cites the key does not
+  matter.
 
 ### Citation command attribute
 

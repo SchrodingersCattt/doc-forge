@@ -166,9 +166,7 @@ def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
     validate_output_path(args.output)
     if args.output.exists() and not args.force:
         raise FileExistsError(f"Output exists; pass --force to overwrite: {args.output}")
-    source = args.main if args.target == "main" else args.si
-    if source is None:
-        raise ValueError("--target si requires --si")
+    source = tex2docx_rendered_source(args.main, args.si, args.target)
 
     def build(path: Path) -> None:
         convert_files(
@@ -219,12 +217,28 @@ def md2docx_citation_findings(document) -> tuple:
     )
 
 
+def tex2docx_rendered_source(main: Path, si: Path | None, target: str) -> Path:
+    """The TeX file ``tex2docx`` renders: ``main``, or ``si`` for ``target="si"``."""
+
+    source = main if target == "main" else si
+    if source is None:
+        raise ValueError("--target si requires --si")
+    return Path(source)
+
+
 def tex2docx_citation_findings(document, bib: Path | None) -> tuple:
     """Citation keys that ``tex2docx`` numbers but cannot list.
 
-    ``tex2docx`` numbers every cited key. A key missing from ``bib`` (every
-    key when no bibliography is given) gets a number with no reference entry.
-    Each such key is one ``citation.unresolved`` loss.
+    ``document`` is the semantic read of the rendered file (see
+    :func:`tex2docx_rendered_source`). ``tex2docx`` numbers every cited key.
+    A key missing from ``bib`` (every key when no bibliography is given) gets
+    a number with no reference entry. Each such key is one
+    ``citation.unresolved`` loss.
+
+    This holds for a supplement as well. ``run_tex2docx`` passes no inherited
+    main-text numbers, so ``\\mainref`` in the supplement is numbered in the
+    supplement's own ``S`` domain like ``\\cite`` and is listed only when its
+    key is in ``bib``. Whether the main text cites the key does not matter.
     """
 
     from ..tex.bib import parse_bib
@@ -323,5 +337,5 @@ def tex2docx_namespace(
 
 __all__ = [
     "md2docx_citation_findings", "md2docx_namespace", "run_md2docx", "run_tex2docx",
-    "tex2docx_citation_findings", "tex2docx_namespace",
+    "tex2docx_citation_findings", "tex2docx_namespace", "tex2docx_rendered_source",
 ]
