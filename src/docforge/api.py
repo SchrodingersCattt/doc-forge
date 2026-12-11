@@ -293,16 +293,31 @@ def _patch_findings(summary: dict[str, int | str]) -> tuple[Diagnostic, ...]:
 
 
 def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str, force: bool, style, title, si, bib, target: str) -> WriteResult:
-    from .adapters.legacy import md2docx_namespace, run_md2docx, run_tex2docx, tex2docx_namespace
+    from .adapters.legacy import (
+        md2docx_citation_findings,
+        md2docx_namespace,
+        run_md2docx,
+        run_tex2docx,
+        tex2docx_citation_findings,
+        tex2docx_namespace,
+    )
 
     loaded = read(source, fidelity="semantic", loss_policy=policy)
-    ensure_publishable(LossReport(policy, loaded.diagnostics))
+    # The legacy renderer, not the reader, decides which citations resolve.
+    if source_format == "markdown":
+        renderer_findings = md2docx_citation_findings(loaded.document)
+    elif target == "main":
+        renderer_findings = tex2docx_citation_findings(loaded.document, bib)
+    else:
+        renderer_findings = ()
+    diagnostics = loaded.diagnostics + renderer_findings
+    ensure_publishable(LossReport(policy, diagnostics))
     if style is None:
         if source_format == "markdown":
             run_md2docx(md2docx_namespace(source, output, force=force, title=title), echo=False)
         else:
             run_tex2docx(tex2docx_namespace(source, output, si=si, bib=bib, target=target, force=force), echo=False)
-        return WriteResult(output, "REBUILD", LossReport(policy, loaded.diagnostics), audit(output))
+        return WriteResult(output, "REBUILD", LossReport(policy, diagnostics), audit(output))
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="docforge-style-") as directory:
@@ -311,9 +326,10 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
             run_md2docx(md2docx_namespace(source, staged, force=True, title=title), echo=False)
         else:
             run_tex2docx(tex2docx_namespace(source, staged, si=si, bib=bib, target=target, force=True), echo=False)
-        return restyle(
+        result = restyle(
             staged, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
         )
+    return replace(result, loss_report=LossReport(policy, diagnostics + result.loss_report.diagnostics))
 
 
 def _write_semantic(
@@ -341,6 +357,10 @@ def _write_semantic(
     else:
         raise ConversionError("unsupported target format", code="UNSUPPORTED_FORMAT")
     plan = replace(plan, origin=origin)
+    if target == "docx":
+        from .adapters.legacy import md2docx_citation_findings
+
+        diagnostics = diagnostics + md2docx_citation_findings(document)
     report = LossReport(policy, diagnostics + plan.loss_report.diagnostics, plan.loss_report.dropped)
     ensure_publishable(report)
     if target == "docx":
@@ -357,9 +377,12 @@ def _write_semantic(
                 return WriteResult(output, "REBUILD", report, audit(output))
             interim = Path(directory) / "interim.docx"
             run_md2docx(md2docx_namespace(staged, interim, force=True), echo=False)
-            return restyle(
+            result = restyle(
                 interim, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
             )
+        return replace(result, loss_report=LossReport(
+            policy, report.diagnostics + result.loss_report.diagnostics, report.dropped,
+        ))
     writer = MarkdownWriter() if target == "markdown" else LatexWriter()
     result = writer.write(replace_plan_report(plan, report), output)
     return WriteResult(result.output, "REBUILD", report, result.validation)

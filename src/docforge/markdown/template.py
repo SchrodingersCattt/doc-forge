@@ -37,6 +37,8 @@ from ..bibliography import BibliographyEntry, CitationResolver, format_entry, lo
 from .inline import is_caption, key as inline_key, render as render_inline
 from .blocks import Block
 from .prototypes import has_clean_direct_bold_run, numbered_bold_prototypes
+from ..latex_syntax import CITATION_COMMANDS, split_citation_keys, unsupported_citation_commands
+from ..latex_syntax import CITATION_RE as _COMMAND_CITATION_RE
 from .citations import (
     CITATION_RE,
     CitationStyle,
@@ -307,16 +309,87 @@ def _load_citation_base(path: Path) -> dict[str, int]:
     return result
 
 
+_INLINE_CODE_RE = re.compile(r"`[^`]*`")
+
+
+def _citation_uses(blocks: Iterable[Block]) -> tuple[tuple[str, bool], ...]:
+    """``(key, inherited)`` for every citation, in source order, once per pair.
+
+    ``inherited`` is the command's flag in
+    :data:`docforge.latex_syntax.CITATION_COMMANDS`: ``True`` for
+    ``\\mainref``, ``False`` for ``\\cite`` and ``\\citep``.
+    """
+
+    found: dict[tuple[str, bool], None] = {}
+    for block in blocks:
+        for text in _block_texts(block):
+            for match in _COMMAND_CITATION_RE.finditer(text):
+                inherited = CITATION_COMMANDS[match.group("command")].inherited
+                for key in split_citation_keys(match.group("keys")):
+                    found.setdefault((key, inherited), None)
+    return tuple(found)
+
+
+def _reject_unsupported_citations(blocks: Iterable[Block]) -> None:
+    """Refuse citation-like commands that template assembly cannot number.
+
+    ``\\citet``, ``\\citep[p.~5]{k}`` and similar would otherwise be
+    printed as literal text in the assembled DOCX. Code spans and code or
+    equation blocks are literal by intent and are not checked.
+    """
+
+    found: dict[str, None] = {}
+    for block in blocks:
+        if block.kind in {"code", "equation", "opaque"}:
+            continue
+        for text in _block_texts(block):
+            for command in unsupported_citation_commands(_INLINE_CODE_RE.sub("", text)):
+                found.setdefault(command, None)
+    if found:
+        commands = ", ".join("\\" + command for command in found)
+        raise ValueError(
+            f"Unsupported citation command(s): {commands}; "
+            "use \\cite, \\citep, or \\mainref with a braced key list"
+        )
+
+
 def _citation_plan(
-    cited: Sequence[str], bibliography: Mapping[str, str | BibliographyEntry], base: Mapping[str, int] | None,
-    *, numbering: str = "first-citation"
-) -> tuple[tuple[str, ...], dict[str, str | int]]:
+    cited: Sequence[tuple[str, bool]], bibliography: Mapping[str, str | BibliographyEntry],
+    base: Mapping[str, int] | None, *, numbering: str = "first-citation"
+) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
+    """Number citations the way ``tex2docx`` does.
+
+    ``cited`` comes from :func:`_citation_uses`. An inherited command
+    (``\\mainref``) uses the number from ``base`` when the key has one.
+    Every other citation, including ``\\cite`` of a key that is in ``base``,
+    gets the document's own number (``S1``, ``S2`` ... when a base is given).
+
+    Returns ``(used, mapping, inherited)``. ``mapping`` is one number per key
+    for the manifest and the reference list: the local number when the key
+    has one, otherwise the inherited number. ``inherited`` holds the base
+    numbers used by inherited commands.
+    """
+
     entries = {
         key: value if isinstance(value, BibliographyEntry) else BibliographyEntry.from_mapping(key, value)
         for key, value in bibliography.items()
     }
     resolver = CitationResolver(entries, numbering=numbering, strict=True)
-    return resolver.plan(cited, inherited_numbers=base, numbering=numbering)
+    resolver.validate(key for key, _ in cited)
+    inherited: dict[str, int] = {}
+    local: list[str] = []
+    for key, from_main in cited:
+        if from_main and base and key in base:
+            inherited.setdefault(key, base[key])
+        else:
+            local.append(key)
+    local_used, local_mapping = resolver.plan(
+        local, inherited_numbers={}, local_prefix="S" if base else "", numbering=numbering,
+    )
+    inherited_only = tuple(key for key in inherited if key not in local_mapping)
+    mapping: dict[str, str | int] = {key: inherited[key] for key in inherited_only}
+    mapping.update(local_mapping)
+    return inherited_only + local_used, mapping, inherited
 
 
 def _extract_abstract(blocks: Iterable[Block]) -> tuple[str, tuple[Block, ...]]:
@@ -2663,11 +2736,19 @@ def assemble_markdown_template(
     missing = sorted(set(cited) - set(bibliography))
     if missing:
         raise ValueError(f"Unknown citation key(s): {', '.join(missing)}")
+    _reject_unsupported_citations(blocks)
     citation_base = _load_citation_base(citation_base_path) if citation_base_path else None
-    used, mapping = _citation_plan(
-        cited, bibliography_entries, citation_base, numbering=citation_numbering
+    used, mapping, inherited_citations = _citation_plan(
+        _citation_uses(blocks), bibliography_entries, citation_base, numbering=citation_numbering
     )
-    rendered = _replace_block_citations(blocks, mapping, citation_style)
+    rendered = _replace_block_citations(blocks, mapping, citation_style, inherited=inherited_citations)
+    if citation_base is not None:
+        # From here on ``citation_base`` holds only the keys that keep their
+        # inherited number and are not numbered locally. The reference list
+        # and role checks below list every other used key as a local entry.
+        citation_base = {
+            key: number for key, number in inherited_citations.items() if mapping[key] == number
+        }
     abstract, body_blocks = _extract_abstract(rendered)
     keywords = tuple(block for block in body_blocks if block.kind == "keywords")
     body_blocks = tuple(block for block in body_blocks if block.kind != "keywords")

@@ -18,7 +18,8 @@ from typing import Iterable, Mapping
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
-from ..latex_syntax import citation_pattern, split_citation_keys
+from ..latex_syntax import CITATION_COMMANDS, citation_pattern, split_citation_keys
+from ..latex_syntax import CITATION_RE as _COMMAND_RE
 from .blocks import Block
 
 # Group 1 is the comma-separated key list.
@@ -101,19 +102,45 @@ def format_citation_labels(labels: Iterable[str | int]) -> str:
     return ",".join(ranges)
 
 
-def _citation_keys(cluster: str) -> list[str]:
-    keys: list[str] = []
-    for group in CITATION_RE.findall(cluster):
-        keys.extend(split_citation_keys(group))
-    return keys
+def _cluster_labels(
+    cluster: str, mapping: Mapping[str, str | int], inherited: Mapping[str, str | int] | None
+) -> list[str | int]:
+    labels: list[str | int] = []
+    missing: list[str] = []
+    for token in _COMMAND_RE.finditer(cluster):
+        from_main = inherited is not None and CITATION_COMMANDS[token.group("command")].inherited
+        for key in split_citation_keys(token.group("keys")):
+            if from_main and key in inherited:
+                labels.append(inherited[key])
+            elif key in mapping:
+                labels.append(mapping[key])
+            else:
+                missing.append(key)
+    if missing:
+        raise ValueError(f"Unknown citation key(s): {', '.join(missing)}")
+    return labels
 
 
-def replace_citations(text: str, mapping: Mapping[str, str | int], style: CitationStyle) -> str:
+def replace_citations(
+    text: str,
+    mapping: Mapping[str, str | int],
+    style: CitationStyle,
+    *,
+    inherited: Mapping[str, str | int] | None = None,
+) -> str:
     """Replace one citation or a run of adjacent citations.
 
     Adjacent ``\\cite`` commands are one cluster. Their numbers are sorted
     and consecutive values become an en-dash range, including when the
     Markdown wrote each key as its own command.
+
+    ``mapping`` holds the document's own numbers. ``inherited`` holds numbers
+    from a companion document (a citation base). It applies only to
+    commands marked ``inherited`` in
+    :data:`docforge.latex_syntax.CITATION_COMMANDS` (``\\mainref``), and
+    only to keys it contains. ``\\cite`` and ``\\citep`` always use
+    ``mapping``, as in ``tex2docx``. Without ``inherited`` every command uses
+    ``mapping``.
 
     A citation-like command outside the supported table (``\\citet``), or a
     supported one with a star or an optional argument, is left in the text.
@@ -128,25 +155,28 @@ def replace_citations(text: str, mapping: Mapping[str, str | int], style: Citati
     )
 
     def replace(match: re.Match[str]) -> str:
-        keys = _citation_keys(match.group(0))
-        missing = [key for key in keys if key not in mapping]
-        if missing:
-            raise ValueError(f"Unknown citation key(s): {', '.join(missing)}")
-        label = format_citation_labels(mapping[key] for key in keys)
+        label = format_citation_labels(_cluster_labels(match.group(0), mapping, inherited))
         return style.embed(label)
 
     return re.sub(cluster, replace, text)
 
 
 def replace_block_citations(
-    blocks: Iterable[Block], mapping: Mapping[str, str | int], style: CitationStyle
+    blocks: Iterable[Block],
+    mapping: Mapping[str, str | int],
+    style: CitationStyle,
+    *,
+    inherited: Mapping[str, str | int] | None = None,
 ) -> tuple[Block, ...]:
     return tuple(
         Block(
             kind=block.kind,
-            text=replace_citations(block.text, mapping, style),
+            text=replace_citations(block.text, mapping, style, inherited=inherited),
             level=block.level,
-            rows=tuple(tuple(replace_citations(value, mapping, style) for value in row) for row in block.rows),
+            rows=tuple(
+                tuple(replace_citations(value, mapping, style, inherited=inherited) for value in row)
+                for row in block.rows
+            ),
             language=block.language,
             path=block.path,
             options=block.options,

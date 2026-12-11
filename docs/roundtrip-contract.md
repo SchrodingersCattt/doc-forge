@@ -86,17 +86,48 @@ arguments (`\citep[p.~5]{k}`).
   the semantic reader models is rendered by `tex2docx`, including
   `\underline`, `\textsubscript`, and `\mathit`. A command that `tex2docx`
   drops is therefore also on the semantic loss report.
-- Markdown written to DOCX through the shared inline renderer warns when a
-  citation would be printed verbatim. `citation.unresolved` covers a supported
-  token that no bibliography replaced, such as on the legacy no-template
-  `md2docx` path. `citation.unsupported_command` covers an unsupported
-  citation command on any path.
+- The semantic Markdown reader reports such a command as
+  `citation.unsupported_command` (category `loss`, detail `command`). The
+  tree keeps it only as text, so every writer would print it literally.
+  Code spans and math are not checked.
+- Template-backed Markdown refuses such a command with a `ValueError`
+  before it writes the DOCX, as it does for an unknown key. Code spans and
+  code or equation blocks are not checked.
+- Markdown written to DOCX through the shared inline renderer also warns when
+  a citation would be printed verbatim (`citation.unresolved`,
+  `citation.unsupported_command` `UserWarning`s). The warning is an extra
+  signal; `convert` and `write` report the same cases as diagnostics.
 
-Known gap: legacy no-template `md2docx` has no bibliography input. It prints
-citation tokens verbatim, and `convert` still returns a clean loss report for
-that case. The warning above is the only signal.
-`tests/test_citation_commands.py` holds an expected-failure test for the
-target behaviour.
+`convert` and `write` to DOCX report the citations that the chosen renderer
+cannot resolve as `citation.unresolved` diagnostics (severity `warning`,
+category `loss`). `loss_policy=error` therefore refuses to publish, and
+`warn` publishes and keeps the diagnostic on the returned `LossReport`.
 
-The semantic tree has one `citation` inline kind. `\mainref` is read as a
-plain citation, and both writers emit `\cite`.
+- Markdown to DOCX without a template, and a semantic document written to
+  DOCX, use legacy `md2docx`, which has no bibliography input. Every
+  distinct citation token is one diagnostic (detail `token`, such as
+  `\citep{k1}`).
+- LaTeX to DOCX through `tex2docx` (`target="main"`) reports each cited key
+  that is not in `bib`, or every key when no `bib` is given (detail `key`).
+  `tex2docx` prints a number for such a key but has no reference entry.
+
+### Citation command attribute
+
+The semantic tree has one `citation` inline kind. Its attributes are `keys`
+(comma-separated keys) and `command`, the name from `CITATION_COMMANDS` that
+wrote it: `cite`, `citep`, or `mainref`. Both semantic readers set
+`command`. The Markdown and LaTeX writers emit that command, so a
+Markdown → LaTeX → Markdown or LaTeX → Markdown → LaTeX round trip keeps
+`\mainref` apart from `\cite` and `\citep`. A citation without `command` is
+written as `\cite`. A `command` outside the table fails
+`SemanticDocument.validate`, so a writer never silently changes it. The
+generated LaTeX preamble defines `\citep` and `\mainref` with
+`\providecommand` as `\cite` when the body uses them, so the export compiles
+without natbib or a companion-document macro.
+
+`command` also fixes the numbering domain. `\mainref` is inherited: it uses
+the number from a companion document when the key has one. `\cite` and
+`\citep` are local: they always use the document's own numbering. Legacy
+`tex2docx` (`inherited_citations`) and template-backed Markdown
+(`citation_base_path`) both apply this rule. A key cited both ways gets its
+inherited number at `\mainref` and a local number at `\cite`.

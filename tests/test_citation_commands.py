@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from docx import Document
 from docx.oxml.ns import qn
 
-from docforge import convert, read
+from docforge import convert, read, write
 from docforge.adapters import latex as latex_adapter
-from docforge.adapters.inlines import citation_keys, parse_latex_inlines, parse_markdown_inlines
+from docforge.adapters.inlines import (
+    citation_keys,
+    parse_latex_inlines,
+    parse_markdown_inlines,
+    write_latex_inlines,
+    write_markdown_inlines,
+)
+from docforge.adapters.protocol import ConversionError, is_loss
 from docforge.latex_syntax import (
     CITATION_COMMANDS,
     CITATION_RE,
@@ -20,6 +28,7 @@ from docforge.latex_syntax import (
 )
 from docforge.markdown.citations import CITATION_RE as MARKDOWN_CITATION_RE
 from docforge.markdown.citations import CitationStyle, replace_citations
+from docforge.semantic import InlineNode
 from docforge.tex import converter
 from docforge.tex.converter import latex_to_docx
 from docforge.tex.tokenize import tokenize_tex
@@ -33,6 +42,10 @@ BIB = {
 
 def _tex(body: str) -> str:
     return "\\begin{document}\n\\section*{Intro}\n" + body + "\n\n\\bibliography{ref}\n\\end{document}\n"
+
+
+def _tex_without_bibliography(body: str) -> str:
+    return "\\begin{document}\n\\section*{Intro}\n" + body + "\n\\end{document}\n"
 
 
 def _body_paragraph(document) -> str:
@@ -222,24 +235,184 @@ def test_markdown_inline_renderer_warns_on_literal_citations(tmp_path: Path) -> 
     assert not [message for message in messages if "code" in message]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Legacy no-template md2docx has no bibliography input and prints citation tokens "
-        "verbatim, but convert() still returns a clean loss report. Fixing it needs "
-        "api._legacy_docx or the md2docx launcher."
-    ),
-)
+def _losses(result) -> dict[str, list[dict]]:
+    found: dict[str, list[dict]] = {}
+    for item in result.loss_report.diagnostics:
+        if is_loss(item):
+            found.setdefault(item.code, []).append(dict(item.details))
+    return found
+
+
 def test_markdown_to_docx_without_template_reports_unresolved_citations(tmp_path: Path) -> None:
     source = tmp_path / "in.md"
-    source.write_text("# Title\n\nText cites\\citep{k1}.\n", encoding="utf-8")
+    source.write_text("# Title\n\nText cites\\citep{k1} and \\mainref{k2}.\n", encoding="utf-8")
     output = tmp_path / "out.docx"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = convert(source, output, force=True)
     text = "\n".join(paragraph.text for paragraph in Document(str(output)).paragraphs)
-    reported = any("citation" in item.code for item in result.loss_report.diagnostics)
-    assert "\\citep{" not in text or reported
+    assert "\\citep{k1}" in text
+    unresolved = _losses(result)["citation.unresolved"]
+    assert [item["token"] for item in unresolved] == ["\\citep{k1}", "\\mainref{k2}"]
+    assert all(item["category"] == "loss" for item in unresolved)
+
+
+def test_loss_policy_error_refuses_unresolved_markdown_citation(tmp_path: Path) -> None:
+    source = tmp_path / "in.md"
+    source.write_text("# Title\n\nText cites\\cite{k1}.\n", encoding="utf-8")
+    output = tmp_path / "out.docx"
+    with pytest.raises(ConversionError) as caught:
+        convert(source, output, force=True, loss_policy="error")
+    assert caught.value.code == "LOSS_POLICY"
+    assert [item.code for item in caught.value.diagnostics] == ["citation.unresolved"]
+    assert not output.exists()
+
+
+def test_semantic_write_to_docx_reports_unresolved_citation(tmp_path: Path) -> None:
+    source = tmp_path / "in.tex"
+    source.write_text(_tex(r"Text cites\mainref{KeyA}."), encoding="utf-8")
+    loaded = read(source)
+    edited = replace(loaded.document, metadata=replace(loaded.document.metadata, title="Edited"))
+    output = tmp_path / "out.docx"
+    with pytest.raises(ConversionError) as caught:
+        write(edited, output, force=True, loss_policy="error")
+    assert "citation.unresolved" in {item.code for item in caught.value.diagnostics}
+    assert not output.exists()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = write(edited, output, force=True)
+    assert output.exists()
+    assert [item["token"] for item in _losses(result)["citation.unresolved"]] == ["\\mainref{KeyA}"]
+
+
+def test_tex_to_docx_reports_keys_missing_from_bibliography(tmp_path: Path) -> None:
+    source = tmp_path / "in.tex"
+    source.write_text(_tex_without_bibliography(r"Text cites\cite{KeyA} and \citep{Missing}."), encoding="utf-8")
+    bib = tmp_path / "ref.bib"
+    bib.write_text("@article{KeyA,\n  author = {Alpha, A.},\n  title = {First},\n  year = {2020}\n}\n", encoding="utf-8")
+    output = tmp_path / "out.docx"
+    with pytest.raises(ConversionError) as caught:
+        convert(source, output, force=True, bib=bib, loss_policy="error")
+    assert [item.details["key"] for item in caught.value.diagnostics] == ["Missing"]
+    assert not output.exists()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = convert(source, output, force=True, bib=bib)
+    assert [item["key"] for item in _losses(result)["citation.unresolved"]] == ["Missing"]
+
+
+def test_tex_to_docx_with_complete_bibliography_reports_no_citation_loss(tmp_path: Path) -> None:
+    source = tmp_path / "in.tex"
+    source.write_text(_tex_without_bibliography(r"Text cites\cite{KeyA}."), encoding="utf-8")
+    bib = tmp_path / "ref.bib"
+    bib.write_text("@article{KeyA,\n  author = {Alpha, A.},\n  title = {First},\n  year = {2020}\n}\n", encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = convert(source, tmp_path / "out.docx", force=True, bib=bib, loss_policy="error")
+    assert not [item for item in result.loss_report.diagnostics if item.code.startswith("citation.")]
+
+
+def test_tex_to_docx_unsupported_citation_command_blocks_error_policy(tmp_path: Path) -> None:
+    source = tmp_path / "in.tex"
+    source.write_text(_tex(r"Text by \citet{KeyA}."), encoding="utf-8")
+    with pytest.raises(ConversionError) as caught:
+        convert(source, tmp_path / "out.docx", force=True, loss_policy="error")
+    assert "latex.unsupported_command" in {item.code for item in caught.value.diagnostics}
+
+
+def test_markdown_reader_reports_unsupported_citation_commands(tmp_path: Path) -> None:
+    source = tmp_path / "in.md"
+    source.write_text(
+        "# Title \\citeauthor{h}\n\nText \\citet{a}, \\citep[p.~5]{b}, and `\\citet{code}`.\n\n"
+        "- Item \\parencite{c}\n",
+        encoding="utf-8",
+    )
+    result = read(source)
+    commands = [
+        item.details["command"] for item in result.diagnostics if item.code == "citation.unsupported_command"
+    ]
+    assert commands == ["citeauthor", "citet", "citep", "parencite"]
+    assert all(is_loss(item) for item in result.diagnostics if item.code == "citation.unsupported_command")
+    with pytest.raises(ConversionError):
+        convert(source, tmp_path / "out.tex", force=True, loss_policy="error")
+    warned = convert(source, tmp_path / "out.tex", force=True)
+    assert "citation.unsupported_command" in _losses(warned)
+
+
+@pytest.mark.parametrize(
+    ("text", "command"),
+    [(r"\cite{a,b}", "cite"), (r"\citep{a}", "citep"), (r"\mainref{a}", "mainref")],
+)
+def test_both_readers_record_the_citation_command(text: str, command: str) -> None:
+    for nodes in (parse_markdown_inlines(text), parse_latex_inlines(text)):
+        (node,) = nodes
+        assert node.kind == "citation"
+        assert node.attr("command") == command
+    assert write_markdown_inlines(parse_latex_inlines(text)) == text
+    assert write_latex_inlines(parse_markdown_inlines(text)) == text
+
+
+def test_citation_without_command_attr_writes_cite() -> None:
+    node = InlineNode("citation", attrs=(("keys", "a"),))
+    assert write_markdown_inlines((node,)) == r"\cite{a}"
+    assert write_latex_inlines((node,)) == r"\cite{a}"
+
+
+def test_semantic_validation_rejects_unknown_citation_command(tmp_path: Path) -> None:
+    source = tmp_path / "in.md"
+    source.write_text("# Title\n\nText \\cite{a}.\n", encoding="utf-8")
+    document = read(source).document
+    paragraph = next(block for block in document.blocks if block.kind == "paragraph")
+    bad = InlineNode("citation", attrs=(("command", "citet"), ("keys", "a")))
+    broken = replace(paragraph, inlines=paragraph.inlines + (bad,))
+    document = replace(document, blocks=tuple(broken if block is paragraph else block for block in document.blocks))
+    assert any("unsupported command citet" in error for error in document.validate())
+    with pytest.raises(ConversionError) as caught:
+        write(document, tmp_path / "out.tex", force=True)
+    assert caught.value.code == "SEMANTIC_INVALID"
+
+
+_MIXED = r"Text \cite{a}, \citep{b}, and \mainref{c}; then \mainref{a,b}."
+
+
+def test_markdown_to_latex_to_markdown_keeps_citation_commands(tmp_path: Path) -> None:
+    source = tmp_path / "in.md"
+    source.write_text("# Title\n\n" + _MIXED + "\n", encoding="utf-8")
+    convert(source, tmp_path / "mid.tex", force=True)
+    tex = (tmp_path / "mid.tex").read_text(encoding="utf-8")
+    assert _MIXED in tex
+    assert r"\providecommand{\mainref}[1]{\cite{#1}}" in tex
+    assert r"\providecommand{\citep}[1]{\cite{#1}}" in tex
+    convert(tmp_path / "mid.tex", tmp_path / "back.md", force=True)
+    assert _MIXED in (tmp_path / "back.md").read_text(encoding="utf-8")
+
+
+def test_latex_to_markdown_to_latex_keeps_citation_commands(tmp_path: Path) -> None:
+    source = tmp_path / "in.tex"
+    source.write_text(_tex(_MIXED), encoding="utf-8")
+    convert(source, tmp_path / "mid.md", force=True)
+    assert _MIXED in (tmp_path / "mid.md").read_text(encoding="utf-8")
+    convert(tmp_path / "mid.md", tmp_path / "back.tex", force=True)
+    back = read(tmp_path / "back.tex")
+    paragraph = next(block for block in back.document.blocks if block.kind == "paragraph")
+    commands = [node.attr("command") for node in paragraph.inlines if node.kind == "citation"]
+    assert commands == ["cite", "citep", "mainref", "mainref"]
+    assert _MIXED in (tmp_path / "back.tex").read_text(encoding="utf-8")
+
+
+def test_inherited_numbers_apply_only_to_mainref_like_tex2docx(tmp_path: Path) -> None:
+    text = r"Text \mainref{KeyA} and \cite{KeyA} and \citep{KeyB}."
+    rendered = replace_citations(
+        text, {"KeyA": "S1", "KeyB": "S2"}, CitationStyle.BRACKETED, inherited={"KeyA": 1},
+    )
+    assert rendered == "Text [1] and [S1] and [S2]."
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        document = latex_to_docx(
+            _tex("Main."), _tex(text), bib=BIB, output=tmp_path / "si.docx", target="si",
+            inherited_citations={"KeyA": 1}, citation_prefix="S",
+        )
+    assert _superscript_hyperlink_texts(document) == ["1", "S1", "S2"]
 
 
 def test_column_alignment_parser_is_shared() -> None:

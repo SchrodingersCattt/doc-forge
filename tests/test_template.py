@@ -1471,7 +1471,7 @@ def test_si_reuses_main_citation_numbers_and_prefixes_si_only_references(tmp_pat
         command=["docforge", "md2docx"],
     )
     si_source = tmp_path / "si.md"
-    si_source.write_text("# Supporting Information\n\nSI \\citep{shared,si_only}.\n", encoding="utf-8")
+    si_source.write_text("# Supporting Information\n\nSI \\mainref{shared}\\citep{si_only}.\n", encoding="utf-8")
     si_output = tmp_path / "si.docx"
     si_result = assemble_markdown_template(
         [si_source], template_path=template, output=si_output,
@@ -1485,6 +1485,100 @@ def test_si_reuses_main_citation_numbers_and_prefixes_si_only_references(tmp_pat
     assert "\ue000" not in text and "[1,S1]" in text
     assert "S1.\tSI only." in text
     assert "1.\tShared." not in text
+
+
+def _si_with_citation_base(tmp_path: Path, si_text: str, **options):
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    bibliography = tmp_path / "references.json"
+    bibliography.write_text(
+        '{"shared": "Shared. Journal. 2020.", "si_only": "SI only. Journal. 2021."}',
+        encoding="utf-8",
+    )
+    main_source = tmp_path / "main.md"
+    main_source.write_text("# Introduction\n\nMain \\cite{shared}.\n", encoding="utf-8")
+    main_result = assemble_markdown_template(
+        [main_source], template_path=template, output=tmp_path / "main.docx",
+        metadata_path=metadata, bibliography_path=bibliography,
+    )
+    main_manifest, _ = write_assembly_sidecars(
+        main_result, inputs=[main_source], template_path=template,
+        metadata_path=metadata, bibliography_path=bibliography,
+        command=["docforge", "md2docx"],
+    )
+    si_source = tmp_path / "si.md"
+    si_source.write_text("# Supporting Information\n\n" + si_text + "\n", encoding="utf-8")
+    si_output = tmp_path / "si.docx"
+    result = assemble_markdown_template(
+        [si_source], template_path=template, output=si_output,
+        metadata_path=metadata, bibliography_path=bibliography,
+        citation_base_path=main_manifest, citation_format="bracketed", **options,
+    )
+    return result, "\n".join(paragraph.text for paragraph in Document(si_output).paragraphs)
+
+
+def test_citation_base_applies_only_to_mainref(tmp_path: Path) -> None:
+    """``\\cite`` of a key in the base gets a local number, as in tex2docx."""
+
+    result, text = _si_with_citation_base(
+        tmp_path, "SI main \\mainref{shared}, local \\cite{shared}, new \\citep{si_only}."
+    )
+    assert "SI main [1], local [S1], new [S2]." in text
+    assert result.citation_map == {"shared": "S1", "si_only": "S2"}
+    assert result.reference_keys == ("shared", "si_only")
+    assert "S1.\tShared." in text
+    assert "S2.\tSI only." in text
+
+
+def test_citation_base_mainref_only_keeps_inherited_number(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(tmp_path, "SI \\mainref{shared} and \\cite{si_only}.")
+    assert "SI [1] and [S1]." in text
+    assert result.citation_map == {"shared": 1, "si_only": "S1"}
+    assert result.used_citations == ("shared", "si_only")
+    assert result.reference_keys == ("si_only",)
+    assert "Shared. Journal" not in text
+
+
+def test_local_cite_of_base_key_is_listed_with_scope_all(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(
+        tmp_path, "SI \\mainref{shared} and \\cite{si_only}.", bibliography_scope="all",
+    )
+    assert result.reference_keys == ("shared", "si_only")
+    assert "1.\tShared." in text
+    assert "S1.\tSI only." in text
+
+
+@pytest.mark.parametrize("command", ["\\citet{shared}", "\\citep[p.~5]{shared}", "\\citeauthor{shared}"])
+def test_template_refuses_unsupported_citation_commands(tmp_path: Path, command: str) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    bibliography = tmp_path / "references.json"
+    bibliography.write_text('{"shared": "Shared. Journal. 2020."}', encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text(f"# Introduction\n\nText {command} and `\\citet{{code}}`.\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    with pytest.raises(ValueError, match="Unsupported citation command"):
+        assemble_markdown_template(
+            [source], template_path=template, output=output,
+            metadata_path=metadata, bibliography_path=bibliography,
+        )
+    assert not output.exists()
+
+
+def test_template_allows_unsupported_citation_text_in_code_spans(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text("# Introduction\n\nWrite `\\citet{key}` for author-year.\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    assemble_markdown_template([source], template_path=template, output=output, metadata_path=metadata)
+    assert "\\citet{key}" in "\n".join(paragraph.text for paragraph in Document(output).paragraphs)
 
 
 def test_new_only_bibliography_requires_citation_base(tmp_path: Path) -> None:
@@ -1887,7 +1981,7 @@ def test_si_only_reference_scope_omits_shared_entries_and_metadata_back_matter(t
         command=["docforge", "md2docx"],
     )
     si_source = tmp_path / "si.md"
-    si_source.write_text("# SI\n\nSI \\citep{shared,si_only}.\n", encoding="utf-8")
+    si_source.write_text("# SI\n\nSI \\mainref{shared}\\citep{si_only}.\n", encoding="utf-8")
     si_output = tmp_path / "si.docx"
     si_result = assemble_markdown_template(
         [si_source], template_path=template, output=si_output,
