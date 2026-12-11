@@ -6,12 +6,13 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from lxml import etree
 
 from ..docxdiff.package import Package
-from ..output import _detect_format
+from ..output import _detect_format, validate_output_path
+from ..pipeline.models import confined_path
 from . import drawing as drawing_mod
 from .common import ATTR_LINE, Attrs, format_citation_numbers, parse_attrs, run_tokens_for
 from .inline import MILESTONES, Atom, Text, parse as parse_inline
@@ -243,11 +244,35 @@ def _paragraph_chunks(lines: list[str]) -> list[tuple[str, Attrs]]:
 # DOCX assembly
 
 
+def _bundle_file(bundle: Path, value: object, *, entry: str) -> Path:
+    """Resolve a bundle-relative path and require it to stay in ``bundle``.
+
+    ``bundle.json`` entries and Markdown image targets are data, not trusted
+    paths: an absolute path, a drive letter, ``..`` past the bundle root, or a
+    symlink/junction whose target lies outside the bundle is rejected before
+    anything is read.  ``entry`` names the offending field in the error.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{entry} must be a non-empty bundle-relative path, got {value!r}")
+    windows = PureWindowsPath(value)
+    if value.startswith(("/", "\\")) or windows.drive or windows.root:
+        raise ValueError(f"{entry} {value!r} must be relative to the bundle directory")
+    try:
+        # Lexical ``..`` check first, then resolve (following links and
+        # junctions) and require the real path to stay under the bundle.
+        return confined_path(bundle, value, allow_missing=True, reject_symlink=False)
+    except ValueError as exc:
+        raise ValueError(f"{entry} {value!r} escapes the bundle directory") from exc
+
+
 class _Writer:
     def __init__(self, bundle: Path, document: dict) -> None:
         self.bundle = bundle
         self.document = document
-        template = bundle / document["template"]
+        # Every file the build reads, so the output cannot overwrite one.
+        self.inputs: list[Path] = []
+        template = self._bundle_file(document.get("template"), entry="bundle.json template")
         _detect_format(template)
         self.package = Package.load(template)
         self.root = self.package.xml("word/document.xml")
@@ -257,7 +282,13 @@ class _Writer:
                 self.nsmap.setdefault(prefix, uri)
         styles = self.package.parts.get("word/styles.xml")
         self.styles = StyleSheet(etree.fromstring(styles) if styles else None)
-        texts = [(bundle / name).read_text(encoding="utf-8") for name in document["parts"]]
+        parts = document.get("parts")
+        if not isinstance(parts, list):
+            raise ValueError("bundle.json parts must be a list of bundle-relative paths")
+        texts = [
+            self._bundle_file(name, entry=f"bundle.json parts[{index}]").read_text(encoding="utf-8")
+            for index, name in enumerate(parts)
+        ]
         self.parts = [parse_part(text) for text in texts]
         self._numbered_comments = {
             int(value)
@@ -279,7 +310,8 @@ class _Writer:
         self.bib_entries: list[tuple[str, dict]] = []
         bib = document.get("bibliography")
         if bib:
-            payload = json.loads((bundle / bib["path"]).read_text(encoding="utf-8-sig"))
+            bib_path = self._bundle_file(bib.get("path"), entry="bundle.json bibliography.path")
+            payload = json.loads(bib_path.read_text(encoding="utf-8-sig"))
             style = bib["style"]
             for key, entry in payload.items():
                 if key.startswith("_") or not isinstance(entry, dict):
@@ -292,6 +324,11 @@ class _Writer:
             (sid for sid, name in self.styles.names.items() if name.lower() == "annotation reference"), None
         )
         self._next_rel = 1
+
+    def _bundle_file(self, value: object, *, entry: str) -> Path:
+        path = _bundle_file(self.bundle, value, entry=entry)
+        self.inputs.append(path)
+        return path
 
     # -- relationships -------------------------------------------------------
     def _rel_id(self) -> str:
@@ -310,7 +347,7 @@ class _Writer:
     def _media_rel(self, source: str) -> str:
         if source in self.media_rels:
             return self.media_rels[source]
-        payload = (self.bundle / source).read_bytes()
+        payload = self._bundle_file(source, entry="image target").read_bytes()
         digest = hashlib.sha1(payload).hexdigest()
         previous = self._template_images.pop(digest, None)
         if previous is not None:
@@ -702,12 +739,23 @@ class _Writer:
 
 
 def build_docx(bundle: Path, doc_id: str, output: Path, *, overwrite: bool = False) -> Path:
-    """Compile document ``doc_id`` of ``bundle`` into ``output``."""
-    manifest = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+    """Compile document ``doc_id`` of ``bundle`` into ``output``.
+
+    Every path the build reads (``bundle.json`` itself, its ``template``,
+    ``parts`` and ``bibliography.path``, and each Markdown image target) must
+    resolve inside ``bundle``; an escape raises :class:`ValueError` naming the
+    entry.  The output may not be one of those inputs, even with
+    ``overwrite=True``.
+    """
+    bundle = Path(bundle).resolve()
+    manifest_path = _bundle_file(bundle, "bundle.json", entry="bundle manifest")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     document = next((doc for doc in manifest["documents"] if doc["id"] == doc_id), None)
     if document is None:
-        raise ValueError(f"Document {doc_id!r} is not in {bundle / 'bundle.json'}")
-    package = _Writer(bundle, document).build()
+        raise ValueError(f"Document {doc_id!r} is not in {manifest_path}")
+    writer = _Writer(bundle, document)
+    package = writer.build()
+    validate_output_path(output, sources=(manifest_path, *writer.inputs))
     package.write(output, overwrite=overwrite)
     return output
 

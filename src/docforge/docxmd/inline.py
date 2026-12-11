@@ -32,6 +32,7 @@ from dataclasses import dataclass, replace
 
 from docx.enum.text import WD_BREAK
 from docx.enum.text import WD_COLOR_INDEX
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
@@ -484,6 +485,55 @@ def _apply_marks(run, marks, *, bold_default: bool, size: float) -> None:
                         pass
 
 
+def _link_target(marks) -> str | None:
+    """Return the URL carried by a hyperlink mark, if the run has one."""
+    for mark in marks:
+        if mark and mark[0] == "link":
+            return str(mark[1])
+    return None
+
+
+def _previous_run_text(paragraph) -> str:
+    """Visible text of the last run written into ``paragraph``.
+
+    ``Paragraph.runs`` only exposes direct ``w:r`` children, so a run that now
+    sits inside ``w:hyperlink`` would be invisible and its trailing space lost.
+    """
+    for element in reversed(list(paragraph._p)):
+        if element.tag in {qn("w:r"), qn("w:hyperlink")}:
+            text = "".join(node.text or "" for node in element.iter(qn("w:t")))
+            if text:
+                return text
+    return ""
+
+
+def _wrap_in_hyperlink(paragraph, run, target: str) -> None:
+    """Move ``run`` into a ``w:hyperlink`` that points at ``target``.
+
+    Runs that continue the same URL extend the current element, so one link
+    becomes one hyperlink instead of one per run.
+    """
+    rid = paragraph.part.relate_to(target, RT.HYPERLINK, is_external=True)
+    previous = run._r.getprevious()
+    if previous is not None and previous.tag == qn("w:hyperlink") and previous.get(qn("r:id")) == rid:
+        previous.append(run._r)
+        return
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("r:id"), rid)
+    run._r.addprevious(link)
+    link.append(run._r)
+
+
+def _append_text_run(paragraph, text: str, marks, *, bold_default: bool, size: float):
+    """Add one formatted run, wrapping it in an external hyperlink when marked."""
+    run = paragraph.add_run(text)
+    _apply_marks(run, marks, bold_default=bold_default, size=size)
+    target = _link_target(marks)
+    if target:
+        _wrap_in_hyperlink(paragraph, run, target)
+    return run
+
+
 def _append_atom(paragraph, atom: Atom, *, bold_default: bool, size: float) -> None:
     if atom.kind in {"image", "ooxml"}:
         raise ValueError(f"inline atom {atom.kind!r} requires a block-aware writer")
@@ -541,12 +591,11 @@ def render(paragraph, markdown: str, *, bold_default: bool = False, size: float 
         for item in items:
             if isinstance(item, Text):
                 text = item.text
-                if paragraph.runs and paragraph.runs[-1].text.endswith(" ") and text.startswith(" "):
+                if text.startswith(" ") and _previous_run_text(paragraph).endswith(" "):
                     text = text.lstrip(" ")
                 if not text:
                     continue
-                run = paragraph.add_run(text)
-                _apply_marks(run, item.marks, bold_default=bold_default, size=size)
+                _append_text_run(paragraph, text, item.marks, bold_default=bold_default, size=size)
             else:
                 _append_atom(paragraph, item, bold_default=bold_default, size=size)
 

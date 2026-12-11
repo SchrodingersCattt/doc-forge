@@ -58,6 +58,11 @@ caption text are kept. An explicit role mapping, `--caption-font-size`,
 preserves the existing style discovery behavior. Cover prototype preservation
 is a separate flag and does not change caption roles.
 
+A `[text](url)` link becomes a Word hyperlink with an external relationship
+that assembly re-creates in the delivered package, so the visible text stays
+in the surrounding run formatting rather than taking a hyperlink character
+style.
+
 For a document without a template, `--standalone-style manuscript` selects a
 neutral preset: black text, a left-aligned 11 pt body with 1.2 line spacing,
 0 pt before and 6 pt after, and Markdown heading level N mapped to Word

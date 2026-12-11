@@ -44,7 +44,9 @@ builds and verifies in a sibling temporary directory, then publishes the DOCX,
 template-backed `md2docx` build puts its sidecars in `_manifests/` by default
 and accepts explicit destination flags. A missing role, malformed
 input, or failed verification leaves an existing output untouched and does not
-publish a misleading partial file. The manifest carries
+publish a misleading partial file. `md2docx --template` follows the same rule:
+the DOCX is verified at a staging path and replaces the destination only after
+`verify_template_output` passes. The manifest carries
 `contract.schema=docforge.docx-contract.v1`, the resolved role map, and one
 decision record for each parsed Markdown block (source, kind, role, and text
 hash). A table caption record uses role `table_caption` and `numbering` of
@@ -83,6 +85,20 @@ Several documents (for example `main` and `si`) can share one bundle and one
 references JSON. `_docx/<id>.docx` supplies everything that is not body text:
 styles, numbering, headers and footers, footnote and endnote bodies, settings
 and fonts. Body content comes only from the Markdown.
+
+### Bundle-relative paths
+
+`md-build` reads only files inside the bundle directory. `bundle.json` itself
+(entry `bundle manifest`), its fields `template`, `parts` and
+`bibliography.path`, and every Markdown image
+target (`![](media/…)` and `image` entries of an `::: ooxml` `rels=` list), are
+resolved against the bundle and must stay in it after following symlinks and
+junctions. An absolute path, a drive letter (`C:…`), a UNC path, or a `..` that
+leaves the bundle fails with a `ValueError` naming the entry (for example
+`bundle.json parts[0]` or `image target`) before anything is read. A `..` that
+stays inside the bundle (`media/../x.png`) is allowed. URL and `data:` image
+targets are not fetched; they fail as an unreadable file, as before. The output
+DOCX may not be one of these inputs, even with `--force`.
 
 ### Split configuration
 
@@ -180,6 +196,14 @@ Spans only carry properties that change what is visible. For example, an
 the `ascii` font anyway. Spans nest outermost first:
 revision, link, span, highlight, underline, strike, bold, italic,
 superscript/subscript.
+
+A link becomes a `w:hyperlink` with an external relationship to its URL, and
+adjacent runs that carry the same URL share one hyperlink element. No
+hyperlink character style is applied, so the visible text keeps the
+surrounding run formatting instead of turning blue and underlined, which is
+what a print delivery usually wants. Assembly re-creates each relationship
+against the target package, so links survive the scratch documents used for
+paragraph prototypes.
 
 The characters `\ * < { } |` are always escaped with a backslash, and doubled
 `==` and `~~` are escaped too. Leading or trailing spaces of a paragraph are

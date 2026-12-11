@@ -15,7 +15,7 @@ from pathlib import Path
 
 from lxml import etree
 
-from ..adapters.protocol import ConversionError
+from ..adapters.protocol import AuditFailedError, ConversionError
 from .profile import StyleProfile, load_profile
 
 
@@ -105,7 +105,7 @@ def restyle_docx(
 
         validation = audit_docx(temporary)
         if not validation.ok:
-            raise ConversionError("restyle audit failed", code="AUDIT_FAILED", diagnostics=validation.diagnostics)
+            raise AuditFailedError("restyle audit failed", validation)
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)

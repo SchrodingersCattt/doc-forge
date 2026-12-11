@@ -12,6 +12,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
 from docx.shared import Pt, RGBColor
 from lxml import etree
 
+from docx.oxml.ns import qn
 from docforge.docxdiff.redline import create_tracked_docx
 from docforge.docxmd import ExportOptions, build_docx, compare_docx, export_docx, roundtrip
 from docforge.docxmd.inline import display, is_caption, key, parse, write
@@ -70,6 +71,38 @@ def test_markdown_writer_uses_canonical_codec_for_inline_atoms():
     assert "<w:br" in xml
     assert "<w:noBreakHyphen" in xml
     assert "<w:sym" in xml and 'w:char="F06E"' in xml
+
+
+def test_markdown_writer_emits_external_hyperlink_runs():
+    from docforge.markdown.launcher import add_body_paragraph, make_empty_doc
+
+    document = make_empty_doc()
+    paragraph = add_body_paragraph(
+        document,
+        "See [the archive](https://example.org/data) and [https://example.org/raw](https://example.org/raw).",
+    )
+    links = paragraph._p.findall(qn("w:hyperlink"))
+    assert [("".join(t.text or "" for t in link.iter(qn("w:t"))),) for link in links] == [
+        ("the archive",),
+        ("https://example.org/raw",),
+    ]
+    targets = []
+    for link in links:
+        relationship = document.part.rels.get(link.get(qn("r:id")))
+        assert relationship is not None and relationship.is_external
+        targets.append(relationship.target_ref)
+    assert targets == ["https://example.org/data", "https://example.org/raw"]
+    assert paragraph.text == "See the archive and https://example.org/raw."
+
+
+def test_markdown_writer_keeps_one_hyperlink_for_adjacent_runs():
+    from docforge.markdown.launcher import add_body_paragraph, make_empty_doc
+
+    document = make_empty_doc()
+    paragraph = add_body_paragraph(document, "[**Bold** and plain](https://example.org/merged)")
+    links = paragraph._p.findall(qn("w:hyperlink"))
+    assert len(links) == 1
+    assert [run.text for run in links[0].findall(qn("w:r"))] == ["Bold", " and plain"]
 
 
 def test_inline_key_and_caption_ignore_emphasis_and_formatting():
