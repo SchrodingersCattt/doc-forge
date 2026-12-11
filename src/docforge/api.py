@@ -10,9 +10,10 @@ from __future__ import annotations
 import hashlib
 from dataclasses import replace
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from .adapters.protocol import (
+    AuditFailedError,
     ConversionError,
     LossReport,
     ReadOptions,
@@ -106,7 +107,25 @@ def convert(
     bib: Path | str | None = None,
     target: str = "main",
 ) -> WriteResult:
-    """Convert between Markdown, LaTeX, and DOCX."""
+    """Convert between Markdown, LaTeX, and DOCX.
+
+    A DOCX output is built at a staging path beside ``output`` and
+    :func:`audit` runs on the staged file. A ``fail`` status raises
+    :class:`~docforge.adapters.protocol.AuditFailedError` (a
+    ``ConversionError`` with code ``AUDIT_FAILED`` and a
+    :class:`docforge.publish.VerificationError`) whose ``report`` is the
+    failing ``ValidationReport``; nothing is published and an existing
+    ``output`` is left byte-identical. ``pass``, ``warn``, and
+    ``unavailable`` are published, and ``WriteResult.validation`` is that
+    report. Markdown and LaTeX outputs built from a semantic document are
+    audited the same way before they are written.
+
+    A DOCX to Markdown or LaTeX export is checked after it is written (the
+    file exists and decodes as UTF-8; a blank file is a warning). A failed
+    check is returned in ``result.validation``, not raised. The
+    ``docforge convert`` command exits 1 on a failed audit or a failed
+    returned check and prints the diagnostics to stderr.
+    """
 
     src = Path(source)
     dest = Path(output)
@@ -122,11 +141,14 @@ def convert(
             diagnostics=(finding("error", "fidelity.preserve", "cross-format output would drop native DOCX constructs"),),
         )
     if source_format == target_format == "docx" and style is None:
-        from .roundtrip import SourceSnapshot, exact_reuse
+        from .roundtrip import SourceSnapshot, ensure_distinct_paths, exact_reuse
 
-        exact_reuse(src, dest, snapshot=SourceSnapshot.from_file(src), force=force)
-        report = LossReport(policy)
-        return WriteResult(dest, "EXACT_REUSE", report, audit(dest))
+        ensure_distinct_paths(dest, source=src)
+        snapshot = SourceSnapshot.from_file(src)
+        validation = _publish_audited(
+            lambda staged: exact_reuse(src, staged, snapshot=snapshot, force=True), dest, force=force,
+        )
+        return WriteResult(dest, "EXACT_REUSE", LossReport(policy), validation)
     if source_format == target_format == "docx" and style is not None:
         return restyle(src, dest, profile=style, loss_policy=policy, force=force)
     if {source_format, target_format} == {"markdown", "latex"} or (
@@ -157,7 +179,7 @@ def convert(
             docx_to_tex(src, output=dest, force=force)
             message = "DOCX to LaTeX is a semantic export"
         notice = finding("warning", "docx.semantic_export", message)
-        return WriteResult(dest, "REBUILD", LossReport(policy, loaded.diagnostics + (notice,)), ValidationReport("pass"))
+        return WriteResult(dest, "REBUILD", LossReport(policy, loaded.diagnostics + (notice,)), _check_text_export(dest))
     raise ConversionError(f"unsupported conversion: {source_format} -> {target_format}", code="UNSUPPORTED_CONVERSION")
 
 
@@ -171,15 +193,28 @@ def restyle(
     force: bool = False,
     drop_historical_defaults: bool = False,
 ) -> WriteResult:
-    """Restyle a DOCX from a StyleProfile without rewriting its text."""
+    """Restyle a DOCX from a StyleProfile without rewriting its text.
+
+    The restyled DOCX is staged and audited before it is published, as in
+    :func:`convert`: a failed audit raises ``AuditFailedError`` and leaves
+    ``output`` untouched.
+    """
 
     from .style.engine import restyle_docx
 
     policy = default_loss_policy("preserve", loss_policy)  # type: ignore[arg-type]
-    summary = restyle_docx(
-        Path(source), Path(output), profile, force=force, preserve_content=preserve_content,
-        drop_historical_defaults=drop_historical_defaults,
-    )  # type: ignore[arg-type]
+    src, dest = Path(source), Path(output)
+    if src.resolve() == dest.resolve():
+        raise ConversionError("restyle output must be a different file", code="PATH_COLLISION")
+    summary: dict = {}
+
+    def build(staged: Path) -> None:
+        summary.update(restyle_docx(
+            src, staged, profile, force=True, preserve_content=preserve_content,  # type: ignore[arg-type]
+            drop_historical_defaults=drop_historical_defaults,
+        ))
+
+    validation = _publish_audited(build, dest, force=force)
     diagnostics = [
         finding("info", "style.applied", "style role applied to matching paragraphs", role=str(role))
         for role in summary.get("roles") or []
@@ -198,10 +233,7 @@ def restyle(
     if not diagnostics:
         diagnostics.append(finding("info", "style.unused", "style profile matched no paragraphs"))
     report = LossReport(policy, tuple(diagnostics))
-    validation = audit(output)
-    if not validation.ok:
-        raise ConversionError("restyle audit failed", code="AUDIT_FAILED", diagnostics=validation.diagnostics)
-    return WriteResult(Path(output), str(summary["execution_mode"]), report, validation, None)  # type: ignore[arg-type]
+    return WriteResult(dest, str(summary["execution_mode"]), report, validation, None)  # type: ignore[arg-type]
 
 
 def audit(path: Path | str) -> ValidationReport:
@@ -213,6 +245,56 @@ def audit(path: Path | str) -> ValidationReport:
     from .adapters.docx import audit_docx
 
     return audit_docx(target)
+
+
+def _publish_audited(build: Callable[[Path], object], dest: Path, *, force: bool) -> ValidationReport:
+    """Build at a staging path beside *dest*, audit it, and publish unless it fails.
+
+    ``build`` writes the candidate to the path it is given. A ``fail`` audit
+    raises :class:`AuditFailedError` and leaves *dest* as it was. ``pass``,
+    ``warn``, and ``unavailable`` are published and the report is returned.
+    """
+
+    from .publish import publish_file, staged_output
+
+    dest = Path(dest)
+    if dest.is_dir():
+        raise IsADirectoryError(f"Output is a directory: {dest}")
+    if not force and (dest.exists() or dest.is_symlink()):
+        raise FileExistsError(f"Output exists; pass --force to overwrite: {dest}")
+    reports: list[ValidationReport] = []
+
+    def gate(staged: Path) -> None:
+        report = audit(staged)
+        if report.status == "fail":
+            raise AuditFailedError("output audit failed; nothing was published", report)
+        reports.append(report)
+
+    with staged_output(dest) as staged:
+        build(staged)
+        publish_file(staged, dest, verify=gate, overwrite=force)
+    return reports[0]
+
+
+def _check_text_export(path: Path) -> ValidationReport:
+    """Check a Markdown or LaTeX export: present, UTF-8, and not blank.
+
+    A missing or undecodable file fails. A blank file is a warning, because a
+    DOCX with no body text legitimately exports to nothing.
+    """
+
+    try:
+        payload = Path(path).read_bytes()
+    except OSError:
+        return ValidationReport("fail", (finding("error", "export.missing", "export was not written"),))
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return ValidationReport("fail", (finding("error", "export.encoding", "export is not valid UTF-8"),))
+    metrics = {"export": "text", "size_bytes": len(payload)}
+    if not payload.strip():
+        return ValidationReport("warn", (finding("warning", "export.empty", "export is empty"),), metrics)
+    return ValidationReport("pass", metrics=metrics)
 
 
 def sniff_source(path: Path) -> str:
@@ -262,8 +344,15 @@ def _patch_preserved_docx(loaded: ReadResult, output: Path, *, fidelity: str, lo
         raise ConversionError("preserve fidelity needs the source snapshot", code="STALE_SOURCE")
     policy = default_loss_policy(fidelity, loss_policy)  # type: ignore[arg-type]
     if style is None:
-        summary = patch_docx(loaded.origin, output, loaded.document, force=force)
-        return _patch_result(output, summary, policy)
+        if Path(loaded.origin).resolve() == Path(output).resolve():
+            raise ConversionError("patch output must be a different file", code="PATH_COLLISION")
+        summary: dict[str, int | str] = {}
+
+        def build(staged: Path) -> None:
+            summary.update(patch_docx(loaded.origin, staged, loaded.document, force=True))  # type: ignore[arg-type]
+
+        validation = _publish_audited(build, output, force=force)
+        return WriteResult(output, "SOURCE_PATCH", LossReport(policy, _patch_findings(summary)), validation, None)
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="docforge-patch-") as directory:
@@ -273,14 +362,6 @@ def _patch_preserved_docx(loaded: ReadResult, output: Path, *, fidelity: str, lo
     extra = _patch_findings(summary)
     report = LossReport(policy, extra + result.loss_report.diagnostics)
     return WriteResult(result.output, "SOURCE_PATCH", report, result.validation, result.manifest)
-
-
-def _patch_result(output: Path, summary: dict[str, int | str], policy: str) -> WriteResult:
-    report = LossReport(policy, _patch_findings(summary))
-    validation = audit(output)
-    if not validation.ok:
-        raise ConversionError("patch audit failed", code="AUDIT_FAILED", diagnostics=validation.diagnostics)
-    return WriteResult(output, "SOURCE_PATCH", report, validation, None)
 
 
 def _patch_findings(summary: dict[str, int | str]) -> tuple[Diagnostic, ...]:
@@ -298,11 +379,14 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
     loaded = read(source, fidelity="semantic", loss_policy=policy)
     ensure_publishable(LossReport(policy, loaded.diagnostics))
     if style is None:
-        if source_format == "markdown":
-            run_md2docx(md2docx_namespace(source, output, force=force, title=title), echo=False)
-        else:
-            run_tex2docx(tex2docx_namespace(source, output, si=si, bib=bib, target=target, force=force), echo=False)
-        return WriteResult(output, "REBUILD", LossReport(policy, loaded.diagnostics), audit(output))
+        def build(staged: Path) -> None:
+            if source_format == "markdown":
+                run_md2docx(md2docx_namespace(source, staged, force=True, title=title), echo=False)
+            else:
+                run_tex2docx(tex2docx_namespace(source, staged, si=si, bib=bib, target=target, force=True), echo=False)
+
+        validation = _publish_audited(build, output, force=force)
+        return WriteResult(output, "REBUILD", LossReport(policy, loaded.diagnostics), validation)
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="docforge-style-") as directory:
@@ -311,9 +395,12 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
             run_md2docx(md2docx_namespace(source, staged, force=True, title=title), echo=False)
         else:
             run_tex2docx(tex2docx_namespace(source, staged, si=si, bib=bib, target=target, force=True), echo=False)
-        return restyle(
+        result = restyle(
             staged, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
         )
+    # The DOCX was rebuilt from Markdown or LaTeX; restyling it afterwards
+    # does not make the conversion a source patch.
+    return replace(result, execution_mode="REBUILD")
 
 
 def _write_semantic(
@@ -353,13 +440,17 @@ def _write_semantic(
             staged = Path(directory) / "document.md"
             staged.write_text(render_markdown(document), encoding="utf-8")
             if style is None:
-                run_md2docx(md2docx_namespace(staged, output, force=force), echo=False)
-                return WriteResult(output, "REBUILD", report, audit(output))
+                validation = _publish_audited(
+                    lambda candidate: run_md2docx(md2docx_namespace(staged, candidate, force=True), echo=False),
+                    output, force=force,
+                )
+                return WriteResult(output, "REBUILD", report, validation)
             interim = Path(directory) / "interim.docx"
             run_md2docx(md2docx_namespace(staged, interim, force=True), echo=False)
-            return restyle(
+            result = restyle(
                 interim, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
             )
+            return replace(result, execution_mode="REBUILD")
     writer = MarkdownWriter() if target == "markdown" else LatexWriter()
     result = writer.write(replace_plan_report(plan, report), output)
     return WriteResult(result.output, "REBUILD", report, result.validation)

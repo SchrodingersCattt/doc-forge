@@ -69,8 +69,10 @@ def test_roundtrip_audit_names_package_patch_mode(tmp_path: Path, monkeypatch) -
     # The command imports helpers lazily; its module-level monkeypatch target
     # remains intentionally explicit in this test for API documentation.
     report = roundtrip(source, work, section_map=tmp_path / "map.json", output=tmp_path / "out.docx")
-    assert report["mode"] == "rebuild"
+    assert report["mode"] == "source-patch"
     assert report["output_sha256"] == _sha(tmp_path / "out.docx")
+    audit = json.loads((tmp_path / "out.manifest.json").read_text(encoding="utf-8"))
+    assert audit["mode"] == "source-patch"
 
 
 def test_roundtrip_checks_output_before_exact_source_reuse(tmp_path: Path) -> None:
