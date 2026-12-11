@@ -113,6 +113,46 @@ matches `start` (a regular expression); the first entry has `start: null`.
 ]
 ```
 
+### Document ids and export paths
+
+`md-export` writes and deletes only inside the bundle directory. The document
+id (`--id`) names `media/<id>/` (cleared on re-export), `_docx/<id>.docx` and
+the default part `<id>.md`, so it must be one plain name: letters, digits,
+`_`, `.` and `-`, starting and ending with a letter, digit or `_`, at most 128
+characters, and not a Windows device name (`CON`, `NUL`, `COM1`, …). `main`,
+`si` and `v1.2-final` are valid; `..`, `a/b`, `C:x`, absolute paths and ids
+with spaces are not. The `--split` `file` names and `--bibliography` are
+bundle-relative paths: an absolute path, a drive letter (`C:…`), a UNC path,
+or a `..` that leaves the bundle fails, and so does any of these targets,
+`bundle.json` or `_docx/<id>.docx` when a symlink or junction resolves it
+outside the bundle. `media/` and `media/<id>/` may not be symlinks or
+junctions. Each case raises a `ValueError` before anything is created,
+written or deleted. A `..` that stays inside the bundle is allowed.
+
+Inside the bundle, inputs and outputs must not overlap. The export refuses,
+with a `ValueError` that names the entries and before anything is created,
+written or deleted, when:
+
+- two outputs (the split part files, `--bibliography`, `_docx/<id>.docx` and
+  `bundle.json`) are one file. Identical paths, `.`/`..` spellings, symlinks,
+  hard links and, on Windows, case-only differences all count.
+- an output is the input DOCX or an alias of it. `_docx/<id>.docx` is the one
+  exception. Re-exporting from the bundle's own copy is allowed and leaves that
+  copy as it is.
+- an output or the input DOCX lies inside `media/<id>/`, which the export
+  clears.
+- an output is a part file, template or `media/<other-id>/` file that
+  `bundle.json` records for another document. Documents may share one
+  bibliography file, since each keeps its own style key there.
+- `bundle.json` exists but is not valid JSON.
+
+Each part file, the bibliography, `_docx/<id>.docx` and `bundle.json` are
+written to a temporary file beside the destination and then moved into place.
+An existing output that is a hard link is therefore replaced, and the file it
+was linked to stays unchanged. Media files go into the freshly cleared
+`media/<id>/`. A missing parent folder of a split part or bibliography is
+created.
+
 ## Document header
 
 The first part starts with a comment that describes the page setup and the
