@@ -1,0 +1,188 @@
+"""Resolve claim and relation anchors against a ``SemanticDocument``.
+
+An anchor either resolves to exactly one block (and, for a relation, to
+exactly one occurrence of its connective) or it is reported as unresolved or
+ambiguous.  Nothing here looks for a "nearest" block: when the named block is
+gone or holds other text, the functions say so and may list the blocks that
+contain the quoted text as candidates for the author, but they never use one.
+
+Validation and annotation both call these functions, so they cannot disagree
+about what an anchor points at.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Iterator
+
+from ..semantic import BlockNode, InlineNode, SemanticDocument
+from .model import Anchor, RelationAnchor
+
+
+_WHITESPACE = re.compile(r"\s+")
+_MAX_CANDIDATES = 5
+# Block kinds whose text lives in an attribute instead of in inline nodes.
+_TEXT_ATTR = {"math": "tex", "code": "code", "reference_entry": "text"}
+
+
+def block_text(block: BlockNode) -> str:
+    """Text carried by *block* itself, without the text of its child blocks."""
+
+    if block.inlines:
+        return "".join(node.plain() for node in block.inlines)
+    return block.attr(_TEXT_ATTR.get(block.kind, ""))
+
+
+def _squash(text: str) -> str:
+    return _WHITESPACE.sub(" ", text).strip()
+
+
+def _labels(nodes: tuple[InlineNode, ...]) -> Iterator[str]:
+    for node in nodes:
+        if node.kind == "span" and node.attr("label"):
+            yield node.attr("label")
+        yield from _labels(node.children)
+
+
+def _holds_quote(block: BlockNode, quote: str) -> bool:
+    """True when *quote* occurs in the text of *block* or of one block inside it.
+
+    Runs of whitespace compare equal.  The comparison is case-sensitive.
+    """
+
+    wanted = _squash(quote)
+    return any(wanted in _squash(block_text(item)) for item in block.walk())
+
+
+@dataclass(frozen=True)
+class BlockResolution:
+    """Result of resolving the block of an anchor.
+
+    ``state`` is ``resolved``, ``unresolved`` or ``ambiguous``.  ``reason``
+    is ``missing`` (no such block or label), ``duplicate`` (more than one) or
+    ``quote`` (the block exists but does not hold the quoted text).
+    ``candidates`` lists up to five ids of blocks whose own text holds the
+    quote; it is a hint for the author and is never used as the answer.
+    """
+
+    state: str
+    block: BlockNode | None = None
+    reason: str = ""
+    detail: str = ""
+    candidates: tuple[str, ...] = ()
+
+
+def resolve_block(document: SemanticDocument, anchor: Anchor | RelationAnchor) -> BlockResolution:
+    """Find the one block *anchor* names in *document*, or say why there is none."""
+
+    blocks = list(document.walk())
+    if anchor.block:
+        matches = [block for block in blocks if block.id == anchor.block]
+    else:
+        matches = [block for block in blocks if anchor.label in _labels(block.inlines)]
+    candidates: tuple[str, ...] = ()
+    if anchor.quote:
+        wanted = _squash(anchor.quote)
+        found = [block.id for block in blocks if wanted in _squash(block_text(block))]
+        candidates = tuple(dict.fromkeys(found))[:_MAX_CANDIDATES]
+    if not matches:
+        return BlockResolution(
+            "unresolved", reason="missing", candidates=candidates,
+            detail=f"{anchor.target} does not exist in document {anchor.document}",
+        )
+    if len(matches) > 1:
+        return BlockResolution(
+            "ambiguous", reason="duplicate",
+            detail=f"{anchor.target} occurs {len(matches)} times in document {anchor.document}",
+        )
+    block = matches[0]
+    if sum(1 for item in blocks if item.id == block.id) > 1:
+        # Reached through a label, but its id is shared: the block cannot be addressed by id afterwards.
+        return BlockResolution(
+            "ambiguous", reason="duplicate",
+            detail=f"{anchor.target} resolves to block id {block.id}, which occurs more than once in document {anchor.document}",
+        )
+    if anchor.quote and not _holds_quote(block, anchor.quote):
+        return BlockResolution(
+            "unresolved", reason="quote", candidates=tuple(item for item in candidates if item != block.id),
+            detail=(
+                f"{anchor.target} of document {anchor.document} exists but no longer holds the quoted text; "
+                "it may be a different block than the one that was anchored"
+            ),
+        )
+    return BlockResolution("resolved", block=block)
+
+
+def connective_pattern(connective: str) -> "re.Pattern[str]":
+    """Whole-word, case-insensitive pattern for *connective*; inner whitespace matches any whitespace run."""
+
+    words = [re.escape(word) for word in connective.split()]
+    return re.compile(r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ConnectiveLocation:
+    """Result of locating a relation's connective in its anchor block.
+
+    ``state`` is ``resolved``, ``unresolved`` (it does not occur),
+    ``ambiguous`` (the number of occurrences is not the number the anchor was
+    written for) or ``formatted`` (it occurs, but not inside one plain text
+    inline, so it cannot be wrapped without restructuring formatted text).
+    ``count`` is the number of whole-word occurrences in the block's text.
+    When resolved, ``inline`` is the index into ``block.inlines`` and
+    ``start``/``end`` delimit the connective inside that inline's text.
+    """
+
+    state: str
+    count: int = 0
+    inline: int = -1
+    start: int = 0
+    end: int = 0
+    detail: str = ""
+
+
+def locate_connective(block: BlockNode, anchor: RelationAnchor) -> ConnectiveLocation:
+    """Find the occurrence of ``anchor.connective`` that *anchor* names in *block*."""
+
+    pieces = [node.plain() for node in block.inlines]
+    text = "".join(pieces)
+    matches = list(connective_pattern(anchor.connective).finditer(text))
+    count = len(matches)
+    quoted = repr(anchor.connective)
+    where = f"block {block.id} of document {anchor.document}"
+    if count == 0:
+        hint = "" if block.inlines else f"; a {block.kind} block has no text of its own, anchor the block that holds the words"
+        return ConnectiveLocation("unresolved", detail=f"connective {quoted} does not occur in {where}{hint}")
+    if anchor.occurrence is None and count > 1:
+        return ConnectiveLocation("ambiguous", count=count, detail=(
+            f"connective {quoted} occurs {count} times in {where}; "
+            f"set 'occurrence' (1 to {count}) and 'of': {count} in the anchor"
+        ))
+    if anchor.of is not None and count != anchor.of:
+        return ConnectiveLocation("ambiguous", count=count, detail=(
+            f"connective {quoted} occurs {count} time(s) in {where} but the anchor was written for "
+            f"occurrence {anchor.occurrence} of {anchor.of}; which occurrence is meant can no longer be decided"
+        ))
+    match = matches[(anchor.occurrence or 1) - 1]
+    offset = 0
+    for index, piece in enumerate(pieces):
+        end = offset + len(piece)
+        if offset <= match.start() and match.end() <= end:
+            node = block.inlines[index]
+            if node.kind == "text" and not node.children and not node.attrs and not node.id:
+                return ConnectiveLocation(
+                    "resolved", count=count, inline=index, start=match.start() - offset, end=match.end() - offset,
+                )
+            break
+        offset = end
+    return ConnectiveLocation("formatted", count=count, detail=(
+        f"connective {quoted} in {where} lies inside formatted text or spans several inline nodes; "
+        "it is not wrapped as a relation anchor"
+    ))
+
+
+__all__ = [
+    "BlockResolution", "ConnectiveLocation", "block_text", "connective_pattern", "locate_connective",
+    "resolve_block",
+]
