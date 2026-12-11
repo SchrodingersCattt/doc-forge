@@ -9,6 +9,14 @@ Dual captions such as `Figure S8 | R.` keep one `R` sequence shared by all
 caption kinds, so a document that mixes `Scheme … | R.` and `Figure … | R.`
 still prints each `R` number once.
 
+`figures[].number` is therefore no longer unique across a manifest. Consumers
+that keyed figure records on `number` should key them on the new
+`figures[].index` (1-based output position) and can read the series from the
+new `figures[].kind`. `number` and `label` keep their meaning. Generated drawing
+ids (`wp:docPr/@id`) are now unique across the output package. Earlier output
+could repeat an id: deferred figures all received id 1, and a generated id
+could match a drawing in a template header.
+
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
 ## API

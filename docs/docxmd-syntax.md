@@ -66,7 +66,8 @@ still advances its own kind's ordinary sequence: after `Figure S8 | R1` and
 label appears in `figures[].label` in the assembly manifest, and
 `figures[].number` records the shared suffix number shown in that label (2
 for `Figure S8 | R2`), not the kind sequence number. The numbering prefix
-does not apply to dual labels.
+does not apply to dual labels. Because `number` repeats across sequences, key
+figure records on `figures[].index`; `figures[].kind` names the caption kind.
 
 For source-package edits, `roundtrip` keeps `source-bundle/baseline.md`,
 `full.md`, and `block-map.json` after the first export. Edit `full.md` and run

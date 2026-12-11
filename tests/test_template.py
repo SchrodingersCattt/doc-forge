@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from io import BytesIO
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Pt, RGBColor
+from lxml import etree
 from PIL import Image
 from docforge.cli import build_parser, main
 
@@ -415,6 +417,66 @@ def test_deferred_dual_captions_continue_the_shared_sequence(tmp_path: Path) -> 
         "Figure S1 | R1", "Scheme S2 | R2", "Scheme 2",
     ]
     assert [figure["number"] for figure in result.figures] == [1, 2, 2]
+
+
+def test_drawing_ids_stay_unique_when_caption_numbers_repeat(tmp_path: Path) -> None:
+    image = tmp_path / "figure.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _figure_template(template, image)
+    document = Document(template)
+    # A header logo and the sample figure already use ids in the 1000s.
+    document.sections[0].header.paragraphs[0].add_run().add_picture(str(image), width=500000)
+    header_ids = list(document.sections[0].header._element.iter(qn("wp:docPr")))
+    assert len(header_ids) == 1
+    header_ids[0].set("id", "1002")
+    body_ids = list(document.element.body.iter(qn("wp:docPr")))
+    assert len(body_ids) == 1
+    body_ids[0].set("id", "1001")
+    document.save(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![figure.png](figure.png)\n\nScheme 1. First scheme.\n\n"
+        "![figure.png](figure.png)\n\nFigure 1. First figure.\n\n"
+        "![figure.png](figure.png)\n\nChart 1. First chart.\n\n"
+        "# Table of Contents\n\n"
+        "![figure.png](figure.png)\n\nFigure 2. Deferred figure.\n\n"
+        "![figure.png](figure.png)\n\nScheme 2 | R. Deferred dual scheme.\n\n"
+        "![figure.png](figure.png)\n\nSupplementary Fig. 1. Deferred supplement.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", end_matter_placement="end",
+    )
+
+    wp ="{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+    ids: dict[str, list[str]] = {}
+    with zipfile.ZipFile(output) as package:
+        for name in package.namelist():
+            if name == "word/document.xml" or (
+                name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
+            ):
+                root = etree.fromstring(package.read(name))
+                ids[name] = [node.get("id") for node in root.iter(wp)]
+    document_ids = ids["word/document.xml"]
+    assert len(document_ids) == 6
+    assert sorted(i for name, values in ids.items() if name != "word/document.xml" for i in values) == ["1002"]
+    every_id = [value for values in ids.values() for value in values]
+    assert len(every_id) == len(set(every_id)), ids
+    assert all(int(value) > 0 for value in every_id)
+
+    # Caption numbers repeat across sequences; ``index`` is the unique key.
+    assert [figure["label"] for figure in result.figures] == [
+        "Scheme 1", "Figure 1", "Chart 1", "Figure 2", "Scheme 2 | R1", "Supplementary Fig. 1",
+    ]
+    assert [figure["number"] for figure in result.figures] == [1, 1, 1, 2, 1, 1]
+    assert [figure["index"] for figure in result.figures] == [1, 2, 3, 4, 5, 6]
+    assert [figure["kind"] for figure in result.figures] == [
+        "Scheme", "Figure", "Chart", "Figure", "Scheme", "Supplementary Fig.",
+    ]
+    # Body figures clone the template drawing; deferred ones do not.
+    assert [figure["template_region"] is not None for figure in result.figures] == [True] * 3 + [False] * 3
 
 
 def test_semantic_caption_style_ignores_numbering_style_with_candidate_id(tmp_path: Path) -> None:

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from docx import Document
 from docx.document import Document as DocumentType
@@ -1996,6 +1996,47 @@ def _clone_rendered_block(
     return []
 
 
+_DRAWING_ID_BASE = 1000
+
+
+def _drawing_id_allocator(document: DocumentType) -> Callable[[], int]:
+    """Return a callable that hands out ``wp:docPr`` ids unused in the package.
+
+    Word requires every drawing id to be unique across the main document,
+    headers, footers, notes and comments. All XML parts are scanned once, so a
+    retained template drawing such as a header logo keeps its id and generated
+    drawings never repeat it. The ids are independent of caption numbers,
+    which repeat across the Figure, Scheme, Chart and dual sequences.
+    """
+    used: set[int] = set()
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    for part in document.part.package.iter_parts():
+        element = getattr(part, "_element", None)
+        if element is None:
+            blob = getattr(part, "blob", None) or b""
+            if b"docPr" not in blob:
+                continue
+            try:
+                element = etree.fromstring(blob, parser)
+            except etree.XMLSyntaxError:
+                continue
+        for node in element.iter(qn("wp:docPr")):
+            value = (node.get("id") or "").strip()
+            if value.isdigit():
+                used.add(int(value))
+    candidate = _DRAWING_ID_BASE
+
+    def allocate() -> int:
+        nonlocal candidate
+        candidate += 1
+        while candidate in used:
+            candidate += 1
+        used.add(candidate)
+        return candidate
+
+    return allocate
+
+
 def _clone_figure(
     target: DocumentType,
     image: Block,
@@ -2003,12 +2044,20 @@ def _clone_figure(
     prototype: _TemplateRegion | None,
     caption_prototype,
     caption_style_id: str,
-    figure_number: int,
+    caption_number: int,
     section_width_twips: int | None = None,
     section_height_twips: int | None = None,
     number_prefix: str = "",
     caption_font_size: float | None = None,
+    *,
+    drawing_id: int,
 ) -> list:
+    """Clone one image and its caption.
+
+    ``caption_number`` is the number printed in the caption label;
+    ``drawing_id`` is the package-unique ``wp:docPr`` id. They are separate
+    because caption numbers repeat across caption sequences.
+    """
     image_path = Path(image.path)
     if not image_path.is_file():
         raise FileNotFoundError(f"Markdown image does not exist: {image_path}")
@@ -2056,7 +2105,7 @@ def _clone_figure(
                     ext.set("cx", str(width))
                     ext.set("cy", str(height))
         for doc_pr in drawing.iter(qn("wp:docPr")):
-            doc_pr.set("id", str(1000 + figure_number))
+            doc_pr.set("id", str(drawing_id))
             doc_pr.set("name", image_path.stem)
         run.append(drawing)
         paragraph.append(run)
@@ -2074,6 +2123,10 @@ def _clone_figure(
         relation_id, _ = target.part.get_or_add_image(BytesIO(image_bytes))
         for blip in paragraph.iter(qn("a:blip")):
             blip.set(qn("r:embed"), relation_id)
+        # The scratch document numbers its drawing from 1; take a
+        # package-unique id instead.
+        for doc_pr in paragraph.iter(qn("wp:docPr")):
+            doc_pr.set("id", str(drawing_id))
     _set_drawing_description(paragraph, _drawing_description(image.text, caption))
     height_twips = section_height_twips or _section_text_height_twips(target.sections[-1]._sectPr)
     points = caption_font_size or _style_points(target, caption_style_id)
@@ -2094,7 +2147,7 @@ def _clone_figure(
                     other.set("cy", str(limit))
     if not caption.strip():
         return [paragraph]
-    label, caption_text = _numbered_caption(caption, figure_number, number_prefix)
+    label, caption_text = _numbered_caption(caption, caption_number, number_prefix)
     if not image.text.strip():
         _set_drawing_description(paragraph, _drawing_description("", caption_text))
     caption_text = f"**{label}.**{caption_text[len(label) + 1:]}"
@@ -2974,6 +3027,7 @@ def assemble_markdown_template(
     body_index = 0
     figure_index = 0
     figure_counters: dict[tuple[str, str], int] = {}
+    next_drawing_id = _drawing_id_allocator(template)
     equation_index = 1
     table_index = 1
     reserved_table_labels = _reserved_table_labels((*body_blocks, *deferred))
@@ -3148,6 +3202,7 @@ def assemble_markdown_template(
                 section_height_twips=_section_text_height_twips(render_section),
                 number_prefix=numbering_prefix,
                 caption_font_size=caption_font_size,
+                drawing_id=next_drawing_id(),
             )
         )
         if resolved_span == "page" and page_span_requires_breaks:
@@ -3160,6 +3215,8 @@ def assemble_markdown_template(
             section_geometries.append(_section_geometry(figure_section))
         figures.append(
             {
+                "index": figure_index + 1,
+                "kind": _caption_kind(caption),
                 "number": figure_number,
                 "label": _numbered_caption(caption, figure_number, numbering_prefix)[0] if caption else "",
                 "path": str(Path(image.path).resolve()),
@@ -3307,12 +3364,15 @@ def assemble_markdown_template(
                 section_width_twips=_section_width_twips(figure_section),
                 section_height_twips=_section_text_height_twips(figure_section),
                 number_prefix=numbering_prefix, caption_font_size=caption_font_size,
+                drawing_id=next_drawing_id(),
             ))
             if breaks:
                 output_nodes.append(_section_break_node(figure_section))
                 section_sources.append(final_region.index)
                 section_geometries.append(_section_geometry(figure_section))
             figures.append({
+                "index": figure_index + 1,
+                "kind": _caption_kind(caption),
                 "number": figure_number,
                 "label": _numbered_caption(caption, figure_number, numbering_prefix)[0] if caption else "",
                 "path": str(Path(image.path).resolve()), "sha256": sha256_file(Path(image.path)),
