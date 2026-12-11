@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterator, Mapping
 
+from ..latex_syntax import CITATION_COMMANDS
+
 
 SCHEMA = "docforge.semantic.v1"
 
@@ -366,6 +368,9 @@ class SemanticDocument:
                     raw = block.attr(name)
                     if raw and (not raw.isdigit() or int(raw) < 1):
                         errors.append(f"{block.id} has invalid {name}")
+            for command in _citation_commands(block.inlines):
+                if command not in CITATION_COMMANDS:
+                    errors.append(f"{block.id} has a citation with unsupported command {command}")
         resource_ids = [item.id for item in self.resources]
         if len(resource_ids) != len(set(resource_ids)):
             errors.append("duplicate resource id")
@@ -373,6 +378,15 @@ class SemanticDocument:
             if not item.key:
                 errors.append(f"reference {item.id} has an empty key")
         return tuple(errors)
+
+
+def _citation_commands(nodes: tuple[InlineNode, ...]) -> Iterator[str]:
+    """``command`` attributes of citation inlines. A missing one means ``cite``."""
+
+    for node in nodes:
+        if node.kind == "citation":
+            yield node.attr("command") or "cite"
+        yield from _citation_commands(node.children)
 
 
 def _optional_int(value: object) -> int | None:
