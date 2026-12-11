@@ -47,7 +47,10 @@ It does not contain source text, XML, user filenames, absolute paths, project
 identifiers, or raw hashes. Volatile package metadata is excluded from semantic
 projections. Missing or corrupted snapshots fail with
 `SNAPSHOT_SHA_MISMATCH`; source/output/report collisions fail with
-`PATH_COLLISION` before publication.
+`PATH_COLLISION` before publication. `apply-delta` also refuses, with a
+`ValueError` and even with `--force`, an output that is the same file as the
+source DOCX or the Markdown inputs through a hard link or other alias that path
+resolution alone does not reveal.
 
 For OOXML sources, format dispatch checks both extension and package magic
 before staging or invoking Pandoc. Word-processing OOXML is supported;

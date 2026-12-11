@@ -114,6 +114,8 @@ pytest tests/test_contract.py::test_contract_runs_redline_render_and_consistent_
 
 Pandoc is required for display-math OMML and for DOCX export tests that invoke it. PyMuPDF is required only for the PDF-figure regression; without it that test is skipped and a PDF figure raises instead of becoming a missing-figure placeholder.
 
+Optional dependencies are declared as extras: `pdf` and `tex` (PyMuPDF), `pipeline` (PyYAML), `word` (pywin32, Windows only), and `tests` (which now includes PyMuPDF). The `tex` extra no longer installs `bibtexparser` or `numpy`, and `plot` no longer lists `numpy` directly; nothing in `src/` imports them. `.github/workflows/tests.yml` runs the suite with Pandoc 3.1.11.1 and sets `DOCFORGE_REQUIRE_PANDOC`, so a missing or different Pandoc fails CI instead of skipping. Its render job sets `DOCFORGE_REQUIRE_LIBREOFFICE=1` for the LibreOffice gates above.
+
 ## Pair corpus
 
 Slice toward epic #50. This note does not close the epic.
