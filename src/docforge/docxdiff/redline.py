@@ -499,7 +499,15 @@ class _RatioTable:
             except (OSError, ValueError):
                 raw = {}
             if isinstance(raw, dict):
-                self._disk_values = {str(key): float(value) for key, value in raw.items()}
+                # A cache is only an accelerator: a malformed entry means the
+                # file cannot be trusted, so fall back to a cold start.
+                try:
+                    values = {str(key): float(value) for key, value in raw.items()}
+                except (TypeError, ValueError, OverflowError):
+                    values = {}
+                if not all(0.0 <= value <= 1.0 for value in values.values()):
+                    values = {}
+                self._disk_values = values
 
     def _load_disk_hit(self, a: str, b: str) -> float | None:
         if not self._disk_values:
@@ -713,38 +721,84 @@ def _exact_key(block: Block) -> tuple[str, bool, str] | None:
     return (block.kind, block.drawing, text)
 
 
-def _affix_pair_accepted(left: Block, right: Block) -> bool:
-    """Whether a leading or trailing pair can be stripped as a forced match.
+def _affix_key(block: Block) -> tuple[str, bool, str] | None:
+    """Exact key of a block that may take part in affix stripping, else None.
 
-    An exact-key hit is not enough. ``_stable_block_label`` matches score 7.0,
-    and identical wording with conflicting ``ref_*`` bookmarks scores -8.0, so
-    a same-text pair can be a worse choice than two gaps. Empty-text blocks are
-    never stripped. Same-text ``_score`` paths do not need a ratio table.
+    Only blocks whose same-text ``_score`` is the plain exact-text value
+    (6.0 for paragraphs, 5.0 otherwise) qualify. A ``ref_*`` bookmark can earn
+    7.0 against a differently worded block, and bibliography prose is scored
+    on the reference path (at most 4.5), where an identical block with another
+    style could outscore it; both are left to the full aligner.
     """
-    left_key = _exact_key(left)
-    right_key = _exact_key(right)
-    if left_key is None or left_key != right_key:
-        return False
-    # Two gaps cost -2.70; only force a match when ``_score`` would accept it.
-    return _score(left, right) > -2.70
+    key = _exact_key(block)
+    if key is None or _stable_block_label(block) is not None:
+        return None
+    if _reference_content(block) is not None:
+        return None
+    return key
 
 
 def _common_affix_lengths(
     base: list[Block], current: list[Block]
 ) -> tuple[int, int]:
-    """Return common prefix and suffix lengths that ``_score`` would accept.
+    """Return how many leading and trailing pairs are forced matches.
 
-    Pairs must share an exact key and receive an accepted ``_score`` (without a
-    ratio table) so conflicting bibliography bookmarks cannot be forced into a
-    match. Empty-text blocks are never stripped.
+    A pair is stripped only when both blocks have the same ``_affix_key`` and
+    no other block in ``base`` or ``current`` has that ``_exact_key``
+    (labelled and reference blocks included).
+
+    Why this equals the full Needleman–Wunsch result: for such a pair
+    ``(x, y)``, ``_score(x, y)`` is the largest score ``_score`` can give
+    ``x`` or ``y`` with any partner. No stable label means no 7.0, no reference
+    content means no reference path, and any other partner has a different
+    exact key, so it scores at least 2.0 lower (a distinct paragraph is below
+    4.0, a distinct table 2.0). Exchange argument: take an alignment that does
+    not match ``(x, y)``. Either ``x`` is matched to some ``y'`` while ``y`` is a
+    gap, ``y`` is matched to some ``x'`` while ``x`` is a gap, or both are gaps.
+    Rematching ``x`` with ``y`` and turning the displaced partner into a gap
+    keeps the alignment valid (``x`` and ``y`` are the first, or last, blocks
+    left) and raises the total by at least 2.0, or by ``score + 2.70`` in the
+    two-gap case. So every optimal alignment uses the pair, with a margin far
+    above float rounding, and no tie can make the full matrix choose another
+    path. Uniqueness is what rules out ties with an identical duplicate.
+
+    The full matrix reaches the middle sub-problem with the prefix score
+    already added; ``_align`` passes that sum to ``_align_dp`` as ``origin`` so
+    the middle cells hold bit-identical values. A stripped suffix leaves the
+    middle cells unchanged because forward DP values only depend on earlier
+    rows and columns.
     """
+    base_keys = [_affix_key(block) for block in base]
+    current_keys = [_affix_key(block) for block in current]
+    # Count every block with the key, including labelled or reference blocks
+    # that cannot be stripped themselves: they still score 6.0 against it.
+    base_counts: dict[tuple[str, bool, str], int] = {}
+    for block in base:
+        key = _exact_key(block)
+        if key is not None:
+            base_counts[key] = base_counts.get(key, 0) + 1
+    current_counts: dict[tuple[str, bool, str], int] = {}
+    for block in current:
+        key = _exact_key(block)
+        if key is not None:
+            current_counts[key] = current_counts.get(key, 0) + 1
+
+    def forced(left: int, right: int) -> bool:
+        key = base_keys[left]
+        return (
+            key is not None
+            and key == current_keys[right]
+            and base_counts[key] == 1
+            and current_counts[key] == 1
+        )
+
     prefix = 0
     limit = min(len(base), len(current))
-    while prefix < limit and _affix_pair_accepted(base[prefix], current[prefix]):
+    while prefix < limit and forced(prefix, prefix):
         prefix += 1
     suffix = 0
-    while suffix < limit - prefix and _affix_pair_accepted(
-        base[len(base) - 1 - suffix], current[len(current) - 1 - suffix]
+    while suffix < limit - prefix and forced(
+        len(base) - 1 - suffix, len(current) - 1 - suffix
     ):
         suffix += 1
     return prefix, suffix
@@ -805,6 +859,12 @@ def _equality_path_deviation(base: list[Block], current: list[Block]) -> int:
     return deviation
 
 
+# Band geometry for ``_alignment_band_width``. Module-level so tests can narrow
+# the band and exercise the banded and widening paths on small inputs.
+_BAND_MIN_WIDTH = 32
+_BAND_MARGIN = 32
+
+
 def _alignment_band_width(base: list[Block], current: list[Block]) -> int:
     """Band width that keeps the fuzzy NW path for typical manuscript edits.
 
@@ -814,7 +874,54 @@ def _alignment_band_width(base: list[Block], current: list[Block]) -> int:
     """
     imbalance = abs(len(base) - len(current))
     deviation = _equality_path_deviation(base, current)
-    return max(32, imbalance, deviation) + 32
+    return max(_BAND_MIN_WIDTH, imbalance, deviation) + _BAND_MARGIN
+
+
+def _outside_band_bounds(
+    base: list[Block], current: list[Block], width: int
+) -> tuple[list[float], list[float]]:
+    """Upper bounds on ``_score`` for each block against far partners.
+
+    A far partner sits more than ``width`` positions away, outside the band.
+    The bounds follow ``_score`` without computing any ratio: 7.0 needs the
+    same stable label, 6.0 (5.0 for tables and other blocks) needs the same
+    kind, drawing flag and semantic text, and otherwise a paragraph scores at
+    most 4.5 (reference path; a fuzzy ratio below 1 gives less than 4.0), a
+    table 2.0 and any other block -2.0.
+    """
+
+    def bounds(blocks: list[Block], others: list[Block]) -> list[float]:
+        key_spans: dict[tuple[str, bool, str], tuple[int, int]] = {}
+        label_spans: dict[str, tuple[int, int]] = {}
+        for index, block in enumerate(others):
+            key = (block.kind, block.drawing, _semantic_text(block.text))
+            low, high = key_spans.get(key, (index, index))
+            key_spans[key] = (min(low, index), max(high, index))
+            label = _stable_block_label(block)
+            if label is not None:
+                low, high = label_spans.get(label, (index, index))
+                label_spans[label] = (min(low, index), max(high, index))
+
+        def far(span: tuple[int, int] | None, index: int) -> bool:
+            return span is not None and (span[0] < index - width or span[1] > index + width)
+
+        out: list[float] = []
+        for index, block in enumerate(blocks):
+            label = _stable_block_label(block)
+            key = (block.kind, block.drawing, _semantic_text(block.text))
+            if label is not None and far(label_spans.get(label), index):
+                out.append(7.0)
+            elif far(key_spans.get(key), index):
+                out.append(6.0 if block.kind == "p" else 5.0)
+            elif block.kind == "p":
+                out.append(4.5)
+            elif block.kind == "tbl":
+                out.append(2.0)
+            else:
+                out.append(-2.0)
+        return out
+
+    return bounds(base, current), bounds(current, base)
 
 
 def _band_ratio_pairs(base: list[Block], current: list[Block], width: int) -> set[tuple[str, str]]:
@@ -852,6 +959,12 @@ def _align(
     else:
         middle_base = base[prefix : len(base) - suffix]
         middle_current = current[prefix : len(current) - suffix]
+    # The full matrix enters the middle with the stripped prefix already
+    # scored; start the middle DP from the same value so its cells match the
+    # full matrix exactly (see ``_common_affix_lengths``).
+    origin = 0.0
+    for index in range(prefix):
+        origin += _score(base[index], current[index])
     try:
         if not middle_base and not middle_current:
             middle: list[tuple[str, int | None, int | None]] = []
@@ -862,11 +975,11 @@ def _align(
                 width = min(width, max_width)
                 ratios.fill(_band_ratio_pairs(middle_base, middle_current, width), workers)
                 middle, touched_edge = _align_dp(
-                    middle_base, middle_current, ratios, width=width
+                    middle_base, middle_current, ratios, width=width, origin=origin
                 )
                 if not touched_edge or width >= max_width:
                     break
-                width = max_width if width * 2 >= max_width else width * 2
+                width = max_width if width * 2 >= max_width else max(1, width * 2)
         edits: list[tuple[str, int | None, int | None]] = [
             ("match", index, index) for index in range(prefix)
         ]
@@ -897,12 +1010,28 @@ def _align_dp(
     ratios: _RatioTable,
     *,
     width: int | None = None,
+    origin: float = 0.0,
 ) -> tuple[list[tuple[str, int | None, int | None]], bool]:
     """Needleman–Wunsch over ``_score``.
 
     When ``width`` is set, only cells with ``|i-j| <= width`` are evaluated.
-    The boolean result is true when the recovered path uses a cell on that
-    band edge, which signals ``_align`` to widen and retry.
+    The boolean result is true when the banded result is not proven equal to
+    the full matrix, which signals ``_align`` to widen and retry: either the
+    recovered path uses a cell on the band edge, or the excursion bound below
+    cannot rule out a better path through cells outside the band. ``origin``
+    is the score of cell ``(0, 0)``: the stripped prefix score, so float
+    rounding in every later cell matches the full matrix.
+
+    Excursion bound. A path that leaves the band does so from an edge cell
+    ``(i, i+w)`` (or ``(j+w, j)``), runs through skipped cells, and re-enters
+    at a later cell on the same edge. While outside it consumes base rows
+    ``i..i2-1`` (current columns on the lower side); each consumed block is
+    either a gap or matched to a partner more than ``w`` positions away, so
+    it adds at most ``max(bound, gap)`` from ``_outside_band_bounds``. A
+    second DP layer ``outside`` carries an upper bound on every path that has
+    left the band at least once. If that bound at ``(n, m)`` is below the
+    banded optimum, every optimal path of the full matrix lies inside the
+    band, so both tracebacks make the same choices.
     """
     n, m, gap = len(base), len(current), -1.35
     if n == 0 and m == 0:
@@ -912,27 +1041,49 @@ def _align_dp(
     scores = [array("d", [unreachable] * (m + 1)) for _ in range(n + 1)]
     # 1 = match, 2 = delete, 3 = insert
     steps = [array("b", [0] * (m + 1)) for _ in range(n + 1)]
-    scores[0][0] = 0.0
+    scores[0][0] = origin
     for i in range(1, n + 1):
         scores[i][0] = scores[i - 1][0] + gap
         steps[i][0] = 2
     for j in range(1, m + 1):
         scores[0][j] = scores[0][j - 1] + gap
         steps[0][j] = 3
+    band = 0
+    row_prefix: list[float] = []
+    column_prefix: list[float] = []
+    best_upper = best_lower = unreachable
+    outside_prev = array("d", [unreachable] * (m + 1))
+    if banded:
+        assert width is not None
+        band = width
+        row_bounds, column_bounds = _outside_band_bounds(base, current, band)
+        row_prefix = [0.0]
+        for bound in row_bounds:
+            row_prefix.append(row_prefix[-1] + max(bound, gap))
+        column_prefix = [0.0]
+        for bound in column_bounds:
+            column_prefix.append(column_prefix[-1] + max(bound, gap))
+        # Row 0 and column 0 beyond the band only lose score, so the band
+        # corners dominate every exit from them.
+        if band <= m:
+            best_upper = scores[0][band] - row_prefix[0]
+        if band <= n:
+            best_lower = scores[band][0] - column_prefix[0]
     for i in range(1, n + 1):
         score_row = scores[i]
         prev_row = scores[i - 1]
         step_row = steps[i]
         left_block = base[i - 1]
         if banded:
-            assert width is not None
-            j_start = max(1, i - width)
-            j_stop = min(m, i + width)
+            j_start = max(1, i - band)
+            j_stop = min(m, i + band)
+            outside_row = array("d", [unreachable] * (m + 1))
         else:
             j_start = 1
             j_stop = m
         for j in range(j_start, j_stop + 1):
-            match = prev_row[j - 1] + _score(left_block, current[j - 1], ratios)
+            score = _score(left_block, current[j - 1], ratios)
+            match = prev_row[j - 1] + score
             delete = prev_row[j] + gap if prev_row[j] > unreachable / 2 else unreachable
             insert = score_row[j - 1] + gap if score_row[j - 1] > unreachable / 2 else unreachable
             if match >= delete and match >= insert:
@@ -944,16 +1095,40 @@ def _align_dp(
             else:
                 score_row[j] = insert
                 step_row[j] = 3
+            if banded:
+                outside = unreachable
+                if outside_prev[j - 1] > unreachable / 2:
+                    outside = outside_prev[j - 1] + score
+                if outside_prev[j] > unreachable / 2:
+                    outside = max(outside, outside_prev[j] + gap)
+                if outside_row[j - 1] > unreachable / 2:
+                    outside = max(outside, outside_row[j - 1] + gap)
+                if j == i + band and best_upper > unreachable / 2:
+                    outside = max(outside, best_upper + row_prefix[i])
+                if j == i - band and best_lower > unreachable / 2:
+                    outside = max(outside, best_lower + column_prefix[j])
+                outside_row[j] = outside
+        if banded:
+            # Exits from this row's edge cells serve re-entries further down.
+            if i + band <= m:
+                reach = max(score_row[i + band], outside_row[i + band])
+                best_upper = max(best_upper, reach - row_prefix[i])
+            if 1 <= i - band:
+                reach = max(score_row[i - band], outside_row[i - band])
+                best_lower = max(best_lower, reach - column_prefix[i - band])
+            outside_prev = outside_row
     if scores[n][m] <= unreachable / 2:
         return [], True
+    # A small margin keeps a near-tie outside the band from being ignored.
+    escaped = banded and outside_prev[m] > scores[n][m] - 1e-6
     edits: list[tuple[str, int | None, int | None]] = []
-    touched_edge = False
+    touched_edge = escaped
     i, j = n, m
     while i or j:
         action = steps[i][j]
         if action == 0:
             return [], True
-        if banded and width is not None and i > 0 and j > 0 and abs(i - j) >= width:
+        if banded and i > 0 and j > 0 and abs(i - j) >= band:
             touched_edge = True
         if action == 1:
             edits.append(("match", i - 1, j - 1))
@@ -973,6 +1148,10 @@ def _align_scored(
     current: list[Block],
     ratios: _RatioTable,
 ) -> list[tuple[str, int | None, int | None]]:
+    """Full-matrix alignment without affix stripping or banding.
+
+    This is the reference ``_align`` must reproduce; the tests compare both.
+    """
     edits, _touched = _align_dp(base, current, ratios, width=None)
     return _pair_in_place_rewrites(base, current, edits)
 
