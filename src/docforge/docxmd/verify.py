@@ -666,8 +666,9 @@ def _exact_roundtrip(
     staged_audit.write_text(json.dumps(public_audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # Final publication is the only point at which destination paths are
     # touched.  All source-package work and validation above is reversible.
-    # The DOCX, audit, and optional redline are published as one set: if a
-    # later replacement fails, the previous files are restored.
+    # The DOCX, audit, and optional redline are replaced one after another;
+    # if a later replacement fails, publish_files makes a best-effort attempt
+    # to restore the previous files.  It is not a multi-file transaction.
     from ..publish import publish_files
 
     pairs = [(staged_output, output), (staged_audit, audit_path)]

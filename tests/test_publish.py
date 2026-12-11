@@ -133,6 +133,90 @@ def test_publish_files_rolls_back_when_a_later_replace_fails(tmp_path: Path, mon
     assert sorted(path.name for path in tmp_path.iterdir()) == ["a.docx", "a.manifest.json", "stage"]
 
 
+def _alias(kind: str, target: Path, link: Path) -> None:
+    try:
+        if kind == "symlink":
+            os.symlink(target, link)
+        else:
+            os.link(target, link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"{kind} not available here: {exc}")
+
+
+def test_publish_refuses_staged_file_that_is_the_destination(tmp_path: Path) -> None:
+    dest = tmp_path / "out.docx"
+    dest.write_bytes(b"KEEP")
+    (tmp_path / "sub").mkdir()
+    for staged in (dest, tmp_path / "sub" / ".." / "out.docx"):
+        with pytest.raises(ValueError, match="same file"):
+            publish_file(staged, dest, overwrite=True)
+        assert dest.read_bytes() == b"KEEP"
+        with pytest.raises(ValueError, match="also a publish destination"):
+            publish_files([(staged, dest)], overwrite=True)
+        assert dest.read_bytes() == b"KEEP"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["out.docx", "sub"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_publish_refuses_staged_file_that_aliases_the_destination(tmp_path: Path, kind: str) -> None:
+    dest = tmp_path / "out.docx"
+    dest.write_bytes(b"KEEP")
+    alias = tmp_path / "alias.docx"
+    _alias(kind, dest, alias)
+    with pytest.raises(ValueError, match="same file"):
+        publish_file(alias, dest, overwrite=True)
+    assert dest.read_bytes() == b"KEEP"
+    assert alias.read_bytes() == b"KEEP"
+    with pytest.raises(ValueError, match="also a publish destination"):
+        publish_files([(alias, dest)], overwrite=True)
+    assert dest.read_bytes() == b"KEEP"
+    assert alias.read_bytes() == b"KEEP"
+
+
+def test_publish_refuses_case_only_alias_on_case_insensitive_filesystem(tmp_path: Path) -> None:
+    dest = tmp_path / "out.docx"
+    dest.write_bytes(b"KEEP")
+    alias = tmp_path / "OUT.DOCX"
+    if not alias.exists():
+        pytest.skip("case-sensitive filesystem")
+    with pytest.raises(ValueError, match="same file"):
+        publish_file(alias, dest, overwrite=True)
+    with pytest.raises(ValueError, match="also a publish destination"):
+        publish_files([(alias, dest)], overwrite=True)
+    assert dest.read_bytes() == b"KEEP"
+
+
+def test_publish_files_refuses_staged_file_that_is_another_destination(tmp_path: Path) -> None:
+    first, second = tmp_path / "a.docx", tmp_path / "a.manifest.json"
+    first.write_bytes(b"OLD-A")
+    second.write_bytes(b"OLD-B")
+    staged = tmp_path / "staged-b.json"
+    staged.write_bytes(b"NEW-B")
+    with pytest.raises(ValueError, match="also a publish destination"):
+        publish_files([(second, first), (staged, second)], overwrite=True)
+    assert first.read_bytes() == b"OLD-A"
+    assert second.read_bytes() == b"OLD-B"
+    assert staged.read_bytes() == b"NEW-B"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.docx", "a.manifest.json", "staged-b.json"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_publish_files_refuses_destinations_that_alias_each_other(tmp_path: Path, kind: str) -> None:
+    first = tmp_path / "a.docx"
+    first.write_bytes(b"OLD")
+    alias = tmp_path / "b.docx"
+    _alias(kind, first, alias)
+    staged_a, staged_b = tmp_path / "new-a", tmp_path / "new-b"
+    staged_a.write_bytes(b"NEW-A")
+    staged_b.write_bytes(b"NEW-B")
+    with pytest.raises(ValueError, match="destinations must be distinct"):
+        publish_files([(staged_a, first), (staged_b, alias)], overwrite=True)
+    assert first.read_bytes() == b"OLD"
+    assert alias.read_bytes() == b"OLD"
+    assert staged_a.read_bytes() == b"NEW-A"
+    assert staged_b.read_bytes() == b"NEW-B"
+
+
 # -- template assembly -----------------------------------------------------
 
 
@@ -210,28 +294,97 @@ def test_standalone_md2docx_verification_failure_keeps_previous_output(tmp_path:
 # -- convert exit codes and labels ------------------------------------------
 
 
-def test_cli_convert_exits_nonzero_when_audit_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+_PROFILE = {
+    "schema": "docforge.style.v1",
+    "roles": {"body": {"word_style": "Normal", "font": {"size_pt": 13}}},
+}
+
+
+def _audit_returns(monkeypatch, status: str) -> ValidationReport:
     from docforge.adapters.protocol import finding
 
+    severity = "error" if status == "fail" else "warning"
+    report = ValidationReport(status, (finding(severity, "docx.relationships", "relationship target is missing"),))
+    # api.audit, the restyle engine, and the patch engine all resolve this
+    # name at call time, so one patch covers every DOCX publication path.
+    monkeypatch.setattr("docforge.adapters.docx.audit_docx", lambda _path: report)
+    return report
+
+
+def test_cli_convert_failed_audit_publishes_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     source = tmp_path / "source.md"
     source.write_text("Body.\n", encoding="utf-8")
     output = tmp_path / "out.docx"
     assert cli_main(["convert", str(source), str(output)]) == 0
+    previous = output.read_bytes()
     capsys.readouterr()
 
-    failed = ValidationReport("fail", (finding("error", "docx.relationships", "relationship target is missing"),))
-    monkeypatch.setattr("docforge.api.audit", lambda _path: failed)
+    _audit_returns(monkeypatch, "fail")
     assert cli_main(["convert", str(source), str(output), "--force"]) == 1
     err = capsys.readouterr().err
-    assert "output validation failed" in err
+    assert "nothing was published" in err
     assert "docx.relationships" in err
+    assert output.read_bytes() == previous
+    fresh = tmp_path / "fresh" / "out.docx"
+    assert cli_main(["convert", str(source), str(fresh)]) == 1
+    assert list(fresh.parent.iterdir()) == []
+    assert _leftovers(tmp_path) == []
 
+
+def _convert_cases(tmp_path: Path):
+    from docforge.api import convert, read, restyle, write
+
+    source = tmp_path / "source.md"
+    source.write_text("Body sentence.\n", encoding="utf-8")
+    base = tmp_path / "base.docx"
+    convert(source, base)
+    document = read(source).document
+    return {
+        "rebuild": lambda out: convert(source, out, force=True),
+        "rebuild-style": lambda out: convert(source, out, style=_PROFILE, force=True),
+        "semantic": lambda out: write(document, out, force=True),
+        "semantic-style": lambda out: write(document, out, style=_PROFILE, force=True),
+        "exact-reuse": lambda out: convert(base, out, force=True),
+        "docx-style": lambda out: convert(base, out, style=_PROFILE, force=True),
+        "restyle": lambda out: restyle(base, out, profile=_PROFILE, force=True),
+    }
+
+
+@pytest.mark.parametrize("case", [
+    "rebuild", "rebuild-style", "semantic", "semantic-style", "exact-reuse", "docx-style", "restyle",
+])
+def test_failed_audit_raises_and_keeps_previous_output(tmp_path: Path, monkeypatch, case: str) -> None:
+    from docforge.adapters.protocol import AuditFailedError, ConversionError
+
+    run = _convert_cases(tmp_path)[case]
+    output = tmp_path / "out.docx"
+    output.write_bytes(b"PREVIOUS OUTPUT")
+    fresh = tmp_path / "fresh.docx"
+    before = sorted(path.name for path in tmp_path.iterdir())
+    failed = _audit_returns(monkeypatch, "fail")
+    for target in (output, fresh):
+        with pytest.raises(AuditFailedError) as caught:
+            run(target)
+        assert isinstance(caught.value, VerificationError)
+        assert isinstance(caught.value, ConversionError)
+        assert caught.value.code == "AUDIT_FAILED"
+        assert caught.value.report is failed
+    assert output.read_bytes() == b"PREVIOUS OUTPUT"
+    assert not fresh.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("status", ["warn", "unavailable"])
+def test_non_failing_audit_still_publishes(tmp_path: Path, monkeypatch, status: str) -> None:
     from docforge.api import convert
 
-    # The API keeps returning the result; the caller inspects ``ok``.
-    result = convert(source, output, force=True)
-    assert result.execution_mode == "REBUILD"
-    assert result.validation.ok is False
+    source = tmp_path / "source.md"
+    source.write_text("Body.\n", encoding="utf-8")
+    _audit_returns(monkeypatch, status)
+    result = convert(source, tmp_path / "out.docx")
+    assert result.validation.status == status
+    assert (tmp_path / "out.docx").read_bytes()[:2] == b"PK"
+    assert _leftovers(tmp_path) == []
 
 
 def test_convert_markdown_with_style_reports_rebuild(tmp_path: Path) -> None:

@@ -28,6 +28,7 @@ from ..semantic import (
 )
 from .inlines import citation_keys, parse_markdown_inlines, write_latex_inlines, write_markdown_inlines
 from .protocol import (
+    AuditFailedError,
     ConversionError,
     FormatCapabilities,
     ReadOptions,
@@ -289,7 +290,7 @@ def publish_text_export(
         files[item.output_rel] = item.source.read_bytes()
     report = _audit_text_export(files, output.name, kind=kind, placements=placements, origin=origin)
     if not report.ok:
-        raise ConversionError("export audit failed", code="AUDIT_FAILED", diagnostics=report.diagnostics)
+        raise AuditFailedError("export audit failed", report)
     _publish_files(output, files, force=force)
     return report
 

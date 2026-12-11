@@ -5,9 +5,11 @@ checked there, and only then moved into place with ``os.replace``.  A failed
 build or a failed check therefore never leaves a partial or unverified file
 at the destination, and an existing destination stays as it was.
 
-``publish_file`` publishes one file.  ``publish_files`` publishes several
-files as one set and restores the previous files if a later replacement
-fails.  Verification exceptions are never swallowed.
+``publish_file`` publishes one file.  ``publish_files`` replaces several
+files one after another and, if a later replacement fails, makes a
+best-effort attempt to restore the previous files.  It is not a multi-file
+transaction: a crash or a concurrent reader can observe a mix of previous
+and new files.  Verification exceptions are never swallowed.
 """
 
 from __future__ import annotations
@@ -23,11 +25,15 @@ from typing import Callable, Iterator, Sequence
 
 
 class VerificationError(RuntimeError):
-    """A staged file failed its pre-publication check."""
+    """A staged file failed its pre-publication check.
 
-    def __init__(self, message: str, *, diagnostics: tuple = ()) -> None:
+    ``report`` is the check's ``ValidationReport`` when it produced one.
+    """
+
+    def __init__(self, message: str, *, diagnostics: tuple = (), report: object | None = None) -> None:
         super().__init__(message)
         self.diagnostics = diagnostics
+        self.report = report
 
 
 def staging_path(dest: Path) -> Path:
@@ -85,13 +91,17 @@ def publish_file(
     file by raising; a returned object whose ``ok`` attribute is false (such
     as a ``ValidationReport``) also rejects it.  Its return value is returned.
     Without ``overwrite`` an existing destination raises ``FileExistsError``.
+    A staged file that is, or aliases, the destination raises ``ValueError``
+    before anything is moved or deleted; both files are left as they were.
     """
 
     staged, dest = Path(staged), Path(dest)
+    # Identity checks come before the try block: only a staged file that is
+    # known to be distinct from the destination is consumed on failure.
+    if _same_file(staged, dest):
+        raise ValueError(f"staged file and destination are the same file: {dest}")
     local = staged
     try:
-        if staged.resolve() == dest.resolve():
-            raise ValueError(f"staged file and destination are the same path: {dest}")
         _check_destination(dest, overwrite=overwrite)
         if not _same_filesystem(staged, dest):
             local = staging_path(dest)
@@ -107,19 +117,32 @@ def publish_file(
 
 
 def publish_files(pairs: Sequence[tuple[Path, Path]], *, overwrite: bool = False) -> None:
-    """Publish ``(staged, dest)`` pairs as one set.
+    """Replace each destination with its staged file, in order.
 
-    Every destination is checked before any of them changes.  Existing
-    destinations are moved to backups and replaced one by one.  If a later
-    replacement fails, installed files are removed and the backups restored,
-    so the destinations are either all previous or all new.  Staged files are
-    consumed as in :func:`publish_file`.
+    This is a sequential replace with best-effort rollback, not a multi-file
+    atomic transaction.  Every destination is checked before any of them
+    changes.  Existing destinations are moved to backups and replaced one by
+    one.  If a later replacement fails, installed files are removed and the
+    backups restored; a failed restore is reported in the raised error.  A
+    crash during the loop, or a concurrent reader, can observe a mix of
+    previous and new files.  Staged files are consumed as in
+    :func:`publish_file`.
+
+    Staged files that alias a destination in the set, destinations that alias
+    each other, and staged files that alias each other raise ``ValueError``
+    before anything is moved or deleted.
     """
 
     items = [(Path(staged), Path(dest)) for staged, dest in pairs]
-    resolved = [dest.resolve() for _staged, dest in items]
-    if len(resolved) != len(set(resolved)):
-        raise ValueError("publish destinations must be distinct")
+    for index, (staged, dest) in enumerate(items):
+        for other_staged, other_dest in items[index + 1:]:
+            if _same_file(dest, other_dest):
+                raise ValueError(f"publish destinations must be distinct: {dest}")
+            if _same_file(staged, other_staged):
+                raise ValueError(f"staged files must be distinct: {staged}")
+        for _other_staged, other_dest in items:
+            if _same_file(staged, other_dest):
+                raise ValueError(f"staged file is also a publish destination: {other_dest}")
     locals_: list[tuple[Path, Path]] = []
     backups: list[tuple[Path, Path | None]] = []
     installed: list[Path] = []
@@ -183,9 +206,31 @@ def _run_verify(verify: Callable[[Path], object] | None, path: Path) -> object:
     result = verify(path)
     if getattr(result, "ok", True) is False:
         raise VerificationError(
-            "staged output failed verification", diagnostics=tuple(getattr(result, "diagnostics", ()) or ()),
+            "staged output failed verification",
+            diagnostics=tuple(getattr(result, "diagnostics", ()) or ()),
+            report=result,
         )
     return result
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """Return whether two paths name one file.
+
+    Catches identical paths, ``..`` and symlink spellings (``resolve``),
+    case-only differences on Windows, and symlink or hard-link aliases of
+    files that both exist (``os.path.samefile``).
+    """
+
+    try:
+        left, right = first.resolve(), second.resolve()
+    except OSError:
+        left, right = first.absolute(), second.absolute()
+    if os.path.normcase(str(left)) == os.path.normcase(str(right)):
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
 
 
 def _same_filesystem(staged: Path, dest: Path) -> bool:
