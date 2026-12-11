@@ -129,6 +129,30 @@ outside the bundle. `media/` and `media/<id>/` may not be symlinks or
 junctions. Each case raises a `ValueError` before anything is created,
 written or deleted. A `..` that stays inside the bundle is allowed.
 
+Inside the bundle, inputs and outputs must not overlap. The export refuses,
+with a `ValueError` that names the entries and before anything is created,
+written or deleted, when:
+
+- two outputs (the split part files, `--bibliography`, `_docx/<id>.docx` and
+  `bundle.json`) are one file. Identical paths, `.`/`..` spellings, symlinks,
+  hard links and, on Windows, case-only differences all count.
+- an output is the input DOCX or an alias of it. `_docx/<id>.docx` is the one
+  exception. Re-exporting from the bundle's own copy is allowed and leaves that
+  copy as it is.
+- an output or the input DOCX lies inside `media/<id>/`, which the export
+  clears.
+- an output is a part file, template or `media/<other-id>/` file that
+  `bundle.json` records for another document. Documents may share one
+  bibliography file, since each keeps its own style key there.
+- `bundle.json` exists but is not valid JSON.
+
+Each part file, the bibliography, `_docx/<id>.docx` and `bundle.json` are
+written to a temporary file beside the destination and then moved into place.
+An existing output that is a hard link is therefore replaced, and the file it
+was linked to stays unchanged. Media files go into the freshly cleared
+`media/<id>/`. A missing parent folder of a split part or bibliography is
+created.
+
 ## Document header
 
 The first part starts with a comment that describes the page setup and the
