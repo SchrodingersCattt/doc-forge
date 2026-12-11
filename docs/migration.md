@@ -1,5 +1,22 @@
 # Migration notes for the semantic hub
 
+Template-backed Markdown now assigns separate counters to Figure, Scheme, Chart,
+and Supplementary Fig. captions. Mixed caption types that previously shared one
+image counter can therefore receive different generated numbers; their manifest
+`figures[].number` and `figures[].label` reflect the relevant caption sequence.
+Images without a recognized caption kind still consume the Figure sequence.
+Dual captions such as `Figure S8 | R.` keep one `R` sequence shared by all
+caption kinds, so a document that mixes `Scheme … | R.` and `Figure … | R.`
+still prints each `R` number once.
+
+`figures[].number` is therefore no longer unique across a manifest. Consumers
+that keyed figure records on `number` should key them on the new
+`figures[].index` (1-based output position) and can read the series from the
+new `figures[].kind`. `number` and `label` keep their meaning. Generated drawing
+ids (`wp:docPr/@id`) are now unique across the output package. Earlier output
+could repeat an id: deferred figures all received id 1, and a generated id
+could match a drawing in a template header.
+
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
 ## API
@@ -69,6 +86,15 @@ Pipe-table alignment markers (`:---`, `:---:`, `---:`) are written on header and
 
 The checksum records the hash of the finished DOCX. With the default layout its filename is relative to the checksum and starts with `../`. After an external rewrite, `refresh_assembly_sidecars` looks in `_manifests/` first and falls back to existing adjacent sidecars. The `contract` and `deliver` bundle layouts continue to use adjacent per-document sidecars. [Template roles and layout](template-layout.md)
 
+## Template splice markers and form verifiers (breaking)
+
+The package no longer ships section labels, field names, or institution names from any consumer's application form.
+
+- `docforge.markdown.launcher.replace_report_and_resume` now requires `start_marker` and `end_markers` as keyword arguments. It has no default markers. A call that omits them raises `TypeError`. An empty `start_marker`, an empty `end_markers`, or any empty or whitespace-only entry in `end_markers` raises `ValueError`, because an empty marker would match a blank paragraph and truncate the template there; passing a bare string as `end_markers` raises `TypeError`. Pass the paragraph texts of your own template, for example `replace_report_and_resume(template, generated, start_marker="Body", end_markers=("Appendix",))`. The splice behavior is unchanged, except that hyperlinks in the spliced blocks now keep working: their relationships are re-created in the template package.
+- `docforge.markdown.launcher.verify_retained_metadata`, `verify_english_abstract_font`, and `find_abstract_value_cell` are removed. They checked fixed fields and fonts of one application form and had no callers in the package. Keep such checks in the consumer repository, and supply the field labels and expected fonts there.
+
+None of these names were exported from `docforge.markdown` or listed in `__all__`.
+
 ## Verify before publish
 
 Generated files are built at a staging path beside the destination, checked there, and moved into place with `os.replace`. `docforge.publish.publish_file(staged, dest, verify=..., overwrite=...)` is the shared primitive. A failed build or check leaves no partial or unverified file at the destination, and an existing destination is unchanged. A staged file that is, or aliases, the destination (same path, a symlink or hard link to it, or a case-only spelling on Windows) raises `ValueError` before anything is moved or deleted.
@@ -88,8 +114,6 @@ Mode labels now name what ran. `convert(md|tex, docx, style=...)` and `write(...
 ## Intentionally unchanged
 
 Legacy `md2docx` and `tex2docx` stay, including when no StyleProfile is passed.
-
-`replace_report_and_resume` keeps its previous default markers. Callers can pass `start_marker` and `end_markers`.
 
 Comment ids in a reversible bundle still keep `cN` as Word id `N`. A non-numeric id now skips every `cN` already present in the Markdown, including when that note appears first. The previous scanner looked for backspace characters, so it never saw those numbers.
 
