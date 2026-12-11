@@ -1,7 +1,9 @@
 """Citation rendering, separate from chemical subscripts and superscripts.
 
-A citation is recognized only by the ``\\cite`` / ``\\citep`` token that produced
-it. Superscript styles travel through the renderer as private-use sentinels.
+A citation is recognized only by the token that produced it: one of the
+commands in :data:`docforge.latex_syntax.CITATION_COMMANDS` (``\\cite``,
+``\\citep``, ``\\mainref``), the same table the semantic readers and
+``tex2docx`` use. Superscript styles travel through the renderer as private-use sentinels.
 Formula scripts are ordinary ``w:vertAlign`` runs and never carry those
 sentinels, so materializing a citation cannot rewrite ``NH_4^+``.
 """
@@ -16,9 +18,12 @@ from typing import Iterable, Mapping
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from ..latex_syntax import citation_pattern, split_citation_keys
 from .blocks import Block
 
-CITATION_RE = re.compile(r"\\citep?\{([^{}]+)\}")
+# Group 1 is the comma-separated key list.
+CITATION_RE = re.compile(citation_pattern(keys_group="keys"))
+_CITATION_TOKEN = citation_pattern()
 _SENTINEL_RE = re.compile(r"(\ue000(?:S?[0-9]+)(?:[–,](?:S?[0-9]+))*\ue001)")
 _FORMATS = ("template", "bracketed", "superscript", "superscript-bracketed")
 
@@ -99,7 +104,7 @@ def format_citation_labels(labels: Iterable[str | int]) -> str:
 def _citation_keys(cluster: str) -> list[str]:
     keys: list[str] = []
     for group in CITATION_RE.findall(cluster):
-        keys.extend(key.strip() for key in group.split(",") if key.strip())
+        keys.extend(split_citation_keys(group))
     return keys
 
 
@@ -109,12 +114,17 @@ def replace_citations(text: str, mapping: Mapping[str, str | int], style: Citati
     Adjacent ``\\cite`` commands are one cluster. Their numbers are sorted
     and consecutive values become an en-dash range, including when the
     Markdown wrote each key as its own command.
+
+    A citation-like command outside the supported table (``\\citet``), or a
+    supported one with a star or an optional argument, is left in the text.
+    The inline renderer reports it with a ``citation.unsupported_command``
+    ``UserWarning`` when it writes the paragraph.
     """
 
     cluster = (
-        r"(?:\s*\\citep?\{[^{}]+\})+"
+        rf"(?:\s*{_CITATION_TOKEN})+"
         if style.superscript
-        else r"\\citep?\{[^{}]+\}(?:\s*\\citep?\{[^{}]+\})*"
+        else rf"{_CITATION_TOKEN}(?:\s*{_CITATION_TOKEN})*"
     )
 
     def replace(match: re.Match[str]) -> str:

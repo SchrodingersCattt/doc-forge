@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 
+from ..latex_syntax import CITATION_COMMANDS, CITATION_RE, citation_pattern, split_citation_keys
 from ..semantic import InlineNode, text_node
 
 
 _MD = re.compile(
-    r"\\cite[p]?\{(?P<cite>[^}]+)\}"
-    r"|\\label\{(?P<label>[^}]+)\}"
+    citation_pattern(keys_group="cite")
+    + r"|\\label\{(?P<label>[^}]+)\}"
     r"|\\(?:eq|auto)?ref\{(?P<ref>[^}]+)\}"
     r"|`(?P<code>[^`]+)`"
     r"|\$\$?(?P<math>[^$]+)\$\$?"
@@ -36,7 +37,7 @@ def parse_markdown_inlines(text: str) -> tuple[InlineNode, ...]:
         if match.start() > cursor:
             nodes.append(text_node(text[cursor:match.start()]))
         if match.group("cite") is not None:
-            keys = tuple(part.strip() for part in match.group("cite").split(",") if part.strip())
+            keys = split_citation_keys(match.group("cite"))
             nodes.append(InlineNode("citation", attrs=(("keys", ",".join(keys)),)))
         elif match.group("label") is not None:
             label = match.group("label").strip()
@@ -175,12 +176,26 @@ _TEX_CMD = re.compile(r"\\([A-Za-z]+)\*?")
 
 
 def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[InlineNode, ...]:
-    """Parse a supported TeX inline subset. Unknown commands keep their argument text."""
+    """Parse a supported TeX inline subset. Unknown commands keep their argument text.
+
+    Every command outside the subset is appended to ``diagnostics`` by name.
+    Citation commands follow :data:`docforge.latex_syntax.CITATION_COMMANDS`,
+    the same table the legacy ``tex2docx`` renderer uses. A citation-like
+    command outside it (``\\citet``), or a supported one in a form the
+    renderer does not accept (``\\citep[p.~5]{key}``, ``\\cite*{key}``), is
+    reported like any other unknown command.
+    """
 
     nodes: list[InlineNode] = []
     index = 0
     while index < len(text):
         if text[index] == "\\":
+            citation = CITATION_RE.match(text, index)
+            if citation is not None:
+                keys = ",".join(split_citation_keys(citation.group("keys")))
+                nodes.append(InlineNode("citation", attrs=(("keys", keys),)))
+                index = citation.end()
+                continue
             match = _TEX_CMD.match(text, index)
             if match is None:
                 nodes.append(text_node(text[index]))
@@ -188,6 +203,12 @@ def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[
                 continue
             command = match.group(1)
             index = match.end()
+            if command in CITATION_COMMANDS:
+                # A supported name in a form CITATION_RE rejected: starred,
+                # optional argument, or no key list. Report it by its spelling.
+                if diagnostics is not None:
+                    diagnostics.append(match.group(0)[1:])
+                continue
             argument, index = _braced(text, index)
             if command in {"textbf", "mathbf"}:
                 nodes.append(InlineNode("strong", children=parse_latex_inlines(argument, diagnostics=diagnostics)))
@@ -195,9 +216,6 @@ def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[
                 nodes.append(InlineNode("emph", children=parse_latex_inlines(argument, diagnostics=diagnostics)))
             elif command == "texttt":
                 nodes.append(InlineNode("code", text=argument))
-            elif command in {"cite", "citep", "mainref"}:
-                keys = ",".join(part.strip() for part in argument.split(",") if part.strip())
-                nodes.append(InlineNode("citation", attrs=(("keys", keys),)))
             elif command == "href":
                 label, index = _braced(text, index)
                 nodes.append(InlineNode("link", attrs=(("href", argument),), children=parse_latex_inlines(label, diagnostics=diagnostics)))
