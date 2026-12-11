@@ -120,7 +120,7 @@ Pipe-table separators set column alignment (`:---`, `:---:`, `---:`). An unmarke
 
 In LaTeX, `tex2docx` keeps literal text inside a `figure` in source order with each `\includegraphics`, at the body font size. Spacing between graphics is ignored. Any other figure markup is refused and no DOCX is written. The token list is in [TeX figures](docs/tex-figures.md).
 
-`--citation-base` reads numbers from an existing manifest. A key already in that manifest keeps its number. A key that appears only here is numbered `S1`, `S2`, and so on. The reference list then contains the new entries. `--bibliography-scope all` repeats the shared entries as well. `\cite{key}` and `\citep{key}` use the JSON bibliography. An unknown key fails the build.
+`--citation-base` reads numbers from an existing manifest. `\mainref{key}` keeps the number the key has in that manifest. `\cite{key}` and `\citep{key}`, and `\mainref` of a key not in the manifest, are numbered locally as `S1`, `S2`, and so on, as in `tex2docx`. The reference list then contains the locally numbered entries. `--bibliography-scope all` repeats the inherited entries as well. All three commands use the JSON bibliography. An unknown key, or an unsupported citation command such as `\citet`, fails the build.
 
 A template-backed Markdown build puts its `.manifest.json` and `.sha256` in an `_manifests/` directory under the DOCX output directory. For example, the citation base for `build/main.docx` is `build/_manifests/main.manifest.json`. Use `--sidecar-dir DIR` to select a shared location for both files. See the options for individual paths and for refreshing checksums after Word saves the document. [Template roles and layout](docs/template-layout.md)
 
