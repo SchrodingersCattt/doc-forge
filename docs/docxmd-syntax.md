@@ -44,7 +44,9 @@ builds and verifies in a sibling temporary directory, then publishes the DOCX,
 template-backed `md2docx` build puts its sidecars in `_manifests/` by default
 and accepts explicit destination flags. A missing role, malformed
 input, or failed verification leaves an existing output untouched and does not
-publish a misleading partial file. The manifest carries
+publish a misleading partial file. `md2docx --template` follows the same rule:
+the DOCX is verified at a staging path and replaces the destination only after
+`verify_template_output` passes. The manifest carries
 `contract.schema=docforge.docx-contract.v1`, the resolved role map, and one
 decision record for each parsed Markdown block (source, kind, role, and text
 hash). A table caption record uses role `table_caption` and `numbering` of

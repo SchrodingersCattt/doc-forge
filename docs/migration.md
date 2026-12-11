@@ -69,6 +69,22 @@ Pipe-table alignment markers (`:---`, `:---:`, `---:`) are written on header and
 
 The checksum records the hash of the finished DOCX. With the default layout its filename is relative to the checksum and starts with `../`. After an external rewrite, `refresh_assembly_sidecars` looks in `_manifests/` first and falls back to existing adjacent sidecars. The `contract` and `deliver` bundle layouts continue to use adjacent per-document sidecars. [Template roles and layout](template-layout.md)
 
+## Verify before publish
+
+Generated files are built at a staging path beside the destination, checked there, and moved into place with `os.replace`. `docforge.publish.publish_file(staged, dest, verify=..., overwrite=...)` is the shared primitive. A failed build or check leaves no partial or unverified file at the destination, and an existing destination is unchanged. A staged file that is, or aliases, the destination (same path, a symlink or hard link to it, or a case-only spelling on Windows) raises `ValueError` before anything is moved or deleted.
+
+`publish_files` replaces several files one after another with best-effort rollback. If a later replacement fails it tries to restore the previous files and reports any restore that failed. It is not a multi-file atomic transaction: a crash during the loop, or a concurrent reader, can see a mix of previous and new files. Staged files that alias a destination in the set, and destinations that alias each other, raise `ValueError` before anything changes.
+
+- `Package.write` (used by `redline`, `md-build`, and `apply-delta`) writes the ZIP to a staging file, checks member CRCs, and then replaces the destination. `overwrite` keeps its meaning.
+- `md2docx --template` / `assemble_markdown_template` save, post-process, restyle, and run `verify_template_output` on the staged DOCX. A failed verification raises and the destination is not created or replaced. The assembly sidecars are written afterwards and hash the published bytes.
+- Standalone `md2docx` checks the staged DOCX (ZIP CRCs, heading outline levels, image and hyperlink relationships) before publishing it.
+- `roundtrip` publishes the DOCX, its audit receipt, and an optional redline with `publish_files` after every check passes (sequential replace, best-effort rollback).
+- `convert`, `write`, and `restyle` build every DOCX at a staging path, run `audit()` on the staged file, and publish only when the status is not `fail`. This covers `EXACT_REUSE`, `REBUILD` (with or without `style=`), and preserve-mode `SOURCE_PATCH`. A failed audit raises `docforge.adapters.protocol.AuditFailedError` and the destination is not created or replaced. The error is a `ConversionError` with code `AUDIT_FAILED` and also a `docforge.publish.VerificationError`; its `report` is the failing `ValidationReport` and `diagnostics` its findings. `warn` and `unavailable` are published and returned in `result.validation`. Previously a `REBUILD` wrote the final file first and returned a failed audit in `result.validation`, and `restyle` raised a plain `ConversionError` (`AUDIT_FAILED`); code that catches `ConversionError` keeps working. The semantic Markdown and LaTeX writers, which already audited before writing, raise the same error type.
+- `docforge convert` and `docforge restyle` exit 1 when the staged output fails verification, print the diagnostics to stderr, and publish nothing. They also exit 1 when the returned validation status is `fail` (a DOCX to Markdown or LaTeX export, which is checked after it is written).
+- `convert(docx, md)` and `convert(docx, tex)` now report a real validation of the written file instead of a fixed `pass`: a missing or non-UTF-8 export is `fail`, a blank export is `warn`.
+
+Mode labels now name what ran. `convert(md|tex, docx, style=...)` and `write(..., style=...)` on a semantic document report `REBUILD` (they previously reported the restyle step's `SOURCE_PATCH`). An edited `roundtrip` bundle reports `source-patch` in the returned `mode` and in the public receipt (previously `rebuild`); `legacy_mode` stays `source-package-patch`.
+
 ## Intentionally unchanged
 
 Legacy `md2docx` and `tex2docx` stay, including when no StyleProfile is passed.
