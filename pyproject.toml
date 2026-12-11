@@ -24,17 +24,27 @@ dependencies = [
     "Pillow>=9.0",
 ]
 # Optional feature groups.  The CLI entry points import their feature module
-# lazily, so the minimum install (docforge) stays small.
+# lazily, so the minimum install (docforge) stays small.  External programs are
+# not pip packages: Pandoc (Markdown/TeX math, docx2md, docx2tex), LibreOffice
+# `soffice` (render gates) and, without PyMuPDF, poppler `pdftoppm` (page
+# receipts) must be on PATH where those features run.
 [project.optional-dependencies]
-tex = ["bibtexparser>=1.4", "numpy>=1.20"]
-plot = ["matplotlib>=3.6", "numpy>=1.20"]
+# PyMuPDF rasterizes PDF figures (Markdown templates and TeX) and reads
+# rendered PDFs in the render gates, contract receipts and `--render` checks.
+pdf = ["PyMuPDF>=1.24.3"]
+tex = ["PyMuPDF>=1.24.3"]
+plot = ["matplotlib>=3.6"]
 aigc = ["openai>=1.30", "python-dotenv>=1.0", "google-genai>=1.0"]
+# YAML pipeline specs (`docforge pipeline spec.yaml`); JSON specs need nothing.
+pipeline = ["PyYAML>=6.0"]
+# Word as the reference renderer (`--render word`) drives Word over COM.
+word = ["pywin32>=306; sys_platform == 'win32'"]
 tests = [
     "pytest>=7.0",
     "matplotlib>=3.6",
-    "numpy>=1.20",
     "openai>=1.30",
     "python-dotenv>=1.0",
+    "PyMuPDF>=1.24.3",
 ]
 
 [project.scripts]
