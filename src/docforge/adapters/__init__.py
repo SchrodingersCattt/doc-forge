@@ -2,6 +2,7 @@
 
 from .legacy import md2docx_namespace, run_md2docx, run_tex2docx, tex2docx_namespace
 from .protocol import (
+    AuditFailedError,
     ConversionError,
     FormatCapabilities,
     LossReport,
@@ -11,6 +12,6 @@ from .protocol import (
 )
 
 __all__ = [
-    "ConversionError", "FormatCapabilities", "LossReport", "ReadResult", "SourceContext",
+    "AuditFailedError", "ConversionError", "FormatCapabilities", "LossReport", "ReadResult", "SourceContext",
     "WriteResult", "md2docx_namespace", "run_md2docx", "run_tex2docx", "tex2docx_namespace",
 ]

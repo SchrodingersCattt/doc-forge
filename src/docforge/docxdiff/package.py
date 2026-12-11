@@ -28,12 +28,27 @@ class Package:
         )
 
     def write(self, path: Path, overwrite: bool = False) -> None:
+        """Write the package atomically.
+
+        The ZIP is built at a staging path beside *path*, its CRCs are
+        checked, and only then is it moved into place.  A failure leaves no
+        file at *path*, and an existing file there is left unchanged.
+        """
+
+        from ..publish import publish_file, staging_path, verify_zip_package
+
+        path = Path(path)
         if path.exists() and not overwrite:
             raise FileExistsError(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, payload in self.parts.items():
-                archive.writestr(name, payload)
+        staged = staging_path(path)
+        try:
+            with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name, payload in self.parts.items():
+                    archive.writestr(name, payload)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        publish_file(staged, path, verify=verify_zip_package, overwrite=overwrite)
 
 
 __all__ = ["Package"]
