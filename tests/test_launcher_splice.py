@@ -35,6 +35,8 @@ def test_splice_requires_caller_markers() -> None:
         ("", ("Appendix",), ValueError),
         ("Body", (), ValueError),
         ("Body", ("",), ValueError),
+        ("Body", ("", "Appendix"), ValueError),
+        ("Body", ("Appendix", "   "), ValueError),
         ("Body", "Appendix", TypeError),
     ],
 )
@@ -47,6 +49,23 @@ def test_splice_replaces_between_caller_markers() -> None:
     template = _template()
     replace_report_and_resume(template, _generated(), start_marker="Body", end_markers=("Missing", "Appendix"))
     assert _texts(template) == ["Cover", "new body text", "Appendix", "kept"]
+
+
+def test_splice_recreates_hyperlink_relationships_in_template() -> None:
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml.ns import qn
+
+    from docforge.markdown.launcher import add_body_paragraph, make_empty_doc
+
+    generated = make_empty_doc()
+    add_body_paragraph(generated, "See [the archive](https://example.org/data).")
+    template = _template()
+    replace_report_and_resume(template, generated, start_marker="Body", end_markers=("Appendix",))
+    links = list(template._element.body.iter(qn("w:hyperlink")))
+    assert len(links) == 1
+    relationship = template.part.rels.get(links[0].get(qn("r:id")))
+    assert relationship is not None and relationship.reltype == RT.HYPERLINK
+    assert relationship.is_external and relationship.target_ref == "https://example.org/data"
 
 
 def test_form_specific_verifiers_are_not_shipped() -> None:

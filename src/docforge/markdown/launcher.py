@@ -1863,8 +1863,13 @@ def replace_report_and_resume(
         raise ValueError("start_marker must be a non-empty paragraph text")
     if isinstance(end_markers, str):
         raise TypeError("end_markers must be a sequence of paragraph texts, not a string")
-    if not any(marker.strip() for marker in end_markers):
-        raise ValueError("end_markers must contain at least one non-empty paragraph text")
+    end_markers = tuple(end_markers)
+    if not end_markers:
+        raise ValueError("end_markers must contain at least one paragraph text")
+    # An empty marker would match ordinary blank paragraphs and truncate the
+    # template at the first one, so every marker must be non-empty.
+    if not all(isinstance(marker, str) and marker.strip() for marker in end_markers):
+        raise ValueError("every end_markers entry must be a non-empty paragraph text")
     body = template._element.body
     start = find_body_index(body, start_marker)
     end = find_body_index_after(body, start, end_markers)
@@ -1878,6 +1883,7 @@ def replace_report_and_resume(
             continue
         clone = copy.deepcopy(child)
         remap_image_relationships(clone, generated, template)
+        remap_hyperlink_relationships(clone, generated, template)
         remap_heading_style_ids(clone, template)
         body.insert(insert_index, clone)
         insert_index += 1
