@@ -15,11 +15,12 @@ import shutil
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from lxml import etree
 
 from ..docxdiff.package import Package
+from ..pipeline.models import _is_link_or_junction, confined_path
 from . import drawing as drawing_mod
 from .common import (
     BIB_SCHEMA, FORCED, SCHEMA, SHORTCUT_ELEMENT, Attrs, clean_tokens, format_attrs,
@@ -109,6 +110,69 @@ class ExportOptions:
     citations: bool = True
 
 
+_DOC_ID = re.compile(r"\w(?:[\w.-]{0,126}\w)?")
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"LPT{n}" for n in range(1, 10))}
+
+
+def _check_doc_id(doc_id: object) -> str:
+    """Return ``doc_id`` if it is one safe file-name component.
+
+    The id names ``media/<id>/`` (cleared on re-export), ``_docx/<id>.docx`` and
+    the default part ``<id>.md``, so it may hold only letters, digits, ``_``,
+    ``.`` and ``-``, must start and end with a letter, digit or ``_``, and may
+    not be a Windows device name.  Separators, drive letters, ``..`` and
+    absolute paths are therefore impossible.
+    """
+    if (
+        not isinstance(doc_id, str)
+        or not _DOC_ID.fullmatch(doc_id)
+        or doc_id.split(".", 1)[0].upper() in _WINDOWS_DEVICES
+    ):
+        raise ValueError(
+            f"document id {doc_id!r} must be a single name of letters, digits, '_', '.' or '-' "
+            "(no path separator, drive, '..' or leading/trailing '.'/'-')"
+        )
+    return doc_id
+
+
+def _export_path(bundle: Path, value: object, *, entry: str) -> Path:
+    """Resolve a bundle-relative export target and require it to stay in ``bundle``.
+
+    ``bundle`` is already resolved.  Absolute, drive and UNC paths, ``..`` past
+    the bundle root, and symlinks/junctions resolving outside it are refused
+    before anything is written.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{entry} must be a non-empty bundle-relative path, got {value!r}")
+    windows = PureWindowsPath(value)
+    if value.startswith(("/", "\\")) or windows.drive or windows.root:
+        raise ValueError(f"{entry} {value!r} must be relative to the bundle directory")
+    try:
+        return confined_path(bundle, value, allow_missing=True, reject_symlink=False)
+    except ValueError as exc:
+        raise ValueError(f"{entry} {value!r} escapes the bundle directory") from exc
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _media_dir(bundle: Path, doc_id: str) -> Path:
+    """``bundle/media/<doc_id>``, refused if a link could send ``rmtree`` elsewhere."""
+    media_root = bundle / "media"
+    media_dir = media_root / doc_id
+    for path in (media_root, media_dir):
+        if _is_link_or_junction(path):
+            raise ValueError(f"refusing to use {path}: it is a symlink or junction")
+    if not _within(media_dir.resolve(), media_root.resolve()) or not _within(media_root.resolve(), bundle):
+        raise ValueError(f"media directory {media_dir} resolves outside the bundle")
+    return media_dir
+
+
 _AUTO_BOOKMARK = re.compile(r"^(?:OLE_LINK\d+|_Hlk\d+|_GoBack)$")
 
 
@@ -194,7 +258,12 @@ class _Reader:
         if normalized not in self.media:
             name = PurePosixPath(normalized).name
             relative = f"media/{self.options.doc_id}/{name}"
+            media_dir = self.bundle / "media" / self.options.doc_id
             destination = self.bundle / relative
+            # A package part name is data: keep the written file directly
+            # inside media/<id>/ whatever characters the name holds.
+            if name in {"", ".", ".."} or not _within(destination.resolve(), media_dir.resolve()):
+                raise ValueError(f"media part name {normalized!r} escapes {media_dir}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(self.package.parts[normalized])
             self.media[normalized] = relative
@@ -625,10 +694,27 @@ def _surname_key(text: str, used: set[str]) -> str:
 
 
 def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
-    """Write ``source`` into the Markdown ``bundle`` as document ``options.doc_id``."""
+    """Write ``source`` into the Markdown ``bundle`` as document ``options.doc_id``.
+
+    ``options.doc_id`` must be one plain name (see :func:`_check_doc_id`), and
+    every file the export writes or deletes (``bundle.json``, the split part
+    files, ``options.bibliography``, ``_docx/<id>.docx`` and ``media/<id>/``)
+    must resolve inside ``bundle``.  A violation raises :class:`ValueError`
+    before anything is created, written or deleted.
+    """
     _detect_format(source)
+    doc_id = _check_doc_id(options.doc_id)
+    bundle = Path(bundle).resolve()
+    split = options.split or [{"file": f"{doc_id}.md", "start": None}]
+    part_paths = [
+        _export_path(bundle, part.get("file") if isinstance(part, dict) else None, entry=f"split[{number}] file")
+        for number, part in enumerate(split)
+    ]
+    bib_path = _export_path(bundle, options.bibliography, entry="bibliography")
+    template = _export_path(bundle, f"_docx/{doc_id}.docx", entry="template")
+    manifest_path = _export_path(bundle, "bundle.json", entry="bundle manifest")
+    media_dir = _media_dir(bundle, doc_id)
     bundle.mkdir(parents=True, exist_ok=True)
-    media_dir = bundle / "media" / options.doc_id
     if media_dir.exists():
         shutil.rmtree(media_dir)
     reader = _Reader(source, bundle, options)
@@ -658,7 +744,6 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
 
     # References: the paragraphs after a "References" heading.
     bib_style = options.bib_style or options.doc_id
-    bib_path = bundle / options.bibliography
     bibliography = _load_bibliography(bib_path, bib_style)
     used_keys = {key for key in bibliography if not key.startswith("_")}
     references = _find_references(block_models)
@@ -672,7 +757,6 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
             reader.citation_keys[number] = key
 
     # Paragraph classes used as defaults.
-    split = options.split or [{"file": f"{options.doc_id}.md", "start": None}]
     part_of_block: list[int] = []
     current = 0
     for index, (kind, model, element) in enumerate(block_models):
@@ -792,15 +876,12 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
         default = part_defaults[number]
         lines.append(f"<!-- docforge:part default={default} -->" if default else "<!-- docforge:part -->")
         content = "\n\n".join(lines + texts[number]) + "\n"
-        (bundle / part["file"]).write_text(content, encoding="utf-8", newline="\n")
+        part_paths[number].write_text(content, encoding="utf-8", newline="\n")
         files.append(part["file"])
 
-    templates = bundle / "_docx"
-    templates.mkdir(exist_ok=True)
-    template = templates / f"{options.doc_id}.docx"
+    template.parent.mkdir(exist_ok=True)
     if Path(source).resolve() != template.resolve():
         shutil.copyfile(source, template)
-    manifest_path = bundle / "bundle.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"schema": SCHEMA, "documents": []}
     documents = [doc for doc in manifest["documents"] if doc["id"] != options.doc_id]
     entry = {

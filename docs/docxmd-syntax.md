@@ -97,6 +97,22 @@ matches `start` (a regular expression); the first entry has `start: null`.
 ]
 ```
 
+### Document ids and export paths
+
+`md-export` writes and deletes only inside the bundle directory. The document
+id (`--id`) names `media/<id>/` (cleared on re-export), `_docx/<id>.docx` and
+the default part `<id>.md`, so it must be one plain name: letters, digits,
+`_`, `.` and `-`, starting and ending with a letter, digit or `_`, at most 128
+characters, and not a Windows device name (`CON`, `NUL`, `COM1`, …). `main`,
+`si` and `v1.2-final` are valid; `..`, `a/b`, `C:x`, absolute paths and ids
+with spaces are not. The `--split` `file` names and `--bibliography` are
+bundle-relative paths: an absolute path, a drive letter (`C:…`), a UNC path,
+or a `..` that leaves the bundle fails, and so does any of these targets,
+`bundle.json` or `_docx/<id>.docx` when a symlink or junction resolves it
+outside the bundle. `media/` and `media/<id>/` may not be symlinks or
+junctions. Each case raises a `ValueError` before anything is created,
+written or deleted. A `..` that stays inside the bundle is allowed.
+
 ## Document header
 
 The first part starts with a comment that describes the page setup and the
