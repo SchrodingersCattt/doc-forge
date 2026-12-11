@@ -35,17 +35,17 @@ def build_parser() -> argparse.ArgumentParser:
     md.add_argument(
         "--manifest-dir",
         type=Path,
-        help="Directory for the template assembly JSON manifest only (default: next to the DOCX). The checksum stays beside the DOCX unless --sidecar-dir or --checksum-path is set. Requires --template.",
+        help="Explicit directory for the assembly JSON manifest. The checksum stays beside the DOCX unless --sidecar-dir or --checksum-path is set. Requires --template.",
     )
     md.add_argument(
         "--sidecar-dir",
         type=Path,
-        help="Directory for both assembly sidecars, the JSON manifest and the SHA-256 file. Requires --template. --manifest-dir still selects only the manifest, and --checksum-path still selects the checksum file.",
+        help="Directory for the assembly manifest and SHA-256 file (default without overrides: _manifests next to the DOCX). Requires --template.",
     )
     md.add_argument(
         "--checksum-path",
         type=Path,
-        help="Write the SHA-256 sidecar to this file instead of beside the DOCX. Requires --template. Does not move the manifest.",
+        help="Explicit SHA-256 file. The manifest stays beside the DOCX unless --sidecar-dir or --manifest-dir is set. Requires --template.",
     )
     md.add_argument("--citation-base", type=Path, help="Existing manifest whose citation numbers a supplement should reuse")
     md.add_argument("--citation-format", choices=("template", "bracketed", "superscript", "superscript-bracketed"), default="template", help="Citation rendering policy")

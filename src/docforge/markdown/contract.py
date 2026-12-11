@@ -326,6 +326,7 @@ def build_docx_contract(
             bibliography_path=bibliography_path,
             citation_base_path=citation_base_path,
             command=command or ["docforge", "contract"],
+            sidecar_dir=staged_output.parent,
         )
         manifest_data = json.loads(staged_manifest.read_text(encoding="utf-8"))
         # The sidecar was generated beside the staged file.  Rewrite its

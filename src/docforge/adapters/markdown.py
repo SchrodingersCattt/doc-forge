@@ -208,10 +208,32 @@ def render_latex(document: SemanticDocument, *, origin: Path | None = None) -> s
     if document.metadata.title:
         body.append("\\title{" + write_latex_inlines((text_node(document.metadata.title),)) + "}")
         body.append("\\maketitle")
-    for block in document.blocks:
-        rendered = _render_latex_block(block, paths)
+    blocks = list(document.blocks)
+    index = 0
+    while index < len(blocks):
+        block = blocks[index]
+        if block.kind == "table":
+            caption = None
+            nested = next((child for child in block.children if child.kind == "caption"), None)
+            if nested is not None:
+                caption = nested
+            elif (
+                index + 1 < len(blocks)
+                and blocks[index + 1].kind == "caption"
+                and blocks[index + 1].attr("kind") == "table"
+            ):
+                caption = blocks[index + 1]
+                index += 1
+            rendered = _render_latex_table(block, paths, caption=caption)
+        elif block.kind == "caption" and block.attr("kind") == "table":
+            # Orphan table caption: keep caption semantics without inventing rows.
+            caption_text = write_latex_inlines(block.inlines)
+            rendered = "\\begin{table}\n\\caption{" + caption_text + "}\n\\end{table}"
+        else:
+            rendered = _render_latex_block(block, paths)
         if rendered:
             body.append(rendered)
+        index += 1
     rendered_body = "\n\n".join(body)
     preamble = ["\\documentclass{article}"]
     if any(token in rendered_body for token in ("textasciitilde", "textasciicircum", "textbackslash")):
@@ -489,6 +511,33 @@ def _render_block(block: BlockNode, paths: dict[str, str]) -> str:
     return write_markdown_inlines(block.inlines)
 
 
+
+def _render_latex_table(
+    block: BlockNode,
+    paths: dict[str, str],
+    *,
+    caption: BlockNode | None = None,
+) -> str:
+    """Write a semantic table, wrapping a float when a table caption is present."""
+
+    del paths  # tables do not emit media paths
+    rows = [row for row in block.children if row.kind == "table_row"]
+    body = []
+    for row in rows:
+        cells = [write_latex_inlines(cell.inlines) or cell.plain() for cell in row.children]
+        body.append(" & ".join(cells) + r" \\")
+    alignments = {"left": "l", "center": "c", "right": "r"}
+    headers = rows[0].children if rows else ()
+    cols = "".join(alignments.get(cell.attr("alignment"), "l") for cell in headers) or "l"
+    tabular = "\\begin{tabular}{" + cols + "}\n" + "\n".join(body) + "\n\\end{tabular}"
+    if caption is None:
+        caption = next((child for child in block.children if child.kind == "caption"), None)
+    if caption is None:
+        return tabular
+    caption_text = write_latex_inlines(caption.inlines)
+    return "\\begin{table}\n\\caption{" + caption_text + "}\n" + tabular + "\n\\end{table}"
+
+
 def _render_latex_block(block: BlockNode, paths: dict[str, str]) -> str:
     if block.kind == "heading":
         level = block.attr("level") or "1"
@@ -507,14 +556,7 @@ def _render_latex_block(block: BlockNode, paths: dict[str, str]) -> str:
         items = "\n".join("\\item " + write_latex_inlines(item.inlines) for item in block.children)
         return f"\\begin{{{env}}}\n{items}\n\\end{{{env}}}"
     if block.kind == "table":
-        body = []
-        for row in block.children:
-            cells = [write_latex_inlines(cell.inlines) or cell.plain() for cell in row.children]
-            body.append(" & ".join(cells) + r" \\")
-        alignments = {"left": "l", "center": "c", "right": "r"}
-        headers = block.children[0].children if block.children else ()
-        cols = "".join(alignments.get(cell.attr("alignment"), "l") for cell in headers) or "l"
-        return "\\begin{tabular}{" + cols + "}\n" + "\n".join(body) + "\n\\end{tabular}"
+        return _render_latex_table(block, paths)
     if block.kind == "figure":
         caption = ""
         for child in block.children:

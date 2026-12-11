@@ -354,6 +354,69 @@ def test_captionless_images_still_consume_only_the_figure_series(tmp_path: Path)
     assert [figure["number"] for figure in result.figures] == [1, 1, 2, 1]
 
 
+@pytest.mark.parametrize("prefix", ["", "S"])
+def test_dual_caption_sequence_is_shared_across_caption_kinds(tmp_path: Path, prefix: str) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nScheme 1 | R. First scheme.\n\n"
+        "![image.png](image.png)\n\nFigure 1. Plain figure.\n\n"
+        "![image.png](image.png)\n\nFigure S8 | R9. Model comparison.\n\n"
+        "![image.png](image.png)\n\nScheme 7. Plain scheme.\n\n"
+        "![image.png](image.png)\n\nChart 2 | R. Dual chart.\n\n"
+        "![image.png](image.png)\n\nFigure 5. Last figure.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", numbering_prefix=prefix,
+    )
+
+    # Dual captions draw from one R sequence across kinds; their kind series
+    # still advance, so later plain captions keep counting past them.
+    expected = [
+        "Scheme 1 | R1", f"Figure {prefix}1", "Figure S8 | R2",
+        f"Scheme {prefix}2", "Chart 2 | R3", f"Figure {prefix}3",
+    ]
+    assert [figure["label"] for figure in result.figures] == expected
+    assert [figure["number"] for figure in result.figures] == [1, 1, 2, 2, 3, 3]
+    bodies = ["First scheme.", "Plain figure.", "Model comparison.", "Plain scheme.", "Dual chart.", "Last figure."]
+    captions = [
+        p for p in Document(output).paragraphs
+        if p.text.startswith(("Figure ", "Scheme ", "Chart "))
+    ]
+    assert [p.text for p in captions] == [f"{label}. {body}" for label, body in zip(expected, bodies, strict=True)]
+    for paragraph, label in zip(captions, expected, strict=True):
+        assert paragraph.runs[0].text == f"{label}."
+        assert paragraph.runs[0].bold
+
+
+def test_deferred_dual_captions_continue_the_shared_sequence(tmp_path: Path) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nFigure S1 | R. Body figure.\n\n"
+        "# Table of Contents\n\n"
+        "![image.png](image.png)\n\nScheme S2 | R. Deferred scheme.\n\n"
+        "![image.png](image.png)\n\nScheme 4. Deferred plain scheme.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", end_matter_placement="end",
+    )
+    assert [figure["label"] for figure in result.figures] == [
+        "Figure S1 | R1", "Scheme S2 | R2", "Scheme 2",
+    ]
+    assert [figure["number"] for figure in result.figures] == [1, 2, 2]
+
+
 def test_semantic_caption_style_ignores_numbering_style_with_candidate_id(tmp_path: Path) -> None:
     image = tmp_path / "figure.png"
     Image.new("RGB", (80, 40), "white").save(image)
@@ -627,7 +690,8 @@ def test_metadata_prototypes_can_preserve_direct_formatting(tmp_path: Path) -> N
     assert title.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert title.runs[0].font.name == "Georgia"  # Explicit font overrides the sample.
     assert title.runs[0].font.size.pt == 16
-    manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["rendering"]["preserve_metadata_prototypes"] is True
 
 
@@ -1097,6 +1161,43 @@ def test_template_assembly_keeps_inline_figure_and_caption_pair(tmp_path: Path) 
     # A portrait page-span figure already fits a one-column body section;
     # keeping that section avoids redundant continuous breaks.
     verify_template_output(output, expected_sections=2)
+
+
+def test_template_dual_figure_labels_keep_source_numbers_and_follow_document_order(tmp_path: Path) -> None:
+    image = tmp_path / "source.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _figure_template(template, image)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text(
+        "# Introduction\n\n"
+        "![Model comparison](source.png)\n\n"
+        "Figure S8 | R9. Model comparison.\n\n"
+        "![Overview](source.png)\n\n"
+        "Figure 4 | R. Overview.\n\n"
+        "![Control](source.png)\n\n"
+        "Figure 99. Control.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, metadata_path=metadata,
+    )
+
+    assert [item["label"] for item in result.figures] == [
+        "Figure S8 | R1", "Figure 4 | R2", "Figure 3",
+    ]
+    captions = [p for p in Document(output).paragraphs if p.text.startswith("Figure ")]
+    assert [p.text for p in captions] == [
+        "Figure S8 | R1. Model comparison.",
+        "Figure 4 | R2. Overview.",
+        "Figure 3. Control.",
+    ]
+    for paragraph, figure in zip(captions, result.figures, strict=True):
+        assert paragraph.runs[0].text == f"{figure['label']}."
+        assert paragraph.runs[0].bold
 
 
 def test_replacement_figure_drops_template_crop_and_fills_section_width(tmp_path: Path) -> None:
@@ -1763,7 +1864,8 @@ def test_opt_in_caption_samples_override_unused_builtin_caption_style(tmp_path: 
     cli_caption = next(p for p in Document(cli_output).paragraphs if p.text.startswith("Figure 1."))
     assert cli_caption.style.name == "Normal"
     assert all(run.font.size == Pt(10) for run in cli_caption.runs if run.text)
-    cli_manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    cli_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert cli_manifest["rendering"]["preserve_caption_prototypes"] is True
 
 

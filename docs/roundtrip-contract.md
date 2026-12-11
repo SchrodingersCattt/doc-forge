@@ -43,3 +43,8 @@ says so, and the Markdown writer emits `:---`, `:---:`, or `---:`. An unmarked
 column has no alignment attribute. A DOCX read copies a direct left, center,
 or right `w:jc` onto the cell and leaves every other cell unmarked, so a
 template style's alignment is not promoted to a pipe marker.
+
+LaTeX `tabular` column specifications use the same cell `alignment` values for
+`l` / `c` / `r`. Write-back emits the matching colspec. When a table caption is
+present (sibling `caption` with `kind=table`, or a caption child), the LaTeX
+writer wraps the tabular in `\begin{table}` and emits `\caption{...}`.

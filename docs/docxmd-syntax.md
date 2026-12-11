@@ -40,9 +40,9 @@ docforge contract 01.main.md -o main.docx --template template.docx \
 
 The command discovers every semantic paragraph role before creating output,
 builds and verifies in a sibling temporary directory, then publishes the DOCX,
-`.manifest.json`, and `.sha256` sidecars together beside the DOCX. `md2docx`
-can place those assembly sidecars elsewhere with `--sidecar-dir` or
-`--checksum-path`; `contract` does not. A missing role, malformed
+`.manifest.json`, and `.sha256` sidecars together beside the DOCX. A
+template-backed `md2docx` build puts its sidecars in `_manifests/` by default
+and accepts explicit destination flags. A missing role, malformed
 input, or failed verification leaves an existing output untouched and does not
 publish a misleading partial file. The manifest carries
 `contract.schema=docforge.docx-contract.v1`, the resolved role map, and one
@@ -53,6 +53,20 @@ because the number lives beside the caption body rather than inside the hashed
 text. The embedded assembly manifest repeats that choice on `tables[]`
 (`role`, `numbering`, `number`, `label`, `caption`) and records each figure's
 authored alt text on `figures[].alt`.
+
+A template-backed image caption can preserve a source figure number and add a
+document sequence number. Place `Figure S8 | R. Caption text.` below the
+image. The first figure renders as `Figure S8 | R1. Caption text.`. An
+authored suffix such as `R9` keeps its letter prefix and takes its number
+from a document-order sequence for that letter prefix. Figure, Scheme, and
+Chart captions share that sequence, so `Scheme 1 | R.` followed by
+`Figure S8 | R.` renders `Scheme 1 | R1` and `Figure S8 | R2`. A dual caption
+still advances its own kind's ordinary sequence: after `Figure S8 | R1` and
+`Figure 4 | R2`, a plain `Figure` caption is numbered `Figure 3`. The full
+label appears in `figures[].label` in the assembly manifest, and
+`figures[].number` records the shared suffix number shown in that label (2
+for `Figure S8 | R2`), not the kind sequence number. The numbering prefix
+does not apply to dual labels.
 
 For source-package edits, `roundtrip` keeps `source-bundle/baseline.md`,
 `full.md`, and `block-map.json` after the first export. Edit `full.md` and run

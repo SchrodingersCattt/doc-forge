@@ -537,6 +537,90 @@ def _is_invisible_tex_line(line: str) -> bool:
     ))
 
 
+def _starts_macro_definition_block(line: str) -> bool:
+    """Return True for the opening line of a TeX-internal macro block."""
+    return bool(re.match(r"\\makeatletter\b", line.strip()))
+
+
+def _is_typesetting_wrapper(line: str) -> bool:
+    """Return True for a line that only sets type size, spacing or orientation.
+
+    These carry no text of their own. Left in the paragraph stream, the
+    tokenizer drops the command and leaves its bare argument behind, so
+    ``\\begin{landscape}`` reaches the reader as ``landscape`` and
+    ``\\setlength{\\tabcolsep}{5pt}`` as ``5pt``.
+
+    Only a line that is nothing but such a declaration is skipped. A line such
+    as ``\\noindent Some text.`` carries prose and must be kept.
+    """
+    stripped = line.strip()
+    environment = re.fullmatch(
+        r"\\(?:begin|end)\{([A-Za-z*]+)\}(?:\{[^{}]*\})?", stripped
+    )
+    if environment and environment.group(1).rstrip("*") in _WRAPPER_ENVIRONMENTS:
+        return True
+    return bool(_TYPESETTING_DECLARATION_RE.fullmatch(stripped))
+
+
+_WRAPPER_ENVIRONMENTS = frozenset({
+    "landscape",
+    "small",
+    "footnotesize",
+    "scriptsize",
+    "tiny",
+    "normalsize",
+    "singlespacing",
+    "onehalfspacing",
+    "doublespacing",
+    "spacing",
+})
+_TYPESETTING_DECLARATION_RE = re.compile(
+    r"\\(?:centering|raggedright|raggedleft|setlength|addtolength|linespread"
+    r"|small|footnotesize|scriptsize|tiny|normalsize|large|Large|LARGE|huge|Huge"
+    r"|vspace|hspace|clearpage|newpage|pagebreak)"
+    r"(?:\s*\{[^{}]*\}){0,2}\s*"
+)
+
+
+def _is_literal_listing(element) -> bool:
+    """Return True for the table that carries a verbatim source listing.
+
+    A listing reproduces a file byte for byte, so its punctuation is data rather
+    than authored prose, and the quotation-mark rule does not apply to it. The
+    listing table is the one whose every run is set in the monospaced face, which
+    distinguishes it from a data table that merely contains some code-valued
+    cells.
+    """
+    if element.tag != f"{{{DIFF_W}}}tbl":
+        return False
+    runs = element.findall(f".//{{{DIFF_W}}}r")
+    if not runs:
+        return False
+    for run in runs:
+        fonts = run.find(f"./{{{DIFF_W}}}rPr/{{{DIFF_W}}}rFonts")
+        if fonts is None or fonts.get(f"{{{DIFF_W}}}ascii") != FONT_MONO:
+            return False
+    return True
+
+
+def _macro_definition_block_end(lines: list[str], start: int) -> int | None:
+    """Return the index just past the ``\\makeatother`` closing *start*.
+
+    Everything between ``\\makeatletter`` and ``\\makeatother`` exists to define
+    macros for TeX itself. It is never reader-facing text, and a ``\\def`` body
+    is not brace-balanced within one line, so emitting it leaks macro source
+    into the document. Returns None when the block is not closed, which leaves
+    the caller's normal handling in place rather than swallowing the rest of the
+    document.
+    """
+    if re.search(r"\\makeatother\b", lines[start]):
+        return start + 1
+    for index in range(start + 1, len(lines)):
+        if re.match(r"\\makeatother\b", lines[index].strip()):
+            return index + 1
+    return None
+
+
 def _strip_latex_comments(text: str) -> str:
     """Remove unescaped LaTeX line comments while preserving escaped percent signs."""
     placeholder = "\x00PERCENT\x00"
@@ -1229,15 +1313,121 @@ def _parse_table_cells(line: str) -> list[TableCell]:
     return cells
 
 
-def _parse_tabular_rows(body: str) -> list[list[TableCell]]:
-    m_begin = re.search(r"\\begin\{tabular\}", body)
-    m_end = re.search(r"\\end\{tabular\}", body)
+_COLUMN_ALIGNMENTS = {"l": "left", "c": "center", "r": "right"}
+_ALIGNMENT_TO_WD = {
+    "left": WD_ALIGN_PARAGRAPH.LEFT,
+    "center": WD_ALIGN_PARAGRAPH.CENTER,
+    "right": WD_ALIGN_PARAGRAPH.RIGHT,
+}
+
+
+def _parse_column_alignments(spec: str) -> tuple[str, ...]:
+    """Extract ``l`` / ``c`` / ``r`` from a tabular preamble; ignore other tokens."""
+
+    alignments: list[str] = []
+    index = 0
+    while index < len(spec):
+        char = spec[index]
+        if char in _COLUMN_ALIGNMENTS:
+            alignments.append(_COLUMN_ALIGNMENTS[char])
+            index += 1
+            continue
+        if char == "|" or char.isspace():
+            index += 1
+            continue
+        if char in "pmb@!*><":
+            index += 1
+            while index < len(spec) and spec[index].isspace():
+                index += 1
+            if index < len(spec) and spec[index] in "{[":
+                opener = spec[index]
+                closer = "}" if opener == "{" else "]"
+                depth = 1
+                index += 1
+                while index < len(spec) and depth:
+                    if spec[index] == opener:
+                        depth += 1
+                    elif spec[index] == closer:
+                        depth -= 1
+                    index += 1
+            continue
+        index += 1
+    return tuple(alignments)
+
+
+_STACKED_CELL_RE = re.compile(r"\\(?:shortstack|makecell)\*?(?:\[[^\]]*\])?\{")
+
+
+def _flatten_stacked_cells(text: str) -> str:
+    """Inline the content of a stacking cell macro.
+
+    ``\\shortstack{a\\\\b}`` stacks two lines inside one cell. A Word cell holds
+    the same text either way, so the wrapper is dropped and its row separators
+    become spaces. Leaving them in place would put a literal backslash in front
+    of the next token.
+    """
+    pieces: list[str] = []
+    index = 0
+    while True:
+        match = _STACKED_CELL_RE.search(text, index)
+        if match is None:
+            pieces.append(text[index:])
+            break
+        pieces.append(text[index : match.start()])
+        brace = match.end() - 1
+        end = _find_matching_brace(text, brace)
+        pieces.append(re.sub(r"\\\\", " ", text[brace + 1 : end - 1]))
+        index = end
+    return "".join(pieces)
+
+
+def _split_table_rows(text: str) -> list[str]:
+    """Split tabular source on ``\\\\`` at brace depth zero.
+
+    A row separator inside a brace group belongs to a cell macro such as
+    ``\\shortstack{a\\\\b}`` or ``\\makecell{...}``, which stacks lines inside one
+    cell. Splitting there breaks that cell apart and shifts every later cell of
+    the row into the wrong column.
+    """
+    text = _flatten_stacked_cells(text)
+    rows: list[str] = []
+    current: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and text.startswith("\\\\", index) and depth == 0:
+            rows.append("".join(current))
+            current = []
+            index += 2
+            continue
+        if char == "{" and (index == 0 or text[index - 1] != "\\"):
+            depth += 1
+        elif char == "}" and (index == 0 or text[index - 1] != "\\"):
+            depth = max(0, depth - 1)
+        current.append(char)
+        index += 1
+    rows.append("".join(current))
+    return [row.strip() for row in rows if row.strip()]
+
+
+def _parse_tabular_rows(body: str) -> tuple[list[list[TableCell]], tuple[str, ...]]:
+    m_begin = re.search(r"\\begin\{tabular\*?\}", body)
+    m_end = re.search(r"\\end\{tabular\*?\}", body)
+    alignments: tuple[str, ...] = ()
     if m_begin and m_end:
         start = m_begin.end()
         while start < len(body) and body[start].isspace():
             start += 1
+        if start < len(body) and body[start] == "[":
+            end = body.find("]", start + 1)
+            start = len(body) if end < 0 else end + 1
+            while start < len(body) and body[start].isspace():
+                start += 1
         if start < len(body) and body[start] == "{":
-            start = _find_matching_brace(body, start)
+            spec_end = _find_matching_brace(body, start)
+            alignments = _parse_column_alignments(body[start + 1:spec_end - 1])
+            start = spec_end
         inner = body[start:m_end.start()]
     else:
         inner = body
@@ -1245,7 +1435,7 @@ def _parse_tabular_rows(body: str) -> list[list[TableCell]]:
     inner = re.sub(r"\\toprule|\\midrule|\\bottomrule|\\hline", "", inner)
     inner = re.sub(r"\\centering", "", inner)
     inner = re.sub(r"\\label\{[^}]*\}", "", inner)
-    lines = [l.strip() for l in inner.split("\\\\") if l.strip()]
+    lines = _split_table_rows(inner)
     rows = []
     for line in lines:
         line = re.sub(r"\\(?:addlinespace|smallskip|medskip|bigskip)\b(?:\[[^\]]*\])?", "", line).strip()
@@ -1254,8 +1444,7 @@ def _parse_tabular_rows(body: str) -> list[list[TableCell]]:
         cells = _parse_table_cells(line)
         if any(_cell_text(c).strip() for c in cells):
             rows.append(cells)
-    return rows
-
+    return rows, alignments
 
 def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     inner = body
@@ -1292,9 +1481,14 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     if m_endhead:
         inner = inner[m_endhead.end():]
 
-    # Remove footer markers
-    for tag in (r"\\endfoot", r"\\endlastfoot"):
-        inner = re.sub(tag, "", inner)
+    # Everything between \endhead and \endlastfoot defines the running footer.
+    # That is page furniture, such as a "continued" marker, not table data.
+    m_endlastfoot = re.search(r"\\endlastfoot", inner)
+    if m_endlastfoot:
+        inner = inner[m_endlastfoot.end():]
+    else:
+        for tag in (r"\\endfoot", r"\\endlastfoot"):
+            inner = re.sub(tag, "", inner)
 
     # Clean up table environment and formatting commands
     inner = re.sub(r"\\begin\{longtable\}\{(?:[^{}]|\{[^{}]*\})*\}", "", inner)
@@ -1314,7 +1508,7 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
     # Parse first header rows
     rows = []
     if first_header.strip():
-        header_lines = [l.strip() for l in first_header.split("\\\\") if l.strip()]
+        header_lines = _split_table_rows(first_header)
         for line in header_lines:
             if line.startswith("%") or re.match(r"^\s*$", line):
                 continue
@@ -1323,7 +1517,7 @@ def _parse_longtable_rows(body: str) -> list[list[TableCell]]:
                 rows.append(cells)
 
     # Parse data rows
-    lines = [l.strip() for l in inner.split("\\\\") if l.strip()]
+    lines = _split_table_rows(inner)
     for line in lines:
         if line.startswith("%") or re.match(r"^\s*$", line):
             continue
@@ -1651,7 +1845,8 @@ def _set_table_column_widths(tbl, ncols: int, rows: list[list[TableCell]]):
 
 def add_table(doc: Document, rows: list[list[TableCell]], caption_tex: str | None,
               resolver: CitationResolver, extended: bool = False,
-              float_prefix: str = "", labels: list[str] | None = None):
+              float_prefix: str = "", labels: list[str] | None = None,
+              alignments: tuple[str, ...] | None = None):
     context=_context()
     if extended:
         context.ed_tbl_counter+=1
@@ -1715,11 +1910,12 @@ def add_table(doc: Document, rows: list[list[TableCell]], caption_tex: str | Non
             if is_indented_label:
                 cell_text = re.sub(r"^\s*(?:\\quad\s*)+", "", cell_text)
                 p.paragraph_format.left_indent = Cm(0.35)
-            p.alignment = (
-                WD_ALIGN_PARAGRAPH.LEFT
-                if cell_tex.colspan > 1 or is_indented_label
-                else WD_ALIGN_PARAGRAPH.CENTER
-            )
+            if cell_tex.colspan > 1 or is_indented_label:
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            elif alignments and j < len(alignments) and alignments[j] in _ALIGNMENT_TO_WD:
+                p.alignment = _ALIGNMENT_TO_WD[alignments[j]]
+            else:
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
             p.paragraph_format.first_line_indent = Cm(0)
             add_rich_text(p, cell_text, resolver, font_size=Pt(8), citations_superscript=False)
             if i < header_rows:
@@ -2196,6 +2392,27 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
             i = j
             continue
 
+        # --- bare tabular / tabular* (not tabularx; not wrapped in table/longtable) ---
+        if re.search(r"\\begin\{tabular\*?\}", line) and r"\begin{table" not in line and r"\begin{longtable" not in line:
+            blk = line
+            j = i + 1
+            while j < len(lines) and not re.search(r"\\end\{tabular\*?\}", blk):
+                blk += "\n" + lines[j]
+                j += 1
+            rows, alignments = _parse_tabular_rows(blk)
+            add_table(
+                doc,
+                rows,
+                None,
+                resolver,
+                extended=in_extended_data,
+                float_prefix=float_prefix,
+                labels=[],
+                alignments=alignments,
+            )
+            i = j
+            continue
+
         # --- table / longtable ---
         if r"\begin{table" in line or r"\begin{longtable" in line:
             is_lt = "longtable" in line
@@ -2206,7 +2423,11 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
                 blk += "\n" + lines[j]
                 j += 1
             caption_raw = _extract_braced_arg(blk, r"\caption")
-            rows = _parse_longtable_rows(blk) if is_lt else _parse_tabular_rows(blk)
+            if is_lt:
+                rows = _parse_longtable_rows(blk)
+                alignments: tuple[str, ...] = ()
+            else:
+                rows, alignments = _parse_tabular_rows(blk)
             table_labels = re.findall(r"\\label\{([^}]+)\}", blk)
             add_table(
                 doc,
@@ -2216,6 +2437,7 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
                 extended=in_extended_data,
                 float_prefix=float_prefix,
                 labels=table_labels,
+                alignments=alignments,
             )
             i = j
             continue
@@ -2272,6 +2494,14 @@ def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
         if re.match(r"\\(begin|end)\{(document|abstract)\}", line):
             i += 1
             continue
+        if _starts_macro_definition_block(line):
+            definition_end = _macro_definition_block_end(lines, i)
+            if definition_end is not None:
+                i = definition_end
+                continue
+        if _is_typesetting_wrapper(line):
+            i += 1
+            continue
         if re.match(r"\\(bibliographystyle|usepackage|renewcommand|newcommand|setcounter)", line):
             i += 1
             continue
@@ -2323,8 +2553,16 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
 
     document = Document(str(path))
     root = _accepted_revision_view(Package.load(path).xml("word/document.xml"))
+    blocks = _blocks(root)[1]
     visible = "\n".join(
-        visible_text(block.element, "final") for block in _blocks(root)[1]
+        visible_text(block.element, "final") for block in blocks
+    )
+    # Prose carries the quotation-mark rule; a verbatim listing is a transcript
+    # and its punctuation is data.
+    prose = "\n".join(
+        visible_text(block.element, "final")
+        for block in blocks
+        if not _is_literal_listing(block.element)
     )
     normalized_visible = re.sub(r"\s+", " ", visible).strip()
 
@@ -2359,7 +2597,7 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
     leak = _LATEX_LEAK_RE.search(visible)
     if leak:
         raise ValueError(f"LaTeX command leaked into DOCX: {leak.group(0)}")
-    quote_errors = unpaired_quote_errors(visible)
+    quote_errors = unpaired_quote_errors(prose)
     if quote_errors:
         raise ValueError("unpaired quotation marks in DOCX: " + "; ".join(quote_errors[:3]))
     if r"\bibliography{" in primary_source and "References" not in visible:
@@ -2380,7 +2618,16 @@ def validate_docx_package(path: Path, tex_path: Path, auxiliary_tex_path: Path |
         )
     expected_tables = len(re.findall(
         r"\\begin\{(?:table\*?|longtable)\}", primary_source
-    )) + len(re.findall(r"\\lstinputlisting\b", primary_source))
+    ))
+    # Bare tabular (no table/longtable wrapper) also becomes a Word table.
+    without_floats = re.sub(
+        r"\\begin\{(?:table\*?|longtable)\}.*?\\end\{(?:table\*?|longtable)\}",
+        "",
+        primary_source,
+        flags=re.DOTALL,
+    )
+    expected_tables += len(re.findall(r"\\begin\{tabular\*?\}", without_floats))
+    expected_tables += len(re.findall(r"\\lstinputlisting\b", primary_source))
     actual_tables = 0
     for table in root.findall("./w:body/w:tbl", DIFF_NS):
         rows = table.findall("./w:tr", DIFF_NS)

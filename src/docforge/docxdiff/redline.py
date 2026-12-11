@@ -2171,9 +2171,46 @@ def _copy_comment_parts(base: Package, current: Package) -> None:
         )
 
 
+REVISION_VIEW_ATTRIBUTES = (
+    ("markup", "true"),
+    ("comments", "true"),
+    ("insDel", "true"),
+    ("formatting", "false"),
+    ("inkAnnotations", "false"),
+)
+
+
+def _write_revision_view(root: etree._Element) -> None:
+    """Display the markup area and the comment annotations in a tracked package.
+
+    Word paints review comments in the right margin only while the markup area
+    is displayed. A baseline saved with the inline view carries
+    ``w:revisionView w:markup="false"``, and a package without the element
+    defers to the reader's last view state, which can deliver the comments to
+    the reviewing pane instead of the margin. Write the review view explicitly
+    so every tracked package opens the same way.
+    """
+
+    view = root.find("./w:revisionView", NS)
+    if view is None:
+        view = etree.Element(f"{{{W}}}revisionView")
+        # CT_Settings is an ordered sequence. revisionView belongs after
+        # proofState and immediately before trackChanges.
+        anchor = root.find("./w:trackRevisions", NS)
+        if anchor is None:
+            anchor = root.find("./w:defaultTabStop", NS)
+        if anchor is not None:
+            root.insert(root.index(anchor), view)
+        else:
+            root.append(view)
+    for attribute, value in REVISION_VIEW_ATTRIBUTES:
+        view.set(f"{{{W}}}{attribute}", value)
+
+
 def _enable_tracking(package: Package) -> None:
     name = "word/settings.xml"
     root = package.xml(name)
+    _write_revision_view(root)
     if root.find("./w:trackRevisions", NS) is None:
         marker = etree.Element(f"{{{W}}}trackRevisions")
         # CT_Settings is an ordered sequence. trackRevisions belongs after
@@ -2195,6 +2232,19 @@ def _strip_incomplete_header_footer_refs(root: etree._Element) -> None:
             parent = element.getparent()
             if parent is not None:
                 parent.remove(element)
+
+
+def _bare_drawing_paragraph(paragraph: etree._Element) -> bool:
+    """True when a paragraph holds one drawing and no text or extra objects."""
+    drawings = paragraph.findall(".//w:drawing", NS)
+    if len(drawings) != 1:
+        return False
+    if paragraph.findall(".//w:t", NS) or paragraph.findall(".//w:delText", NS):
+        return False
+    for local in ("bookmarkStart", "bookmarkEnd", "hyperlink", "fldSimple", "sectPr"):
+        if paragraph.findall(f".//w:{local}", NS):
+            return False
+    return True
 
 
 def _validate_package_relationships(package: Package) -> None:
@@ -2234,6 +2284,9 @@ def _validate_tracking_position(package: Package) -> None:
     for earlier in ("zoom", "proofState", "revisionView"):
         if earlier in names and index < names.index(earlier):
             raise AssertionError("trackRevisions is out of order in word/settings.xml")
+    view = settings.find("./w:revisionView", NS)
+    if view is None or view.get(f"{{{W}}}markup") != "true":
+        raise AssertionError("word/settings.xml must display the markup area")
 
 
 def _final_blocks(root: etree._Element) -> list[str]:
@@ -2636,6 +2689,22 @@ def create_tracked_docx(
                     continue
                 # Atomic drawing revisions may retain baseline XML. Remap its
                 # package-local relationships before merging into the output.
+                if (
+                    old.drawing
+                    and new.drawing
+                    and not changed_drawing
+                    and _bare_drawing_paragraph(old.element)
+                    and _bare_drawing_paragraph(new.element)
+                ):
+                    # Identical image bytes in a figure-only paragraph: keep the
+                    # current paragraph whole. Word-level merging compares
+                    # relationship ids, so it would report an unchanged figure
+                    # as a deleted and an inserted image.
+                    children.append(copy.deepcopy(new.element))
+                    summary["matched"] += 1
+                    record("match", "identical-drawing", base_index, current_index,
+                           ratio=ratio, summary_key="matched")
+                    continue
                 children.append(
                     _merge_paragraph(
                         _carry_if_drawing(old.element, carry_base),
