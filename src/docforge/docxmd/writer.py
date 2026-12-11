@@ -741,12 +741,14 @@ class _Writer:
 def build_docx(bundle: Path, doc_id: str, output: Path, *, overwrite: bool = False) -> Path:
     """Compile document ``doc_id`` of ``bundle`` into ``output``.
 
-    Every path the build reads (``bundle.json`` ``template``, ``parts`` and
-    ``bibliography.path``, and each Markdown image target) must resolve inside
-    ``bundle``; an escape raises :class:`ValueError` naming the entry.  The
-    output may not be one of those inputs, even with ``overwrite=True``.
+    Every path the build reads (``bundle.json`` itself, its ``template``,
+    ``parts`` and ``bibliography.path``, and each Markdown image target) must
+    resolve inside ``bundle``; an escape raises :class:`ValueError` naming the
+    entry.  The output may not be one of those inputs, even with
+    ``overwrite=True``.
     """
-    manifest_path = bundle / "bundle.json"
+    bundle = Path(bundle).resolve()
+    manifest_path = _bundle_file(bundle, "bundle.json", entry="bundle manifest")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     document = next((doc for doc in manifest["documents"] if doc["id"] == doc_id), None)
     if document is None:

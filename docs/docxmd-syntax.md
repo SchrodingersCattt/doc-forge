@@ -86,8 +86,9 @@ and fonts. Body content comes only from the Markdown.
 
 ### Bundle-relative paths
 
-`md-build` reads only files inside the bundle directory. The `bundle.json`
-fields `template`, `parts` and `bibliography.path`, and every Markdown image
+`md-build` reads only files inside the bundle directory. `bundle.json` itself
+(entry `bundle manifest`), its fields `template`, `parts` and
+`bibliography.path`, and every Markdown image
 target (`![](media/…)` and `image` entries of an `::: ooxml` `rels=` list), are
 resolved against the bundle and must stay in it after following symlinks and
 junctions. An absolute path, a drive letter (`C:…`), a UNC path, or a `..` that

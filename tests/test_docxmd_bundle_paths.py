@@ -146,6 +146,25 @@ def test_drive_and_rooted_template_paths_are_rejected(tmp_path, value):
         build_docx(bundle, "main", tmp_path / "out.docx")
 
 
+def test_linked_bundle_manifest_outside_is_rejected(tmp_path):
+    bundle = _bundle(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    manifest = bundle / "bundle.json"
+    shutil.copyfile(manifest, outside / "bundle.json")
+    manifest.unlink()
+    try:
+        os.symlink(outside / "bundle.json", manifest)
+    except (OSError, NotImplementedError, AttributeError):
+        # No file symlinks here: a junction named bundle.json still points
+        # the manifest read outside the bundle.
+        _link_dir(manifest, outside)
+    output = tmp_path / "out.docx"
+    with pytest.raises(ValueError, match="bundle manifest 'bundle.json' escapes the bundle directory"):
+        build_docx(bundle, "main", output)
+    assert not output.exists()
+
+
 def test_in_bundle_dotdot_still_resolves(tmp_path):
     bundle = _bundle(tmp_path)
     template = _manifest(bundle)["documents"][0]["template"]
