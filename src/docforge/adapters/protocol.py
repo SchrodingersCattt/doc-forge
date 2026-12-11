@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal, Mapping, Protocol
 
 from ..pipeline.models import Diagnostic, ValidationReport
+from ..publish import VerificationError
 from ..semantic import SemanticDocument
 
 
@@ -28,6 +29,19 @@ class ConversionError(ValueError):
         super().__init__(message)
         self.code = code
         self.diagnostics = diagnostics
+
+
+class AuditFailedError(ConversionError, VerificationError):
+    """The audit of a staged output failed, so nothing was published.
+
+    It is a ``ConversionError`` with code ``AUDIT_FAILED`` and also a
+    :class:`docforge.publish.VerificationError`. ``report`` is the failing
+    ``ValidationReport``.
+    """
+
+    def __init__(self, message: str, report: ValidationReport) -> None:
+        super().__init__(message, code="AUDIT_FAILED", diagnostics=tuple(report.diagnostics))
+        self.report = report
 
 
 @dataclass(frozen=True)
@@ -260,7 +274,7 @@ def ensure_publishable(report: LossReport) -> None:
 
 
 __all__ = [
-    "ConversionError", "ExecutionMode", "Fidelity", "FormatCapabilities", "FormatReader",
+    "AuditFailedError", "ConversionError", "ExecutionMode", "Fidelity", "FormatCapabilities", "FormatReader",
     "FormatWriter", "LossPolicy", "LossReport", "ReadOptions", "ReadResult", "SourceContext",
     "WriteOptions", "WritePlan", "WriteResult", "default_loss_policy", "ensure_publishable",
     "export_losses", "finding", "is_loss", "publish_bytes", "require_valid_document",

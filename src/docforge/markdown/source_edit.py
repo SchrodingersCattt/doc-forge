@@ -327,7 +327,12 @@ def apply_markdown_delta(
 
     _path_collision(("source", Path(source)), ("output", Path(output)))
     _detect_format(source)
-    validate_output_path(output)
+    # ``_path_collision`` compares resolved paths; this also catches a hard
+    # link or other alias of an input, which ``overwrite`` never permits.
+    validate_output_path(
+        output,
+        sources=(source, baseline_markdown, edited_markdown, block_map if isinstance(block_map, Path) else None),
+    )
     package = Package.load(source)
     source_map = _read_block_map(block_map)
     if source_map is not None and source_map.get("source_sha256"):

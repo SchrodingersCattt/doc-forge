@@ -194,7 +194,8 @@ def test_convert_style_profile_beats_historical_run_defaults(tmp_path: Path) -> 
         "roles": {"body": {"word_style": "Normal", "font": {"size_pt": 15, "color": "0000FF", "latin": "Georgia"}}},
         "policy": {"missing_style": "error", "direct_formatting": "clear_conflicting"},
     }, force=True)
-    assert result.execution_mode == "SOURCE_PATCH"
+    # Markdown to DOCX rebuilds; the restyle pass does not make it a patch.
+    assert result.execution_mode == "REBUILD"
     body = next(item for item in resolved_paragraph_styles(styled) if item["text"] == "Body sentence.")
     assert body["size_pt"] == 15
     assert body["latin"] == "Georgia"

@@ -152,11 +152,32 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         standalone_style=getattr(args, "standalone_style", "legacy"),
         table_grouping=getattr(args, "table_grouping", "auto"),
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(args.output))
-    convert_unicode_scripts_in_docx(args.output)
+    from ..publish import publish_file, staging_path
+
+    # Save and post-process beside the destination, run the package checks,
+    # and replace the destination only after they pass.
+    staged = staging_path(args.output)
+    try:
+        doc.save(str(staged))
+        convert_unicode_scripts_in_docx(staged)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    publish_file(staged, args.output, verify=_verify_standalone_docx, overwrite=args.force)
     _echo(echo, args.output)
     return 0
+
+
+def _verify_standalone_docx(path: Path) -> None:
+    """Lightweight structural checks for a standalone (template-less) DOCX."""
+
+    from ..markdown import verify_hyperlink_relationships, verify_image_relationships, verify_navigation_headings
+    from ..publish import verify_zip_package
+
+    verify_zip_package(path)
+    verify_navigation_headings(path)
+    verify_image_relationships(path)
+    verify_hyperlink_relationships(path)
 
 
 def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:

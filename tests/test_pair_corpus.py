@@ -339,7 +339,7 @@ def test_style_profile_on_markdown_docx_api_and_cli(tmp_path: Path) -> None:
     styled = tmp_path / "styled.docx"
     convert(source, plain, force=True)
     result = convert(source, styled, style=ROOT / "body-style.yaml", force=True)
-    assert result.execution_mode == "SOURCE_PATCH"
+    assert result.execution_mode == "REBUILD"
     from docforge.style import resolved_paragraph_styles
 
     before = [block.plain() for block in read(plain).document.blocks]

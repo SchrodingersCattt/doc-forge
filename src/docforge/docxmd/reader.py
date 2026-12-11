@@ -10,16 +10,18 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from lxml import etree
 
 from ..docxdiff.package import Package
+from ..pipeline.models import _is_link_or_junction, confined_path
 from . import drawing as drawing_mod
 from .common import (
     BIB_SCHEMA, FORCED, SCHEMA, SHORTCUT_ELEMENT, Attrs, clean_tokens, format_attrs,
@@ -28,7 +30,8 @@ from .common import (
 from .inline import Atom, Text, key as inline_key, normalize, write as write_inline
 from .ooxml import KNOWN_NAMESPACES, PKG_REL, R, W, Token, diff, flatten, format_tokens, merge
 from .styles import StyleSheet
-from ..output import _detect_format
+from ..output import _detect_format, validate_output_path
+from ..publish import _same_file, publish_file, staged_output
 
 W15 = KNOWN_NAMESPACES["w15"]
 _REFERENCE_HEADING = re.compile(r"^\s*(references?|bibliography|literature cited|参考文献)\s*$", re.I)
@@ -107,6 +110,152 @@ class ExportOptions:
     bibliography: str = "references.json"
     bib_style: str | None = None
     citations: bool = True
+
+
+_DOC_ID = re.compile(r"\w(?:[\w.-]{0,126}\w)?")
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"LPT{n}" for n in range(1, 10))}
+
+
+def _check_doc_id(doc_id: object) -> str:
+    """Return ``doc_id`` if it is one safe file-name component.
+
+    The id names ``media/<id>/`` (cleared on re-export), ``_docx/<id>.docx`` and
+    the default part ``<id>.md``, so it may hold only letters, digits, ``_``,
+    ``.`` and ``-``, must start and end with a letter, digit or ``_``, and may
+    not be a Windows device name.  Separators, drive letters, ``..`` and
+    absolute paths are therefore impossible.
+    """
+    if (
+        not isinstance(doc_id, str)
+        or not _DOC_ID.fullmatch(doc_id)
+        or doc_id.split(".", 1)[0].upper() in _WINDOWS_DEVICES
+    ):
+        raise ValueError(
+            f"document id {doc_id!r} must be a single name of letters, digits, '_', '.' or '-' "
+            "(no path separator, drive, '..' or leading/trailing '.'/'-')"
+        )
+    return doc_id
+
+
+def _export_path(bundle: Path, value: object, *, entry: str) -> Path:
+    """Resolve a bundle-relative export target and require it to stay in ``bundle``.
+
+    ``bundle`` is already resolved.  Absolute, drive and UNC paths, ``..`` past
+    the bundle root, and symlinks/junctions resolving outside it are refused
+    before anything is written.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{entry} must be a non-empty bundle-relative path, got {value!r}")
+    windows = PureWindowsPath(value)
+    if value.startswith(("/", "\\")) or windows.drive or windows.root:
+        raise ValueError(f"{entry} {value!r} must be relative to the bundle directory")
+    try:
+        return confined_path(bundle, value, allow_missing=True, reject_symlink=False)
+    except ValueError as exc:
+        raise ValueError(f"{entry} {value!r} escapes the bundle directory") from exc
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _media_dir(bundle: Path, doc_id: str) -> Path:
+    """``bundle/media/<doc_id>``, refused if a link could send ``rmtree`` elsewhere."""
+    media_root = bundle / "media"
+    media_dir = media_root / doc_id
+    for path in (media_root, media_dir):
+        if _is_link_or_junction(path):
+            raise ValueError(f"refusing to use {path}: it is a symlink or junction")
+    if not _within(media_dir.resolve(), media_root.resolve()) or not _within(media_root.resolve(), bundle):
+        raise ValueError(f"media directory {media_dir} resolves outside the bundle")
+    return media_dir
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """Whether ``path`` resolves to ``root`` or below it (case-insensitive on Windows)."""
+    child = os.path.normcase(str(Path(path).resolve()))
+    parent = os.path.normcase(str(Path(root).resolve()))
+    return child == parent or child.startswith(parent.rstrip("\\/") + os.sep)
+
+
+def _registered_files(bundle: Path, manifest: dict, doc_id: str) -> list[tuple[str, Path, bool]]:
+    """Files and media folders that ``bundle.json`` records for other documents.
+
+    Returns ``(label, path, is_bibliography)``.  Entries that are not plain
+    bundle paths are skipped: they can only be ignored, never written.
+    """
+    found: list[tuple[str, Path, bool]] = []
+    for doc in manifest.get("documents", []):
+        other = doc.get("id") if isinstance(doc, dict) else None
+        if not isinstance(other, str) or other == doc_id:
+            continue
+        bibliography = doc.get("bibliography")
+        parts = doc.get("parts")
+        values = [(f"part {value!r}", value, False) for value in (parts if isinstance(parts, list) else [])]
+        values.append((f"template {doc.get('template')!r}", doc.get("template"), False))
+        if isinstance(bibliography, dict):
+            values.append((f"bibliography {bibliography.get('path')!r}", bibliography.get("path"), True))
+        for label, value, is_bib in values:
+            try:
+                found.append((f"document {other!r} {label}", _export_path(bundle, value, entry=label), is_bib))
+            except ValueError:
+                continue
+        try:
+            found.append((f"document {other!r} media folder", _media_dir(bundle, _check_doc_id(other)), False))
+        except ValueError:
+            continue
+    return found
+
+
+def _preflight_export(
+    source: Path, bundle: Path, doc_id: str, targets: list[tuple[str, Path]], manifest_path: Path, media_dir: Path,
+) -> dict:
+    """Refuse an export whose inputs and outputs are not isolated from each other.
+
+    ``targets`` are ``(label, path)`` for every file the export writes,
+    ``manifest_path`` included.  Targets must be pairwise distinct (same path,
+    case-only spelling on Windows, symlink or hard link all count as one file)
+    and must not be the source, except the template ``_docx/<id>.docx`` (label
+    starting ``"template "``): re-exporting from the bundle's own copy is
+    allowed and leaves it unwritten.  No target and not the source may lie in
+    ``media_dir``, which is cleared.  No target may be a part, template or
+    media file that ``bundle.json`` records for another document; documents
+    may share one bibliography file.  Nothing is created, written or deleted
+    here.  Returns the parsed ``bundle.json`` (or a new one).
+    """
+    for index, (label, path) in enumerate(targets):
+        for other_label, other in targets[index + 1:]:
+            if _same_file(path, other):
+                raise ValueError(f"{label} and {other_label} name the same file {path}; export outputs must be distinct")
+        if path.is_dir():
+            raise ValueError(f"{label} is an existing directory: {path}")
+        if _inside(path, media_dir):
+            raise ValueError(f"{label} lies inside {media_dir}, which the export clears and refills")
+        if not label.startswith("template "):
+            validate_output_path(path, label=label, sources=[source])
+    if _inside(source, media_dir):
+        raise ValueError(f"source DOCX {source} lies inside {media_dir}, which the export clears before reading it")
+    try:
+        manifest = (
+            json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists()
+            else {"schema": SCHEMA, "documents": []}
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"bundle manifest {manifest_path} is not valid JSON: {exc}") from exc
+    registered = _registered_files(bundle, manifest, doc_id)
+    for label, path in targets:
+        if path == manifest_path:
+            continue
+        for other_label, other, is_bib in registered:
+            if is_bib and label.startswith("bibliography"):
+                continue  # documents may share one bibliography file
+            if _same_file(path, other) or (other_label.endswith("media folder") and _inside(path, other)):
+                raise ValueError(f"{label} would overwrite {other_label} registered in bundle.json: {path}")
+    return manifest
 
 
 _AUTO_BOOKMARK = re.compile(r"^(?:OLE_LINK\d+|_Hlk\d+|_GoBack)$")
@@ -194,7 +343,12 @@ class _Reader:
         if normalized not in self.media:
             name = PurePosixPath(normalized).name
             relative = f"media/{self.options.doc_id}/{name}"
+            media_dir = self.bundle / "media" / self.options.doc_id
             destination = self.bundle / relative
+            # A package part name is data: keep the written file directly
+            # inside media/<id>/ whatever characters the name holds.
+            if name in {"", ".", ".."} or not _within(destination.resolve(), media_dir.resolve()):
+                raise ValueError(f"media part name {normalized!r} escapes {media_dir}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(self.package.parts[normalized])
             self.media[normalized] = relative
@@ -625,10 +779,38 @@ def _surname_key(text: str, used: set[str]) -> str:
 
 
 def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
-    """Write ``source`` into the Markdown ``bundle`` as document ``options.doc_id``."""
+    """Write ``source`` into the Markdown ``bundle`` as document ``options.doc_id``.
+
+    ``options.doc_id`` must be one plain name (see :func:`_check_doc_id`), and
+    every file the export writes or deletes (``bundle.json``, the split part
+    files, ``options.bibliography``, ``_docx/<id>.docx`` and ``media/<id>/``)
+    must resolve inside ``bundle``.  Those outputs must also be isolated from
+    each other, from the source DOCX and from files ``bundle.json`` records for
+    other documents (see :func:`_preflight_export`).  A violation raises
+    :class:`ValueError` before anything is created, written or deleted.  Each
+    file is written beside its destination and moved into place, so an output
+    that is a hard link is replaced rather than written through.
+    """
     _detect_format(source)
+    doc_id = _check_doc_id(options.doc_id)
+    bundle = Path(bundle).resolve()
+    split = options.split or [{"file": f"{doc_id}.md", "start": None}]
+    part_paths = [
+        _export_path(bundle, part.get("file") if isinstance(part, dict) else None, entry=f"split[{number}] file")
+        for number, part in enumerate(split)
+    ]
+    bib_path = _export_path(bundle, options.bibliography, entry="bibliography")
+    template = _export_path(bundle, f"_docx/{doc_id}.docx", entry="template")
+    manifest_path = _export_path(bundle, "bundle.json", entry="bundle manifest")
+    media_dir = _media_dir(bundle, doc_id)
+    targets = [(f"split[{number}] file {part['file']!r}", path) for number, (part, path) in enumerate(zip(split, part_paths))]
+    targets += [
+        (f"bibliography {options.bibliography!r}", bib_path),
+        (f"template '_docx/{doc_id}.docx'", template),
+        ("bundle manifest 'bundle.json'", manifest_path),
+    ]
+    manifest = _preflight_export(Path(source), bundle, doc_id, targets, manifest_path, media_dir)
     bundle.mkdir(parents=True, exist_ok=True)
-    media_dir = bundle / "media" / options.doc_id
     if media_dir.exists():
         shutil.rmtree(media_dir)
     reader = _Reader(source, bundle, options)
@@ -658,7 +840,6 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
 
     # References: the paragraphs after a "References" heading.
     bib_style = options.bib_style or options.doc_id
-    bib_path = bundle / options.bibliography
     bibliography = _load_bibliography(bib_path, bib_style)
     used_keys = {key for key in bibliography if not key.startswith("_")}
     references = _find_references(block_models)
@@ -672,7 +853,6 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
             reader.citation_keys[number] = key
 
     # Paragraph classes used as defaults.
-    split = options.split or [{"file": f"{options.doc_id}.md", "start": None}]
     part_of_block: list[int] = []
     current = 0
     for index, (kind, model, element) in enumerate(block_models):
@@ -792,16 +972,14 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
         default = part_defaults[number]
         lines.append(f"<!-- docforge:part default={default} -->" if default else "<!-- docforge:part -->")
         content = "\n\n".join(lines + texts[number]) + "\n"
-        (bundle / part["file"]).write_text(content, encoding="utf-8", newline="\n")
+        _publish_text(part_paths[number], content, newline="\n")
         files.append(part["file"])
 
-    templates = bundle / "_docx"
-    templates.mkdir(exist_ok=True)
-    template = templates / f"{options.doc_id}.docx"
-    if Path(source).resolve() != template.resolve():
-        shutil.copyfile(source, template)
-    manifest_path = bundle / "bundle.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"schema": SCHEMA, "documents": []}
+    template.parent.mkdir(exist_ok=True)
+    if not _same_file(Path(source), template):
+        with staged_output(template) as staged:
+            shutil.copyfile(source, staged)
+            publish_file(staged, template, overwrite=True)
     documents = [doc for doc in manifest["documents"] if doc["id"] != options.doc_id]
     entry = {
         "id": options.doc_id,
@@ -816,7 +994,7 @@ def export_docx(source: Path, bundle: Path, options: ExportOptions) -> dict:
     order = {doc["id"]: index for index, doc in enumerate(manifest["documents"])}
     documents.sort(key=lambda doc: order.get(doc["id"], len(order)))
     manifest["documents"] = documents
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _publish_text(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     report = {
         "document": options.doc_id,
         "parts": files,
@@ -855,7 +1033,18 @@ def _load_bibliography(path: Path, style: str) -> dict:
 
 def _save_bibliography(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _publish_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _publish_text(path: Path, text: str, *, newline: str | None = None) -> None:
+    """Write ``text`` beside ``path`` and move it into place (``os.replace``).
+
+    Replacing the directory entry means a destination that is a hard link
+    to another file is detached from it, never written through.
+    """
+    with staged_output(path) as staged:
+        staged.write_text(text, encoding="utf-8", newline=newline)
+        publish_file(staged, path, overwrite=True)
 
 
 def _find_references(block_models) -> tuple[int, int, str] | None:
