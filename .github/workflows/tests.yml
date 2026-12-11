@@ -1,0 +1,98 @@
+# Runs the test suite with the external tools the goldens are pinned to.
+# DOCFORGE_REQUIRE_* (read by tests/conftest.py) turns a skip caused by a
+# missing tool into a failure, so a broken install cannot pass as skips.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Must match tests/fixtures/pairs/goldens/pandoc-version.txt.
+  PANDOC_VERSION: "3.1.11.1"
+  PANDOC_DEB_URL: "https://github.com/jgm/pandoc/releases/download/3.1.11.1/pandoc-3.1.11.1-1-amd64.deb"
+
+jobs:
+  pytest:
+    name: pytest (Python ${{ matrix.python-version }}, Pandoc 3.1.11.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Pandoc ${{ env.PANDOC_VERSION }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pandoc.deb" "$PANDOC_DEB_URL"
+          sudo apt-get install -y "$RUNNER_TEMP/pandoc.deb"
+          pandoc --version | head -n 1
+          test "$(pandoc --version | head -n 1)" = "pandoc $PANDOC_VERSION"
+          test "$(cat tests/fixtures/pairs/goldens/pandoc-version.txt)" = "$PANDOC_VERSION"
+
+      - name: Install docforge with test extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[tests]"
+
+      - name: Run pytest
+        env:
+          DOCFORGE_REQUIRE_PANDOC: ${{ env.PANDOC_VERSION }}
+        run: pytest -q -rs
+
+  render:
+    # LibreOffice render gates. Ubuntu's LibreOffice is not version-pinned;
+    # these tests check page text and layout bounds, not pixel goldens.
+    name: render gates (LibreOffice, Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Pandoc ${{ env.PANDOC_VERSION }} and LibreOffice
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/pandoc.deb" "$PANDOC_DEB_URL"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "$RUNNER_TEMP/pandoc.deb" libreoffice-writer-nogui libreoffice-math-nogui fonts-liberation
+          test "$(pandoc --version | head -n 1)" = "pandoc $PANDOC_VERSION"
+          soffice --version
+
+      - name: Install docforge with test extras
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[tests]"
+
+      - name: Run LibreOffice render tests
+        env:
+          DOCFORGE_REQUIRE_PANDOC: ${{ env.PANDOC_VERSION }}
+          DOCFORGE_REQUIRE_LIBREOFFICE: "1"
+        run: >-
+          pytest -q -rs
+          tests/test_render_gates.py
+          tests/test_contract.py
+          tests/test_table_layout.py
+          tests/test_template_roles.py
+          tests/test_typography.py

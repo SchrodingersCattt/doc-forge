@@ -3431,13 +3431,33 @@ def assemble_markdown_template(
     _update_fields(template, enabled=native_toc)
     citation_converted = materialize_citations(template, citation_style)
     normalize_document_typography(template)
+    # ``section_sources`` records which template region supplied each section
+    # for auditability. A page-span figure may intentionally change columns
+    # or orientation, so verification uses the adjusted section XML emitted
+    # above instead of blindly reusing the source region geometry.
+    selected_geometry = tuple(section_geometries)
+
+    def verify_staged(path: Path) -> dict[str, object]:
+        return verify_template_output(
+            path,
+            expected_sections=len(section_sources),
+            expected_geometry=selected_geometry,
+            expected_body_columns=body_columns_after,
+            body_section_index=section_sources.index(body_regions[0].index),
+            expected_reference_labels=tuple(str(mapping[key]) for key in reference_keys),
+        )
+
+    # Save, post-process, and verify in a staging directory beside the
+    # destination. The destination is replaced only after verification
+    # passes, so a failed check never leaves an unverified DOCX at ``output``
+    # and a previous output stays intact. Sidecars are written afterwards by
+    # ``write_assembly_sidecars`` and hash the published bytes.
+    from ..publish import publish_file
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    staged = output
-    authority_dir: Path | None = None
-    if style_authority is not None:
-        authority_dir = Path(tempfile.mkdtemp(prefix=".style-authority-", dir=output.parent))
-        staged = authority_dir / output.name
+    stage_dir = Path(tempfile.mkdtemp(prefix=".docforge-assembly-", dir=output.parent))
     try:
+        staged = stage_dir / output.name
         template.save(staged)
         accept_docx_revisions(staged)
         remove_docx_comments(staged)
@@ -3446,23 +3466,12 @@ def assemble_markdown_template(
         if style_authority is not None:
             from ..style.engine import restyle_docx
 
-            restyle_docx(staged, output, style_authority, force=True, preserve_content=True)
+            restyled = stage_dir / f"{output.stem}.restyled{output.suffix}"
+            restyle_docx(staged, restyled, style_authority, force=True, preserve_content=True)
+            staged = restyled
+        verification = publish_file(staged, output, verify=verify_staged, overwrite=force)
     finally:
-        if authority_dir is not None:
-            shutil.rmtree(authority_dir, ignore_errors=True)
-    # ``section_sources`` records which template region supplied each section
-    # for auditability. A page-span figure may intentionally change columns
-    # or orientation, so verification uses the adjusted section XML emitted
-    # above instead of blindly reusing the source region geometry.
-    selected_geometry = tuple(section_geometries)
-    verification = verify_template_output(
-        output,
-        expected_sections=len(section_sources),
-        expected_geometry=selected_geometry,
-        expected_body_columns=body_columns_after,
-        body_section_index=section_sources.index(body_regions[0].index),
-        expected_reference_labels=tuple(str(mapping[key]) for key in reference_keys),
-    )
+        shutil.rmtree(stage_dir, ignore_errors=True)
     verification["citation_format"] = citation_style.name
     verification["citation_count"] = citation_converted
     verification["metadata_style_conflicts"] = [dict(item) for item in metadata_style_conflicts]

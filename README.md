@@ -8,8 +8,13 @@ Build a Word document from Markdown or LaTeX. Template-backed Markdown builds pr
 pip install -e .            # core (python-docx, lxml, Pillow)
 pip install -e ".[plot]"    # matplotlib
 pip install -e ".[aigc]"    # OpenAI-compatible and Google image clients
-pip install -e ".[tex]"     # numpy, used when rendering TeX
+pip install -e ".[tex]"     # PyMuPDF, for PDF figures in TeX
+pip install -e ".[pdf]"     # PyMuPDF, for PDF figures and rendered-PDF checks
+pip install -e ".[pipeline]"  # PyYAML, for YAML pipeline specs
+pip install -e ".[word]"    # pywin32 on Windows, for `--render word`
 ```
+
+External programs are not installed by pip: Pandoc (see below), LibreOffice `soffice` for LibreOffice render gates, and poppler `pdftoppm` as the page-image fallback when PyMuPDF is absent.
 
 Python 3.10+.
 
@@ -165,6 +170,8 @@ Abbreviation lists stay in configuration:
 pip install -e ".[tests]"
 pytest
 ```
+
+CI (`.github/workflows/tests.yml`) runs `pytest -q -rs` on Ubuntu with Python 3.10 and 3.12 and Pandoc 3.1.11.1 from the official release `.deb`, the version the goldens in `tests/fixtures/pairs/goldens/` record. A second job installs Ubuntu's LibreOffice (not version-pinned) and runs the render-gate tests. Word and LaTeX are not installed, so their tests skip in CI. `DOCFORGE_REQUIRE_PANDOC=<version>` (or `1` for any version) and `DOCFORGE_REQUIRE_LIBREOFFICE=1` stop the session when the tool is missing and turn a skip that names the tool into a failure; set them locally to get the same check.
 
 Public API, CLI, contract, migration, and ADR changes update the stable docs in the same change. The review bar is in [AGENTS.md](AGENTS.md). The pull request checklist is [`.github/pull_request_template.md`](.github/pull_request_template.md).
 
