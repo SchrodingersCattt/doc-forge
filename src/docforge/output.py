@@ -9,6 +9,8 @@ reject those inputs before it creates a work directory or starts Pandoc.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from pathlib import Path
 import zipfile
 
@@ -150,26 +152,80 @@ def detect_format(path: Path) -> InputFormat:
     return _detect_format(path)
 
 
+def _same_file(left: Path, right: Path) -> bool:
+    """Whether two paths name the same file (aliases, links, hard links)."""
+
+    try:
+        if left.resolve(strict=False) == right.resolve(strict=False):
+            return True
+    except OSError:
+        pass
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        # Either side is missing or unreadable, so they cannot share an inode.
+        return False
+
+
+def _check_parent_creatable(path: Path, *, label: str) -> None:
+    """Reject a path whose nearest existing ancestor is not a directory."""
+
+    for ancestor in path.absolute().parents:
+        try:
+            if not ancestor.exists():
+                continue
+            is_dir = ancestor.is_dir()
+        except OSError:
+            # Permission problems surface at write time with the OS message.
+            return
+        if not is_dir:
+            raise ValueError(f"{label} path cannot be created: {ancestor} is not a directory")
+        return
+
+
 def validate_output_path(
     path: Path | None,
     *,
     label: str = "output",
     forbid_tokens: tuple[str, ...] = (),
+    sources: Iterable[Path | None] = (),
 ) -> None:
-    """Check a publish path.
+    """Cheap preflight for a path that a command is about to write.
 
-    Core format handling does not apply manuscript naming rules. Pass
-    ``forbid_tokens`` from an opt-in delivery policy to reject names that
-    contain those tokens.
+    ``None`` (an optional output that was not requested) is accepted.  For any
+    other ``path`` this always checks that:
+
+    * its nearest existing ancestor is a directory, so the parent directory
+      can be created.  A relative ``path`` is taken relative to the current
+      working directory.
+
+    Opt-in checks:
+
+    * ``sources``: ``path`` must not resolve to, or be the same file as
+      (``os.path.samefile``, which also catches hard links), any of these
+      input paths.  ``None`` entries are ignored.
+    * ``forbid_tokens``: reject a file name that contains one of these tokens
+      (case-insensitive).  Core format handling applies no manuscript naming
+      rules; delivery policies pass their own tokens.
+
+    It does not check whether ``path`` already exists (overwrite policy and
+    ``--force`` belong to the caller), whether it is meant to be a file or a
+    directory (split output directories use this helper too), or whether it
+    stays inside any root.  Every failure is a :class:`ValueError`.
     """
 
     if path is None:
         return
+    path = Path(path)
     folded = path.name.casefold()
     for token in forbid_tokens:
         needle = token.casefold()
         if needle and needle in folded:
             raise ValueError(f"{label} path contains forbidden token {token!r}: {path.name}")
+    _check_parent_creatable(path, label=label)
+    for source in sources:
+        if source is not None and _same_file(path, Path(source)):
+            raise ValueError(f"{label} path is the same file as an input and would overwrite it: {path}")
 
 
 __all__ = [

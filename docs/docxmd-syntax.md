@@ -84,6 +84,20 @@ references JSON. `_docx/<id>.docx` supplies everything that is not body text:
 styles, numbering, headers and footers, footnote and endnote bodies, settings
 and fonts. Body content comes only from the Markdown.
 
+### Bundle-relative paths
+
+`md-build` reads only files inside the bundle directory. `bundle.json` itself
+(entry `bundle manifest`), its fields `template`, `parts` and
+`bibliography.path`, and every Markdown image
+target (`![](media/…)` and `image` entries of an `::: ooxml` `rels=` list), are
+resolved against the bundle and must stay in it after following symlinks and
+junctions. An absolute path, a drive letter (`C:…`), a UNC path, or a `..` that
+leaves the bundle fails with a `ValueError` naming the entry (for example
+`bundle.json parts[0]` or `image target`) before anything is read. A `..` that
+stays inside the bundle (`media/../x.png`) is allowed. URL and `data:` image
+targets are not fetched; they fail as an unreadable file, as before. The output
+DOCX may not be one of these inputs, even with `--force`.
+
 ### Split configuration
 
 `--split` takes a JSON list. A part starts at the first block whose text
