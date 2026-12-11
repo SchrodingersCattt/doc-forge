@@ -3,18 +3,25 @@
 The gate is deliberately simple and regex based.  It reports a numeric value
 or DOI in the draft when the caller's source pack does not contain the same
 value; an optional repair step replaces reported values with a placeholder.
-See ``docs/gates.md`` for the exact rules.
+
+This is an occurrence check, not claim verification: a value is attested
+when the same value occurs anywhere in the sources, whatever it is said
+about there.  A pass means "every checked value occurs in the sources",
+nothing more.  See ``docs/gates.md`` for the exact rules.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 RULE_NUMBER = "evidence.unattested-number"
 RULE_DOI = "evidence.unattested-doi"
@@ -78,6 +85,9 @@ _CITATION_RE = re.compile(
     r"|\\(?:[cC]ite[A-Za-z]*|ref|eqref|autoref|[cC]ref|label|url|href|includegraphics|input|include)\*?(?:\[[^\]\n]*\])*\{[^{}\n]*\}"
 )
 _XREF_ITEM = r"\(?S?[0-9]+[A-Za-z]?(?:\.[0-9]+)*[A-Za-z]?\)?"
+_XREF_ITEM_RE = re.compile(_XREF_ITEM)
+_XREF_SEP_RE = re.compile(r"[ \t]*(?:[-–—,&]|and|to)[ \t]*")
+_COMPARATOR_AFTER_RE = re.compile(rf"{_SP}*(?:{_OPS})")
 _XREF_WORDS = (
     r"(?<![A-Za-z])(?i:(?:Supplementary|Extended[ \t]Data)[ \t]+)?"
     r"(?i:Figures?|Figs?\.?|Tables?|Tabs?\.|Equations?|Eqs?\.?|Sections?|Secs?\.|Sects?\.|Schemes?|Charts?|Chapters?|Appendix|Algorithms?)"
@@ -189,7 +199,47 @@ def _token_re(units: Iterable[str]) -> re.Pattern[str]:
 
 def _xref_re(extra: Iterable[str]) -> re.Pattern[str]:
     words = _XREF_WORDS + "".join(f"|{re.escape(item)}" for item in sorted(extra, key=len, reverse=True))
-    return re.compile(rf"(?:{words})[ \t ~]*{_XREF_ITEM}(?:[ \t]*(?:[-–—,&]|and|to)[ \t]*{_XREF_ITEM})*")
+    return re.compile(rf"(?:{words})[ \t ~]*(?P<item>{_XREF_ITEM})")
+
+
+def _reads_as_value(text: str, item: re.Match[str], first: str, pattern: re.Pattern[str]) -> bool:
+    """Return whether a number that continues a cross-reference list is a value."""
+
+    token = pattern.match(text, item.start() + re.search(r"[0-9]", item.group()).start())
+    if token is None:
+        return False  # runs into a word (``3a``) or follows ``S``: a label
+    num, unit = token.group("num"), token.group("unit")
+    # A single letter right after the number is a panel letter only when the
+    # first label has one too (``Figures 3g and 3h``, but ``Figure 2 and 85K``).
+    panel = (
+        bool(re.search(r"[0-9][A-Za-z]", first))
+        and re.fullmatch(r"[A-Za-z]", unit or "") is not None
+        and token.start("unit") == token.end("num")
+    )
+    if unit and not panel:
+        return True
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", num):
+        return True  # uncertainty, exponent or thousands separator
+    if "." in num and "." not in first:
+        return True  # ``Table 1 and 12.345``; ``Figs. 2.1-2.3`` stays a list
+    return _COMPARATOR_AFTER_RE.match(text, token.end()) is not None
+
+
+def _xref_spans(text: str, extra: Iterable[str], pattern: re.Pattern[str]) -> Iterator[tuple[int, int]]:
+    """Yield cross-reference spans such as ``Figure 3`` or ``Figs. 2-4``.
+
+    A list (``and``, ``to``, ``,``, ``&``, a dash) continues only with another
+    label number, so ``Figure 2 and 85 K`` masks ``Figure 2`` and still
+    checks ``85 K``.
+    """
+
+    for head in _xref_re(extra).finditer(text):
+        first, end = head.group("item"), head.end()
+        while (sep := _XREF_SEP_RE.match(text, end)) and (item := _XREF_ITEM_RE.match(text, sep.end())):
+            if _reads_as_value(text, item, first, pattern):
+                break
+            end = item.end()
+        yield head.start(), end
 
 
 def _canon_unit(raw: str) -> str:
@@ -265,7 +315,7 @@ def _strip_doi(raw: str) -> str:
     return doi
 
 
-def _mask(text: str, config: EvidenceConfig) -> bytearray:
+def _mask(text: str, config: EvidenceConfig, pattern: re.Pattern[str]) -> bytearray:
     """Mark characters that the number scan must ignore in a Markdown/TeX draft."""
 
     mask = bytearray(len(text))
@@ -302,9 +352,10 @@ def _mask(text: str, config: EvidenceConfig) -> bytearray:
             mark(match.start(), match.end(), _MASK_LINK)
     for match in _HEADING_NUMBER_RE.finditer(text):
         mark(match.start("num"), match.end("num"), _MASK_LABEL)
-    for regex in (_CITATION_RE, _xref_re(config.reference_labels)):
-        for match in regex.finditer(text):
-            mark(match.start(), match.end(), _MASK_LABEL)
+    for match in _CITATION_RE.finditer(text):
+        mark(match.start(), match.end(), _MASK_LABEL)
+    for start, end in _xref_spans(text, config.reference_labels, pattern):
+        mark(start, end, _MASK_LABEL)
     return mask
 
 
@@ -349,7 +400,7 @@ def check_evidence(
     config = config or EvidenceConfig()
     pattern = _token_re(config.units)
     attested = _attested(source_text, pattern, config)
-    mask = _mask(text, config)
+    mask = _mask(text, config, pattern)
     findings: list[EvidenceFinding] = []
     for match in DOI_RE.finditer(text):
         doi = _strip_doi(match.group(0))
@@ -423,26 +474,115 @@ def read_text_strict(path: Path) -> str:
         raise ValueError(f"{path}: not valid UTF-8 ({exc.reason} at byte {exc.start})") from exc
 
 
-def read_sources(paths: Iterable[Path]) -> str:
+def _file_keys(path: Path) -> set[tuple[Any, ...]]:
+    """Return identities of *path*: its resolved, case-folded path and, if it exists, its file id.
+
+    Two paths alias each other (symlink, hard link, case variant on a
+    case-insensitive file system) when their key sets intersect.
+    """
+
+    try:
+        resolved = str(path.resolve())
+    except (OSError, RuntimeError):
+        resolved = os.path.abspath(path)
+    keys: set[tuple[Any, ...]] = {("path", os.path.normcase(resolved))}
+    try:
+        stat = path.stat()
+    except OSError:
+        return keys
+    if stat.st_ino:
+        keys.add(("id", stat.st_dev, stat.st_ino))
+    return keys
+
+
+def _directory_text_files(path: Path) -> list[Path]:
+    return sorted(item for item in path.rglob("*") if item.is_file() and item.suffix.lower() in TEXT_SUFFIXES)
+
+
+def select_source_files(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) -> tuple[list[Path], list[Path]]:
+    """Return ``(files, skipped)``: the source files to read and the excluded ones.
+
+    *exclude* names files that must never count as evidence, such as the
+    draft being checked.  A file inside a source directory that is, or
+    aliases, an excluded file is skipped and returned in ``skipped``; naming
+    one directly is an error.  Other errors are those of :func:`read_sources`.
+    """
+
+    excluded: set[tuple[Any, ...]] = set()
+    for item in exclude:
+        excluded |= _file_keys(Path(item))
+    files: list[Path] = []
+    skipped: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            found = _directory_text_files(path)
+            kept = []
+            for child in found:
+                (skipped if _file_keys(child) & excluded else kept).append(child)
+            if not kept:
+                extra = " besides excluded files" if found else ""
+                raise ValueError(f"source directory has no text files{extra} ({', '.join(sorted(TEXT_SUFFIXES))}): {path}")
+            files.extend(kept)
+        elif path.is_file():
+            if _file_keys(path) & excluded:
+                raise ValueError(f"source file is excluded from the sources (it is the file being checked): {path}")
+            if path.suffix.lower() not in TEXT_SUFFIXES:
+                raise ValueError(f"unsupported source file type {path.suffix or '(none)'}: {path}; supported: {', '.join(sorted(TEXT_SUFFIXES))}")
+            files.append(path)
+        else:
+            raise FileNotFoundError(f"source path not found: {path}")
+    return files, skipped
+
+
+def read_sources(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) -> str:
     """Concatenate the text of source files and directories.
 
     A missing path, a directly named file whose suffix is not in
     ``TEXT_SUFFIXES``, a directory without any such file, and a file that is
     not valid UTF-8 are errors.  Inside a directory, files with other
-    suffixes (PDF, images, office files) are skipped.
+    suffixes (PDF, images, office files) are skipped.  Pass the draft in
+    *exclude* so that it can never attest itself; see
+    :func:`select_source_files`.
     """
 
-    chunks: list[str] = []
-    for path in paths:
-        if path.is_dir():
-            files = sorted(item for item in path.rglob("*") if item.is_file() and item.suffix.lower() in TEXT_SUFFIXES)
-            if not files:
-                raise ValueError(f"source directory has no text files ({', '.join(sorted(TEXT_SUFFIXES))}): {path}")
-            chunks.extend(read_text_strict(child) for child in files)
-        elif path.is_file():
-            if path.suffix.lower() not in TEXT_SUFFIXES:
-                raise ValueError(f"unsupported source file type {path.suffix or '(none)'}: {path}; supported: {', '.join(sorted(TEXT_SUFFIXES))}")
-            chunks.append(read_text_strict(path))
-        else:
-            raise FileNotFoundError(f"source path not found: {path}")
-    return "\n".join(chunks)
+    files, _ = select_source_files(paths, exclude=exclude)
+    return "\n".join(read_text_strict(path) for path in files)
+
+
+# Private for now: move this and _write_atomic to the shared output-path/publish helpers once those land.
+def _evidence_path_error(draft: Path, sources: Iterable[Path], output: Path | None, config: Path | None) -> str | None:
+    """Return why the ``gate evidence`` paths are unsafe, or None."""
+
+    sources = list(sources)
+    draft_keys = _file_keys(draft)
+    for source in sources:
+        if source.is_file() and _file_keys(source) & draft_keys:
+            return f"--sources must not name the draft itself: {source}"
+    if output is None:
+        return None
+    output_keys = _file_keys(output)
+    if output_keys & draft_keys:
+        return "--output must not be the draft itself"
+    if config is not None and output_keys & _file_keys(config):
+        return "--output must not be the --config file"
+    for source in sources:
+        for item in _directory_text_files(source) if source.is_dir() else [source]:
+            if output_keys & _file_keys(item):
+                return f"--output must not overwrite a source file: {item}"
+    return None
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Write *data* to *path* via a temporary file in the same directory."""
+
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise

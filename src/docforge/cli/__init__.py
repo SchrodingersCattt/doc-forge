@@ -11,7 +11,6 @@ import argparse
 import importlib
 import inspect
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -291,12 +290,20 @@ def build_parser() -> argparse.ArgumentParser:
     style.add_argument("paths", nargs="*", type=Path)
     style.add_argument("--config", type=Path, required=True)
     style.add_argument("--baseline", type=Path)
-    evidence = gate_sub.add_parser("evidence", help="Report numbers and DOIs that are absent from the source pack")
+    evidence = gate_sub.add_parser(
+        "evidence",
+        help="Report numbers and DOIs that are absent from the source pack (an occurrence check, not claim verification)",
+        description=(
+            "Report each number and DOI in DRAFT that does not occur in the source pack. This is an occurrence "
+            "check, not claim verification: a pass means every checked value occurs somewhere in the sources, "
+            "nothing more."
+        ),
+    )
     evidence.add_argument("draft", type=Path)
-    evidence.add_argument("--sources", type=Path, action="append", required=True, help="Source text file or directory; repeatable")
+    evidence.add_argument("--sources", type=Path, action="append", required=True, help="Source text file or directory; repeatable; the draft itself is never read as a source")
     evidence.add_argument("--config", type=Path, help="JSON config: placeholder, units, years, reference_labels")
     evidence.add_argument("--repair", action="store_true", help="Also write a copy with unattested values replaced (requires --output; still exits 1)")
-    evidence.add_argument("-o", "--output", type=Path, help="Path for the repaired copy (only with --repair; must differ from the draft)")
+    evidence.add_argument("-o", "--output", type=Path, help="Path for the repaired copy (only with --repair; must not be the draft, a source file, or the config)")
     figures = gate_sub.add_parser("figures", help="Check a figure manifest against exported bytes")
     figures.add_argument("manifest", type=Path)
     figures.add_argument("--root", type=Path, default=None, help="Directory manifest paths are relative to (default: the manifest's directory)")
@@ -360,12 +367,11 @@ def _check_evidence_args(parser: argparse.ArgumentParser, args: argparse.Namespa
         parser.error("gate evidence: --output requires --repair")
     if args.repair and args.output is None:
         parser.error("gate evidence: --repair requires --output")
-    if args.repair:
-        same = os.path.normcase(str(args.output.resolve())) == os.path.normcase(str(args.draft.resolve()))
-        if not same and args.output.exists() and args.draft.exists():
-            same = os.path.samefile(args.output, args.draft)
-        if same:
-            parser.error("gate evidence: --output must not be the draft itself")
+    from ..gates.evidence import _evidence_path_error
+
+    problem = _evidence_path_error(args.draft, args.sources, args.output if args.repair else None, args.config)
+    if problem:
+        parser.error(f"gate evidence: {problem}")
 
 
 def _preflight_docx(*paths: Path | None) -> None:
@@ -979,15 +985,18 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         return 1 if findings else 0
     if args.gate_kind == "evidence":
         from ..gates import load_evidence_config, read_sources, repair_unattested
-        from ..gates.evidence import read_text_strict
+        from ..gates.evidence import _write_atomic, read_text_strict, select_source_files
 
         config = load_evidence_config(args.config)
         draft = read_text_strict(args.draft)
-        repaired, findings = repair_unattested(draft, read_sources(args.sources), path=str(args.draft), config=config)
+        files, skipped = select_source_files(args.sources, exclude=[args.draft, *([args.output] if args.repair else [])])
+        for path in skipped:
+            print(f"note: {path}: not read as a source (it is the draft or the repair output)", file=sys.stderr)
+        repaired, findings = repair_unattested(draft, read_sources(files), path=str(args.draft), config=config)
         for finding in findings:
             print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
         if args.repair:
-            args.output.write_bytes(repaired.encode("utf-8"))
+            _write_atomic(args.output, repaired.encode("utf-8"))
             print(args.output)
         return 1 if findings else 0
     if args.gate_kind == "figures":

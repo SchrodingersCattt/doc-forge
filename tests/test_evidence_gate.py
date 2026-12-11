@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from docforge.gates.evidence import (
     load_evidence_config,
     read_sources,
     repair_unattested,
+    select_source_files,
 )
 from docforge.gates.figures import check_figure_freshness
 from docforge.pipeline.models import sha256_file
@@ -66,6 +68,44 @@ def test_structural_numbers_are_not_flagged(draft: str) -> None:
     repaired, findings = repair_unattested(draft, "nothing numeric here")
     assert findings == []
     assert repaired == draft
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "Figures 102 and 103 show it.",
+        "Tables 101, 102 and 103.",
+        "Figs. 102–104.",
+        "Equations 101 to 103.",
+        "Sections 2.1 and 3.4.",
+        "Figures 3g and 3h.",
+    ],
+)
+def test_cross_reference_lists_are_masked(draft: str) -> None:
+    assert tokens(draft, "nothing numeric here") == []
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        ("Figure 2 and 85 K", ["85 K"]),
+        ("Figure 2, 350 K", ["350 K"]),
+        ("Table 1 and 12.345(6) Å", ["12.345(6) Å"]),
+        ("Figure 2 and 85K", ["85K"]),
+        ("Figure 2 to 350 °C", ["350 °C"]),
+        ("Figs. 2-4 and 1.2e-3 Pa", ["1.2e-3 Pa"]),
+        ("Table 1 and 12.345", ["12.345"]),
+        ("Table 1 and 150 > n", ["150"]),
+        ("Figures 102 and 103, 85 %", ["85 %"]),
+    ],
+)
+def test_values_after_a_cross_reference_are_checked(draft: str, expected: list[str]) -> None:
+    assert tokens(draft, "nothing numeric here") == expected
+
+
+def test_gate_checks_occurrence_not_claims() -> None:
+    # Documented scope: the same value about a different subject still attests.
+    assert tokens("Compound B decomposes at 350 K.", "Compound A melts at 350 K.") == []
 
 
 def test_years_are_configurable() -> None:
@@ -158,6 +198,24 @@ def test_read_sources_rejects_bad_input(tmp_path: Path) -> None:
     assert read_sources([pack]) == "0.25 g/cm3"
 
 
+def test_read_sources_never_reads_the_draft(tmp_path: Path) -> None:
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "note.md").write_text("0.25 g/cm3", encoding="utf-8")
+    draft = pack / "draft.md"
+    draft.write_text("Yield 99.9% (10.1000/fake.1).", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    os.link(draft, other / "linked.md")
+    assert select_source_files([pack], exclude=[draft]) == ([pack / "note.md"], [draft])
+    assert read_sources([pack], exclude=[draft]) == "0.25 g/cm3"
+    assert len(check_evidence(draft.read_text(encoding="utf-8"), read_sources([pack], exclude=[draft]))) == 2
+    with pytest.raises(ValueError, match="excluded"):
+        read_sources([pack, other / "linked.md"], exclude=[draft])
+    with pytest.raises(ValueError, match="besides excluded files"):
+        read_sources([other], exclude=[draft])
+
+
 def test_figure_manifest_detects_a_stale_file(tmp_path: Path) -> None:
     figure = tmp_path / "deliverable.svg"
     figure.write_text("<svg>0.25</svg>", encoding="utf-8")
@@ -224,6 +282,75 @@ def test_cli_evidence_repair_writes_output_and_still_fails(tmp_path: Path, capsy
     assert output.read_bytes() == "Density 0.25 g/cm3.\r\nYield [未提供].\r\n".encode("utf-8")
     assert "evidence.unattested-number" in capsys.readouterr().err
     assert draft.read_bytes() == b"Density 0.25 g/cm3.\r\nYield 99.9%.\r\n"
+    assert [item.name for item in output.parent.iterdir()] == ["draft.md"]
+
+
+def test_cli_evidence_skips_the_draft_in_a_source_directory(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "note.md").write_text(SOURCE, encoding="utf-8")
+    (tmp_path / "draft.md").write_text("Density 0.25 g/cm3. Yield 99.9% (DOI 10.1000/fake.1).\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["gate", "evidence", "draft.md", "--sources", ".", "--repair", "-o", "repaired.md"]) == 1
+    err = capsys.readouterr().err
+    assert "note: draft.md: not read as a source" in err
+    assert "value '99.9%' does not appear" in err
+    assert "DOI 10.1000/fake.1 does not appear" in err
+    assert (tmp_path / "repaired.md").read_text(encoding="utf-8") == "Density 0.25 g/cm3. Yield [未提供] (DOI [未提供]).\n"
+    with pytest.raises(SystemExit) as excinfo:
+        main(["gate", "evidence", "draft.md", "--sources", "draft.md"])
+    assert excinfo.value.code == 2
+    assert "--sources must not name the draft itself" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("target", ["source", "source-hardlink", "source-case", "pack-file", "pack-file-hardlink", "config", "draft-hardlink", "draft-case"])
+def test_cli_evidence_output_must_not_alias_an_input(tmp_path: Path, capsys: pytest.CaptureFixture[str], target: str) -> None:
+    source = tmp_path / "source.md"
+    source.write_text(SOURCE, encoding="utf-8")
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "sub").mkdir()
+    packed = pack / "sub" / "note.txt"
+    packed.write_text("0.25 g/cm3", encoding="utf-8")
+    config = tmp_path / "gates.json"
+    config.write_text("{}", encoding="utf-8")
+    draft = tmp_path / "draft.md"
+    draft.write_text("Yield 99.9%.\n", encoding="utf-8")
+    inputs = {path: path.read_bytes() for path in (source, packed, config, draft)}
+    kind, _, variant = target.partition("-")
+    original = {"source": source, "pack": packed, "config": config, "draft": draft}[kind]
+    output = original
+    if variant == "hardlink":
+        output = tmp_path / "elsewhere.md"
+        os.link(original, output)
+    elif variant == "case":
+        output = original.with_name(original.name.upper())
+        if not output.exists():
+            pytest.skip("case-sensitive file system")
+    message = {"source": "must not overwrite a source file", "pack": "must not overwrite a source file", "config": "must not be the --config file", "draft": "must not be the draft"}[kind]
+    with pytest.raises(SystemExit) as excinfo:
+        main(["gate", "evidence", str(draft), "--sources", str(source), "--sources", str(pack), "--config", str(config), "--repair", "-o", str(output)])
+    assert excinfo.value.code == 2
+    assert message in capsys.readouterr().err
+    assert {path: path.read_bytes() for path in inputs} == inputs
+
+
+def test_cli_evidence_repair_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "source.md"
+    source.write_text(SOURCE, encoding="utf-8")
+    draft = tmp_path / "draft.md"
+    draft.write_text("Yield 99.9%.\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    output = out_dir / "repaired.md"
+    output.write_text("previous copy\n", encoding="utf-8")
+
+    def fail(*_args: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("docforge.gates.evidence.os.replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        main(["gate", "evidence", str(draft), "--sources", str(source), "--repair", "-o", str(output)])
+    assert output.read_text(encoding="utf-8") == "previous copy\n"
+    assert [item.name for item in out_dir.iterdir()] == ["repaired.md"]
 
 
 @pytest.mark.parametrize(

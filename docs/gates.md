@@ -28,6 +28,12 @@ draft.md:30: evidence.unattested-doi: DOI 10.1000/example does not appear in the
 The detection is regex based and deliberately simple. It shows where a
 draft needs a source. It does not prove that a value is correct.
 
+The gate is a numeric and DOI occurrence check, not a check of scientific
+claims. It does not read what a value is said about. If a source says
+`Compound A melts at 350 K`, then `Compound B decomposes at 350 K` in the
+draft is attested. A pass means only that every checked value occurs in the
+sources.
+
 ### Sources
 
 `--sources` takes a file or a directory and can be repeated.
@@ -41,6 +47,17 @@ draft needs a source. It does not prove that a value is correct.
 - A missing path is an error.
 - Files are decoded as UTF-8. A byte-order mark is allowed. Invalid UTF-8 is
   an error that names the file.
+- The draft is never read as a source, so it can't attest its own values.
+  This also holds for a link to the draft, a hard link, or a case variant of
+  its path on a case-insensitive file system. When a source directory holds
+  the draft, as in `--sources .`, the gate skips it and prints a `note:`
+  line on stderr. A note is not a finding. Naming the draft itself in
+  `--sources` is a usage error (exit 2). The `--repair` output path is never
+  read as a source either.
+
+From Python, pass the draft to `read_sources(paths, exclude=[draft])`.
+`select_source_files(paths, exclude=[draft])` returns the files it would
+read and the files it skips.
 
 The draft is decoded the same way.
 
@@ -118,7 +135,14 @@ Numbers in these places are ignored:
   `Equation 4`, `Section 2.1`, `Scheme 1`, `Chart`, `Chapter`, `Appendix`,
   `Algorithm`, `§`, with an optional `Supplementary` or `Extended Data`
   prefix, an `S` prefix on the number, and lists such as `Figs. 2-4` or
-  `Tables 1 and 2`. Add other words with the `reference_labels` config key
+  `Tables 1 and 2`. Add other words with the `reference_labels` config key.
+  A list goes on after `and`, `to`, `,`, `&`, or a dash only with another
+  label number. A number with a unit, an uncertainty, an exponent, or a
+  comparator after it ends the list and is checked. So is a decimal number
+  after a label without a decimal point. In `Figure 2 and 85 K`,
+  `Figure 2, 350 K`, and `Table 1 and 12.345(6) Å`, the value is checked. A
+  single letter right after a list number counts as a panel letter only if
+  the first label has one, as in `Figures 3g and 3h`
 - by default, a bare four-digit integer from 1900 to 2099, which is read as
   a year. With a unit or comparator it is checked as usual
 
@@ -160,9 +184,15 @@ written:
 
 - `--repair` without `--output`
 - `--output` without `--repair`
-- an `--output` path that is the draft itself
+- an `--output` path that is the draft, a file named in `--sources`, a text
+  file inside a `--sources` directory, or the `--config` file. A link, a
+  hard link, or a case variant of one of these paths on a case-insensitive
+  file system counts as the same file. A copy from an earlier run inside a
+  source directory is a source file too, so write the copy elsewhere.
 
-Line endings are kept, and the copy is written as UTF-8 without a BOM. The
+The copy is written to a temporary file in the output directory and then
+moved into place, so a failed write leaves no partial file. Line endings are
+kept, and the copy is written as UTF-8 without a BOM. The
 findings are still printed, and the exit code is still 1 if there is any
 finding, so a repair never makes the gate pass. Review the copy before you
 use it.
