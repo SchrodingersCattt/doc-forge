@@ -70,10 +70,28 @@ def _validate_part(part: str, *, label: str) -> str:
     return part
 
 
+def _text_problem(text: str) -> str:
+    """Say why *text* cannot be stored as one line of UTF-8 text, or return ``""``.
+
+    An unpaired surrogate cannot be encoded, so text containing one has no
+    digest and cannot be written to a file or an HTML attribute.
+    """
+
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cc":
+            return f"a control character (U+{ord(char):04X})"
+        if category == "Cs":
+            return f"an unpaired surrogate (U+{ord(char):04X}), which cannot be encoded as UTF-8"
+        if category in ("Zl", "Zp"):
+            return f"a line or paragraph separator (U+{ord(char):04X})"
+    return ""
+
+
 def _validate_selector(selector: str, *, label: str) -> str:
-    for char in selector:
-        if unicodedata.category(char) == "Cc":
-            raise ValueError(f"{label} contains a control character (U+{ord(char):04X}): {selector!r}")
+    problem = _text_problem(selector)
+    if problem:
+        raise ValueError(f"{label} contains {problem}: {selector!r}")
     return selector
 
 
@@ -90,7 +108,9 @@ class ResourceRef:
       the reference means "whatever version the resolver pins".
     * ``selector`` locates something inside the resource.  It is opaque here:
       everything after the first ``#`` is kept verbatim and its grammar
-      belongs to the model that owns the kind.
+      belongs to the model that owns the kind.  It must be one line of
+      encodable text: control characters, line and paragraph separators and
+      unpaired surrogates are refused.
 
     Empty strings mean "absent".  ``str(ref)`` is the only serialized form and
     ``ResourceRef.parse(str(ref)) == ref`` holds for every valid reference.
@@ -160,9 +180,14 @@ class ResourceRef:
         return replace(self, version=parse_digest(version, label=f"version of {self.kind}:{self.id}"))
 
     def unpinned(self) -> "ResourceRef":
-        """Return the logical reference: same kind, id and part, no version and no selector."""
+        """Return the same reference without its version; the selector is kept."""
 
-        return replace(self, version="", selector="")
+        return replace(self, version="")
+
+    def without_selector(self) -> "ResourceRef":
+        """Return the reference to the whole resource or part: the selector is dropped, the version kept."""
+
+        return replace(self, selector="")
 
 
 def parse_ref(value: "ResourceRef | str") -> ResourceRef:

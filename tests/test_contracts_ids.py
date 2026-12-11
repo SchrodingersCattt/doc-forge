@@ -94,7 +94,13 @@ def test_pin_and_unpin() -> None:
     ref = ResourceRef.parse("data:result.metric#/value")
     pinned = ref.with_version(VERSION)
     assert str(pinned) == f"data:result.metric@{VERSION}#/value"
-    assert pinned.unpinned() == ResourceRef("data", "result.metric")
+    # Unpinning drops the version only, so pinning and unpinning is a round trip.
+    assert pinned.unpinned() == ref
+    assert str(pinned.without_selector()) == f"data:result.metric@{VERSION}"
+    assert pinned.unpinned().without_selector() == ResourceRef("data", "result.metric")
+    part = ResourceRef.parse(f"figure:response_curve/panel_a@{VERSION}#mark-3")
+    assert str(part.unpinned()) == "figure:response_curve/panel_a#mark-3"
+    assert str(part.without_selector()) == f"figure:response_curve/panel_a@{VERSION}"
     with pytest.raises(ValueError, match="version of data:result.metric"):
         ref.with_version("sha256:abc")
 
@@ -107,11 +113,24 @@ def test_pin_and_unpin() -> None:
         "data:x@SHA256:" + "0" * 64, "data:x@sha256:" + "A" * 64, "data:x#", "data:x#a\nb", "data:x#a\x00",
         "data:x#a\x7f", " data:x", "data:x ", "data:x y", "data:x/p q", "figure 3",
         f"data:x#sel@{VERSION}x\x01",
+        "data:x#\ud800", "data:x#a\udfffb", "data:x#a b", "data:x#a ", "data:x\ud800", "data:é",
     ],
 )
 def test_malformed_references_are_rejected(text: str) -> None:
     with pytest.raises(ValueError):
         ResourceRef.parse(text)
+
+
+def test_every_accepted_reference_can_be_encoded() -> None:
+    with pytest.raises(ValueError, match="unpaired surrogate \\(U\\+D800\\), which cannot be encoded as UTF-8"):
+        ResourceRef.parse("data:x#\ud800")
+    with pytest.raises(ValueError, match="unpaired surrogate"):
+        ResourceRef("data", "x", selector="row \udc00")
+    with pytest.raises(ValueError, match="line or paragraph separator \\(U\\+2028\\)"):
+        ResourceRef.parse("data:x#a b")
+    # Ordinary non-ASCII selector text stays valid and encodable.
+    ref = ResourceRef.parse("data:x#行[名=é]/Δ")
+    assert str(ref).encode("utf-8").decode("utf-8") == "data:x#行[名=é]/Δ"
 
 
 def test_reference_errors_say_what_is_wrong() -> None:

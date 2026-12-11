@@ -150,8 +150,8 @@ class CapabilityReport:
             if item.status == "supported":
                 continue
             message = f"{self.subject}: capability {item.name} is {item.status}"
-            if item.detail:
-                message += f": {item.detail}"
+            if item.detail.strip():
+                message += f": {item.detail.strip()}"
             diagnostics.append(Diagnostic(
                 "warning", f"capability.{item.status}", message,
                 details={"category": category, "subject": self.subject, "capability": item.name, "status": item.status},

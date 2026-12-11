@@ -118,6 +118,12 @@ def test_path_helpers_are_platform_independent() -> None:
         assert is_absolute_path(text), text
     for text in ("data/x.json", "../x", "C:", "C:x", "ab:/x", "\\alpha", "", "data:result.metric#/rows/3", None, 3):
         assert not is_absolute_path(text), text
+    # It is a prefix test: these are not paths and still match ...
+    for text in ("/regex/", "/rows/3", "//w:p", "\\\\[2pt]"):
+        assert is_absolute_path(text), text
+    # ... and these are paths it does not catch (documented in docs/contracts.md).
+    for text in ("file:///srv/x", "~/x", "\\Users\\someone\\x", " /srv/x", "see /srv/x"):
+        assert not is_absolute_path(text), text
     assert portable_path("a\\b/./c/../d.json") == "a/b/d.json"
     with pytest.raises(ValueError, match="receipt path must be workspace-relative"):
         portable_path("C:/x.json", label="receipt path")
@@ -202,6 +208,10 @@ def test_capability_diagnostics_never_report_a_pass() -> None:
     assert len({item.fingerprint for item in diagnostics}) == 3
     assert CapabilityReport("html", (Capability("export.svg", "supported"),)).to_diagnostics() == ()
     assert CapabilityReport("html", (Capability("zoom", "degraded"),)).to_diagnostics()[0].message == "html: capability zoom is degraded"
+    blank = CapabilityReport("html", (Capability("zoom", "degraded", "  "), Capability("pan", "degraded", " slow \n")))
+    assert [item.message for item in blank.to_diagnostics()] == [
+        "html: capability zoom is degraded", "html: capability pan is degraded: slow",
+    ]
 
 
 def test_capability_diagnostics_can_join_the_existing_loss_contract() -> None:

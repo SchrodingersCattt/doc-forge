@@ -22,11 +22,17 @@ _ABSOLUTE_RE = re.compile(r"(?:/|\\\\|[A-Za-z]:[\\/])")
 
 
 def is_absolute_path(text: object) -> bool:
-    """Return True when the whole string *text* is spelled as an absolute path.
+    """Return True when *text* starts the way an absolute path starts.
 
-    The test looks only at how the string starts.  It cannot tell a POSIX
-    path from other text that begins with ``/``, and it does not find a path
-    embedded in a longer sentence.
+    This is a prefix test on the whole string, nothing more.  It is true for
+    a string that begins with ``/`` (POSIX root), with two backslashes (UNC
+    share) or with a drive letter, a colon and a separator.
+
+    It therefore also matches text that is not a path: ``/``, ``/regex/``, a
+    JSON pointer such as ``/rows/3``, a LaTeX row terminator.  And it misses
+    paths spelled another way: a ``file://`` URL, ``~/x``, a rooted Windows
+    path without a drive (``\\Users\\x``), a path after leading whitespace,
+    and a path inside a longer sentence.
     """
 
     return isinstance(text, str) and _ABSOLUTE_RE.match(text) is not None

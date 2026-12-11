@@ -41,7 +41,7 @@ kind:id[/part][@sha256:<hex>][#selector]
 | `id` | The logical id. |
 | `part` | Optional sub-resource such as a panel or series: `/`-separated logical ids. |
 | `version` | Optional pinned version, a digest (see below). Without it the reference means "whatever the resolver pins". |
-| `selector` | Optional location inside the resource. Everything after the first `#` is kept verbatim. Its grammar belongs to the model that owns the kind. It must be non-empty and free of control characters. |
+| `selector` | Optional location inside the resource. Everything after the first `#` is kept verbatim. Its grammar belongs to the model that owns the kind. It must be non-empty, one line, and encodable as UTF-8: control characters, line and paragraph separators (U+2028, U+2029) and unpaired surrogates are refused. |
 
 ```python
 from docforge.contracts import OccurrenceId, ResourceRef, digest_bytes, validate_id
@@ -55,7 +55,8 @@ version = digest_bytes(b"example payload")
 pinned = ResourceRef("data", "result.metric", version=version, selector="/rows/3/energy")
 assert str(pinned) == f"data:result.metric@{version}#/rows/3/energy"
 assert ResourceRef.parse(str(pinned)) == pinned
-assert pinned.unpinned() == ResourceRef("data", "result.metric")
+assert str(pinned.unpinned()) == "data:result.metric#/rows/3/energy"
+assert str(pinned.without_selector()) == f"data:result.metric@{version}"
 
 for bad in ("table:t1", "data:Result", "data:x#", "figure:Figure 3"):
     try:
@@ -67,9 +68,12 @@ for bad in ("table:t1", "data:Result", "data:x#", "figure:Figure 3"):
 ```
 
 `parse` trims and normalizes nothing, so `str(ResourceRef.parse(text)) == text`
-for every accepted text.  Use `parse_ref(value)` where either a `ResourceRef`
-or its text may arrive, and `is_known_kind(kind)` to test a kind without
-parsing.
+for every accepted text, and every accepted text can be encoded as UTF-8.
+`ref.with_version(digest)` pins a reference and `ref.unpinned()` removes the
+version again; both keep the selector.  `ref.without_selector()` gives the
+reference to the whole resource or part and keeps the version.  Use
+`parse_ref(value)` where either a `ResourceRef` or its text may arrive, and
+`is_known_kind(kind)` to test a kind without parsing.
 
 ### Occurrences
 
@@ -162,7 +166,7 @@ The allowed actor types and statuses are exported as `ACTOR_TYPES` and
 | `evidence` | One of `EVIDENCE_LEVELS`. |
 | `status` | `pass`, `fail` or `not_applicable`. |
 | `policy` | Optional policy id/version the work was judged against. |
-| `limitations` | Plain statements of what the receipt does not show. |
+| `limitations` | Plain statements of what the receipt does not show. Each is one trimmed, non-empty line of text. |
 | `created_at` | Optional ISO-8601 time with a UTC offset. Not part of the digest. |
 
 Evidence levels:
@@ -190,12 +194,32 @@ Three rules keep a receipt from saying more than was recorded:
   `pass`.  `Receipt.for_unavailable(subject, kind, reason)` builds the honest
   "no evidence" record: status `not_applicable`, no bindings, the reason as
   its limitation.
-- A string in `parameters` that is spelled as an absolute path (POSIX root,
-  Windows drive, UNC share) is refused, also as an object key.  Store a
-  workspace-relative path or a resource reference.  Because any string that
-  starts with `/` counts, a JSON-pointer-like selector must be stored inside
-  reference text (`data:result.metric#/rows/3`), not as a bare parameter
-  value.
+- A string that starts the way an absolute path starts is refused in
+  `parameters` (values and object keys, at any depth), in each entry of
+  `limitations` (and therefore in the `for_unavailable` reason), in `policy`
+  and in the actor's `id` and `version`.  Store a workspace-relative path or
+  a resource reference instead.
+
+The path rule is a prefix test on the whole string (`is_absolute_path`) and
+nothing more.  It refuses a string that begins with `/`, with two
+backslashes, or with a drive letter, a colon and a separator.  That includes
+text that is not a path: `/`, `/regex/`, a LaTeX row terminator, and a
+JSON-pointer-like selector such as `/rows/3`, which must therefore be stored
+inside reference text (`data:result.metric#/rows/3`) and not as a bare
+parameter value.  It does not catch a `file://` URL, `~/x`, a rooted Windows
+path without a drive (`\Users\x`), a path after leading whitespace, or a path
+inside a longer sentence.  Selector text in `subject` and in binding
+references is not checked for paths.
+
+The free-text fields (`limitations`, `policy`, actor `id` and `version`) are
+single lines: control characters, line separators and unpaired surrogates are
+refused, as is leading or trailing whitespace.  Together with the reference
+grammar and strict `parameters` this means every receipt that can be
+constructed has a digest and can be written.
+
+`Receipt` is a frozen dataclass, but `parameters` is a `dict`.  Do not mutate
+it after construction; `digest` is computed from the current content.  For
+the same reason a receipt is not hashable; key by `receipt.digest`.
 
 `write_receipt(receipt, root, relative_path, overwrite=False)` confines the
 path under `root`, stages the file beside its destination, reads it back and
@@ -241,9 +265,9 @@ actor, does not check that a `human` actor exists, and cannot tell whether a
 caller who writes `recorded` really recorded the digests at execution time.
 The digest check detects an edited record; it does not stop someone from
 writing a new, internally consistent record.  Deciding whether a receipt
-satisfies an obligation is the audit package's job.  Absolute paths are
-detected only when a whole string is one; a path inside a longer sentence
-(for example in `limitations`) is not found.
+satisfies an obligation is the audit package's job.  The absolute-path rule
+is the prefix heuristic described above, with the false positives and the
+misses listed there.
 
 ## Snapshots
 
@@ -300,17 +324,47 @@ conditional requirements) run on the final values.
 - A value of the wrong type raises `ValueError` naming the key.  Three
   conversions are applied because JSON, YAML and command lines cannot express
   the target type: `str` to a path type, `list` to `tuple`, and `int` to
-  `float`.  Nothing else is converted: `"300"` is not an `int` and `1` is not
-  a `bool`.
-- Supported annotations: `str`, `int`, `float`, `bool`, `Path`, `tuple[...]`,
-  `list[...]`, `dict[str, ...]`, `Literal[...]`, `X | None` / `Optional[X]`,
-  `Any`, and plain classes (instance check).  Annotations are read with
-  `typing.get_type_hints`, so a schema that uses
+  `float` when the integer has an exact float value.  Nothing else is
+  converted: `"300"` is not an `int`, `1` is not a `bool`, a string is not an
+  enum member, and a string is never accepted where a container is expected.
+- Supported annotations: `Any`; `str`, `int`, `float`, `bool`; path types;
+  `Literal[...]`; `X | None` / `Optional[X]` and other unions; `tuple[X, ...]`
+  and fixed-length `tuple[X, Y]`; `list[X]`, `set[X]`, `frozenset[X]`;
+  `Sequence[X]` (a list or tuple, kept as given); `dict[str, X]` and
+  `Mapping[str, X]`; the same containers without parameters; and any other
+  plain class such as an `Enum` or a dataclass (instance check).  Elements
+  are checked against the element annotation.
+- Any other annotation is refused: `resolve_config` raises `TypeError` naming
+  the field when the schema uses, for example, `Iterable[str]`, `Callable`, a
+  type variable or a mapping with non-string keys, whether or not a layer sets
+  that field.  A value is never accepted on a check that covers only part of
+  the annotation.
+- Annotations are read with `typing.get_type_hints`, so a schema that uses
   `from __future__ import annotations` must be defined at module level.
 
 `ResolvedConfig.value` is the constructed instance.  `ResolvedConfig.origins`
-maps every key to the layer that supplied it.  `to_manifest()` returns
-`{"values", "origins", "digest"}` as JSON data; `digest` covers the values.
+maps every key to the layer that supplied it.
+
+`ResolvedConfig.digest` identifies the resolved values.  It is computed over
+their canonical JSON with nothing redacted, so two configurations that differ
+in any value have different digests.
+
+`to_manifest()` returns `{"values", "origins", "digest", "redacted"}` as JSON
+data:
+
+- A `str` value is recorded verbatim, whatever it looks like (`/`,
+  `/static/x.js`, `//w:p`, `C:\x`).  Mapping keys inside a value must be
+  strings and are recorded verbatim as well.
+- Only a path-typed value (a `PurePath`, at the top level or nested in a
+  value) is treated as a path.  It is recorded as POSIX text, so
+  `templates\base.docx` and `templates/base.docx` give the same record and
+  the same digest.
+- An absolute path in a path-typed value is shown in `values` as
+  `<absolute-path>`, so the manifest does not record a workstation layout.
+  `redacted` lists the keys where that happened.  For those keys `values` is
+  not what the digest was computed from: the digest still covers the real
+  path, so it tells two different absolute paths apart and is specific to the
+  machine layout.  `redacted` is empty when `digest == digest_json(values)`.
 
 ```python
 from dataclasses import dataclass
@@ -344,6 +398,13 @@ assert resolved.value == ExampleConfig(dpi=600, template=Path("templates/base.do
 assert resolved.origins == {"columns": "backend-default", "dpi": "override", "template": "project", "formats": "target"}
 manifest = resolved.to_manifest()
 assert manifest["values"]["template"] == "templates/base.docx" and manifest["values"]["formats"] == ["svg", "pdf"]
+assert manifest["redacted"] == [] and manifest["digest"] == digest_json(manifest["values"]) == resolved.digest
+
+elsewhere = resolve_config(ExampleConfig, [ConfigLayer("project", {"template": "/srv/shared/base.docx"})])
+record = elsewhere.to_manifest()
+assert record["values"]["template"] == "<absolute-path>" and record["redacted"] == ["template"]
+other = resolve_config(ExampleConfig, [ConfigLayer("project", {"template": "/srv/other/base.docx"})])
+assert other.to_manifest()["values"] == record["values"] and other.digest != elsewhere.digest
 
 try:
     resolve_config(ExampleConfig, [ConfigLayer("target", {"colour": "red"})])
@@ -351,11 +412,13 @@ except ValueError as error:
     assert "'colour'" in str(error) and "'target'" in str(error)
 ```
 
-Limits: the manifest renders an absolute path (a `Path`, or a string that is
-one) as `<absolute-path>`.  Two configurations that differ only in an
-absolute path therefore record the same values and digest; keep configured
-paths workspace-relative.  The resolver does not read profile files or parse
-command lines, and it does not replace `StyleProfile` or `PipelineSpec`.
+Limits: a configuration with an absolute path has a digest that changes when
+the same project is built from another directory or machine, and its
+manifest does not show the path; keep configured paths workspace-relative.
+A path stored in a plain `str` field is not recognized as a path: it is
+recorded verbatim, absolute or not, so declare path options with a path type.
+The resolver does not read profile files or parse command lines, and it does
+not replace `StyleProfile` or `PipelineSpec`.
 
 ## Capabilities
 
@@ -447,14 +510,17 @@ the caller's HTML serializer must escape every attribute value.
 Records written by these contracts hold workspace-relative POSIX-style paths
 only.  The helpers behave the same on every platform.
 
-- `is_absolute_path(text)`: true when the whole string starts like a POSIX
-  root, a Windows drive path or a UNC share.
+- `is_absolute_path(text)`: true when the string starts with `/`, with two
+  backslashes, or with a drive letter, a colon and a separator.  It is a
+  prefix test: it also matches non-path text that starts that way, and it
+  misses `file://` URLs, `~/x`, drive-less `\Users\x` and paths inside longer
+  text.
 - `portable_path(value, label="path")`: the normalized workspace-relative
   form; raises `ValueError` for an absolute, empty or escaping path.
 - `absolute_path_locations(value)`: the JSON paths of every string (value or
   key) in JSON data that is an absolute path.
 - `ABSOLUTE_PATH_PLACEHOLDER`: the text `<absolute-path>` that a
-  configuration manifest records in place of an absolute path.
+  configuration manifest shows in place of an absolute path-typed value.
 
 ```python
 from docforge.contracts import absolute_path_locations, is_absolute_path, portable_path
@@ -509,6 +575,12 @@ Rules the hook enforces, each with a `RuntimeError` naming the module: the
 module defines `register`; it adds exactly one command; that command has a
 callable `handler`; its name is not already taken (by a built-in command or
 by another module).  An import error in a command module is not caught.
+
+The names of the built-in commands (`audit`, `build`, `check`, `convert`,
+`export`, `gate`, `pipeline` and the rest of `docforge --help`) are reserved.
+A command module cannot add sub-commands or options to a built-in command; it
+must use a new top-level name.  The hook does not police a module that
+reaches into another command's parser, so that is a rule for review.
 
 Every command module is imported whenever the CLI starts, also for unrelated
 commands.  A module must import only the standard library at module level and

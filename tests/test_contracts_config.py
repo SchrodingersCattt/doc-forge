@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
+import collections.abc
+import enum
+import typing
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, make_dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, Optional, TypeVar
 
 import pytest
@@ -54,20 +58,110 @@ class UnresolvableConfig:
 Unbound = TypeVar("Unbound")
 
 
+class Mode(enum.Enum):
+    DRAFT = "draft"
+    STRICT = "strict"
+
+
 @dataclass(frozen=True)
-class OddConfig:
-    tags: frozenset[str] = frozenset()
-    generic: Unbound = None  # type: ignore[assignment]
+class CollectionConfig:
+    formats: Sequence[str] = ()
+    tags: frozenset[int] = frozenset()
+    kinds: set[str] = field(default_factory=set)
+    names: list[str] = field(default_factory=list)
+    sizes: typing.Sequence[tuple[int, int]] = ()
+    anything: Sequence = ()
+    labels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    mode: Mode = Mode.DRAFT
 
 
-def test_other_annotations_are_instance_checked_or_refused() -> None:
-    resolved = resolve_config(OddConfig, [ConfigLayer("project", {"tags": frozenset({"b", "a"})})])
-    assert resolved.value.tags == frozenset({"a", "b"})
-    assert resolved.to_manifest()["values"]["tags"] == ["a", "b"]
-    with pytest.raises(ValueError, match="config key 'tags' in layer 'project': expected frozenset\\[str\\], got list"):
-        resolve_config(OddConfig, [ConfigLayer("project", {"tags": ["a"]})])
-    with pytest.raises(TypeError, match="config key 'generic' of OddConfig: unsupported config annotation"):
-        resolve_config(OddConfig, [ConfigLayer("project", {"generic": 1})])
+def one_field_schema(annotation: object) -> type:
+    """A frozen dataclass with one defaulted field, built from a real annotation object."""
+
+    return make_dataclass("OneField", [("value", annotation, field(default=None))], frozen=True)
+
+
+def test_collection_elements_are_checked() -> None:
+    resolved = resolve_config(
+        CollectionConfig,
+        [ConfigLayer("project", {
+            "formats": ["svg", "pdf"], "tags": frozenset({2, 1}), "kinds": {"a"}, "names": ["x"],
+            "sizes": ([1, 2], (3, 4)), "anything": [1, "x"], "labels": {"a": ["b", "c"]}, "mode": Mode.STRICT,
+        })],
+    )
+    value = resolved.value
+    # A Sequence keeps the container it was given; its elements are still fitted.
+    assert value.formats == ["svg", "pdf"] and value.sizes == ((1, 2), (3, 4)) and value.anything == [1, "x"]
+    assert value.tags == frozenset({1, 2}) and value.kinds == {"a"} and value.names == ["x"]
+    assert value.labels == {"a": ("b", "c")} and value.mode is Mode.STRICT
+    manifest = resolved.to_manifest()["values"]
+    assert manifest["tags"] == [1, 2] and manifest["mode"] == "strict" and manifest["sizes"] == [[1, 2], [3, 4]]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("formats", "svg"),           # a bare string is not a sequence of strings
+        ("formats", b"svg"),
+        ("formats", [1, 2]),
+        ("formats", {"svg"}),
+        ("tags", frozenset({"a"})),
+        ("tags", {1}),                # a set is not a frozenset
+        ("tags", [1]),
+        ("kinds", {1}),
+        ("kinds", frozenset({"a"})),
+        ("kinds", "a"),
+        ("names", ("x",)),            # tuple to list is not one of the conversions
+        ("names", [1]),
+        ("names", "x"),
+        ("sizes", [(1, "2")]),
+        ("sizes", [(1, 2, 3)]),
+        ("anything", "text"),
+        ("labels", {"a": "b"}),
+        ("labels", {1: ["b"]}),
+        ("mode", "strict"),
+    ],
+)
+def test_wrong_collection_values_are_errors_that_name_the_key(key: str, value: object) -> None:
+    with pytest.raises(ValueError) as error:
+        resolve_config(CollectionConfig, [ConfigLayer("project", {key: value})])
+    assert f"config key {key!r} in layer 'project': expected" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        Iterable[str],
+        typing.Iterable,
+        collections.abc.Iterable,
+        collections.abc.Collection,
+        collections.abc.MutableSequence,
+        Callable[[int], int],
+        typing.Type[int],
+        Unbound,
+        dict[int, str],
+        Mapping[Path, str],
+        list[Iterable[str]],
+        tuple[Unbound, ...],
+        typing.Optional[Iterable[str]],
+        Mapping[str, Callable[[], None]],
+    ],
+)
+def test_schemas_with_annotations_that_cannot_be_checked_are_refused(annotation: object) -> None:
+    schema = one_field_schema(annotation)
+    # Refused for the schema itself, whether or not a layer sets the key.
+    for layers in ([], [ConfigLayer("project", {"value": None})]):
+        with pytest.raises(TypeError, match="config key 'value' of OneField: unsupported config annotation"):
+            resolve_config(schema, layers)
+
+
+def test_int_to_float_is_applied_only_when_exact() -> None:
+    schema = one_field_schema(float)
+    assert resolve_config(schema, [ConfigLayer("project", {"value": 2**53})]).value.value == float(2**53)
+    with pytest.raises(ValueError, match="config key 'value' in layer 'project': expected float, got int .*no exact float value"):
+        resolve_config(schema, [ConfigLayer("project", {"value": 2**53 + 1})])
+    with pytest.raises(ValueError, match="config key 'value' in layer 'project': expected float, got int .*too large for a float"):
+        resolve_config(schema, [ConfigLayer("project", {"value": 10**400})])
 
 
 def test_layer_order_is_fixed() -> None:
@@ -246,13 +340,15 @@ def test_manifest_is_json_safe_portable_and_digested() -> None:
         ],
     )
     manifest = resolved.to_manifest()
-    assert set(manifest) == {"values", "origins", "digest"}
+    assert set(manifest) == {"values", "origins", "digest", "redacted"}
     assert manifest["values"] == {
         "columns": "one", "figure_span": "column", "font_size": 10.0, "dpi": 72, "line_numbers": False,
         "template": "templates/base.docx", "stylesheet": None, "formats": ["svg", "pdf"], "size": [8.5, 6.0],
         "title": None, "extra": {}, "note": None,
     }
     assert manifest["origins"]["dpi"] == "override" and manifest["origins"]["template"] == "project"
+    # Nothing was redacted, so the recorded values are exactly what the digest covers.
+    assert manifest["redacted"] == []
     assert is_digest(manifest["digest"]) and manifest["digest"] == digest_json(manifest["values"]) == resolved.digest
     # The same values reached through different layers have the same digest.
     same = resolve_config(
@@ -263,19 +359,102 @@ def test_manifest_is_json_safe_portable_and_digested() -> None:
     assert resolve_config(RenderConfig, [ConfigLayer("override", {"dpi": 73})]).digest != resolved.digest
 
 
+def test_relative_paths_are_portable_and_digest_the_same_for_both_separators() -> None:
+    backslash = resolve_config(RenderConfig, [ConfigLayer("project", {"template": "templates\\journal\\base.docx"})])
+    slash = resolve_config(RenderConfig, [ConfigLayer("project", {"template": "templates/journal/base.docx"})])
+    as_path = resolve_config(RenderConfig, [ConfigLayer("project", {"template": Path("templates") / "journal" / "base.docx"})])
+    for resolved in (backslash, slash, as_path):
+        manifest = resolved.to_manifest()
+        assert manifest["values"]["template"] == "templates/journal/base.docx" and manifest["redacted"] == []
+    assert backslash.digest == slash.digest == as_path.digest
+    other = resolve_config(RenderConfig, [ConfigLayer("project", {"template": "templates/journal/other.docx"})])
+    assert other.digest != slash.digest
+    upward = resolve_config(RenderConfig, [ConfigLayer("project", {"template": "..\\shared\\base.docx"})]).to_manifest()
+    assert upward["values"]["template"] == "../shared/base.docx" and upward["redacted"] == []
+
+
+@dataclass(frozen=True)
+class TextConfig:
+    base_url: str = "/"
+    script: str = "/static/math.js"
+    row_end: str = "\\\\"
+    xpath: str = "//w:p"
+    drive_like: str = "C:\\not\\a\\path\\field"
+    template: Path | None = None
+    note: Any = None
+
+
+def test_string_options_are_recorded_verbatim_and_change_the_digest() -> None:
+    default = resolve_config(TextConfig, [])
+    manifest = default.to_manifest()
+    assert manifest["values"] == {
+        "base_url": "/", "script": "/static/math.js", "row_end": "\\\\", "xpath": "//w:p",
+        "drive_like": "C:\\not\\a\\path\\field", "template": None, "note": None,
+    }
+    assert manifest["redacted"] == [] and manifest["digest"] == digest_json(manifest["values"])
+    changes = {
+        "base_url": "/docs/", "script": "/cdn/other.js", "row_end": "\\\\[2pt]", "xpath": "//w:tbl",
+        "drive_like": "D:\\other", "note": "file:///srv/project/x",
+    }
+    digests = {default.digest}
+    for key, value in changes.items():
+        changed = resolve_config(TextConfig, [ConfigLayer("project", {key: value})])
+        record = changed.to_manifest()
+        assert record["values"][key] == value and record["redacted"] == []
+        digests.add(changed.digest)
+    assert len(digests) == len(changes) + 1
+
+
+def test_strings_and_keys_inside_values_are_verbatim_too() -> None:
+    note = {"/srv/k": ["/a/b", "C:\\x", {"\\\\server\\share": "//w:p"}], "plain": ("/",)}
+    manifest = resolve_config(TextConfig, [ConfigLayer("project", {"note": note})]).to_manifest()
+    assert manifest["values"]["note"] == {"/srv/k": ["/a/b", "C:\\x", {"\\\\server\\share": "//w:p"}], "plain": ["/"]}
+    assert manifest["redacted"] == []
+    other = resolve_config(TextConfig, [ConfigLayer("project", {"note": {"/srv/other": []}})])
+    assert other.digest != resolve_config(TextConfig, [ConfigLayer("project", {"note": {"/srv/k": []}})]).digest
+    # A key must be a string; a path object as a key is refused, not rewritten.
+    resolved = resolve_config(TextConfig, [ConfigLayer("project", {"note": {PurePosixPath("/srv/k"): 1}})])
+    with pytest.raises(ValueError, match="config key 'note' holds a mapping with a non-string key"):
+        resolved.to_manifest()
+    with pytest.raises(ValueError, match="config key 'note' holds a mapping with a non-string key"):
+        resolved.digest
+
+
 @pytest.mark.parametrize(
-    "location",
-    ["/home/someone/templates/base.docx", "C:\\Users\\someone\\templates\\base.docx", "c:/templates/base.docx", "\\\\server\\share\\base.docx"],
+    ("first", "second"),
+    [
+        ("/home/someone/templates/base.docx", "/home/another/templates/base.docx"),
+        ("C:\\Users\\someone\\templates\\base.docx", "C:\\Users\\another\\templates\\base.docx"),
+        ("c:/templates/base.docx", "d:/templates/base.docx"),
+        ("\\\\server\\share\\base.docx", "\\\\server\\other\\base.docx"),
+    ],
 )
-def test_manifest_never_records_an_absolute_path(location: str) -> None:
-    resolved = resolve_config(RenderConfig, [ConfigLayer("project", {"template": location, "title": location, "note": [location]})])
-    manifest = resolved.to_manifest()
-    assert manifest["values"]["template"] == "<absolute-path>"
-    assert manifest["values"]["title"] == "<absolute-path>"
-    assert manifest["values"]["note"] == ["<absolute-path>"]
-    assert "someone" not in str(manifest) and "server" not in str(manifest)
+def test_absolute_paths_are_redacted_in_values_but_not_in_the_digest(first: str, second: str) -> None:
+    one = resolve_config(TextConfig, [ConfigLayer("project", {"template": first})])
+    two = resolve_config(TextConfig, [ConfigLayer("project", {"template": second})])
+    for resolved in (one, two):
+        manifest = resolved.to_manifest()
+        assert manifest["values"]["template"] == "<absolute-path>"
+        assert manifest["redacted"] == ["template"]
+        assert "someone" not in str(manifest) and "another" not in str(manifest) and "server" not in str(manifest)
+        # The reader is told that ``values`` is not what the digest was computed from.
+        assert manifest["digest"] == resolved.digest != digest_json(manifest["values"])
+    assert one.to_manifest()["values"] == two.to_manifest()["values"]
+    assert one.digest != two.digest
+    assert one.digest != resolve_config(TextConfig, []).digest
     # The resolved value itself is untouched; only the record is redacted.
-    assert resolved.value.title == location
+    assert one.value.template == Path(first)
+
+
+def test_path_objects_nested_in_values_are_treated_as_paths() -> None:
+    note = {"inputs": [PureWindowsPath("C:/project/a.csv"), PurePosixPath("data/b.csv")], "root": PurePosixPath("/srv/project")}
+    resolved = resolve_config(TextConfig, [ConfigLayer("project", {"note": note, "template": "templates/base.docx"})])
+    manifest = resolved.to_manifest()
+    assert manifest["values"]["note"] == {"inputs": ["<absolute-path>", "data/b.csv"], "root": "<absolute-path>"}
+    assert manifest["values"]["template"] == "templates/base.docx"
+    assert manifest["redacted"] == ["note"]
+    moved = {**note, "root": PurePosixPath("/srv/elsewhere")}
+    assert resolve_config(TextConfig, [ConfigLayer("project", {"note": moved, "template": "templates/base.docx"})]).digest != resolved.digest
 
 
 def test_manifest_refuses_values_it_cannot_record() -> None:

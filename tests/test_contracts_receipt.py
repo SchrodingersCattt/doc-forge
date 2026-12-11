@@ -131,7 +131,18 @@ def test_parameters_are_copied_and_normalized() -> None:
         ({"parameters": {"a": {1, 2}}}, r"\$\.a"),
         ({"policy": 3}, "policy must be a string"),
         ({"limitations": "none"}, "limitations must be a list"),
-        ({"limitations": ("",)}, "non-empty string"),
+        ({"limitations": ("",)}, "limitation must not be empty"),
+        ({"limitations": (" ",)}, "limitation must not start or end with whitespace"),
+        ({"limitations": (3,)}, "limitation must be a string"),
+        ({"limitations": ("C:\\Users\\someone\\project\\raw.csv",)}, "limitation must not be an absolute path"),
+        ({"limitations": ("/mnt/archive/raw.h5 is offline",)}, "limitation must not be an absolute path"),
+        ({"limitations": ("\\\\server\\share\\raw.h5",)}, "limitation must not be an absolute path"),
+        ({"limitations": ("a\x00b\x1b[31m",)}, "limitation contains a control character"),
+        ({"limitations": ("first line\nsecond line",)}, "limitation contains a control character"),
+        ({"limitations": ("bad \ud800 text",)}, "limitation contains an unpaired surrogate"),
+        ({"policy": "example\ud800"}, "policy contains an unpaired surrogate"),
+        ({"subject": "data:result.metric#\ud800"}, "unpaired surrogate"),
+        ({"created_at": "２０２６-01-31T12:00:00Z"}, "created_at must be ISO-8601"),
         ({"created_at": "yesterday"}, "created_at"),
         ({"created_at": "2026-01-31T12:00:00"}, "UTC offset"),
         ({"created_at": "2026-02-30T12:00:00Z"}, "not a real date"),
@@ -182,6 +193,10 @@ def test_actor_and_binding_validation() -> None:
         Actor("human", "")
     with pytest.raises(ValueError, match="absolute path"):
         Actor("tool", "C:\\tools\\transform.exe")
+    with pytest.raises(ValueError, match="actor id contains an unpaired surrogate"):
+        Actor("tool", "tool\ud800")
+    with pytest.raises(ValueError, match="version contains a control character"):
+        Actor("tool", "example.transform", "1.\x000")
     with pytest.raises(ValueError, match="binding role"):
         Binding("Source File", "data:raw", RAW)
     with pytest.raises(ValueError, match="must look like 'kind:id': 'raw.csv'"):
@@ -218,6 +233,12 @@ def test_for_unavailable_is_an_honest_no_evidence_record() -> None:
     assert Receipt.for_unavailable(ResourceRef("figure", "response_curve"), "audit.check", "no data", actor=reviewer).actor == reviewer
     with pytest.raises(ValueError, match="needs a reason"):
         Receipt.for_unavailable("data:raw.observations", "data.import", " ")
+    # The reason is a limitation and gets the same checks.
+    for reason in ("/mnt/archive/raw.h5 is offline", "C:\\archive\\raw.h5", "offline\x07"):
+        with pytest.raises(ValueError, match="limitation"):
+            Receipt.for_unavailable("data:raw.observations", "data.import", reason)
+    kept = Receipt.for_unavailable("data:raw.observations", "data.import", "the archive at /mnt/archive is offline")
+    assert kept.limitations == ("the archive at /mnt/archive is offline",)  # a path inside a sentence is not detected
     with pytest.raises(ValueError):
         Receipt.for_unavailable("raw.observations", "data.import", "missing")
 
@@ -343,6 +364,46 @@ def test_read_receipt_refuses_corrupt_and_edited_files(tmp_path: Path) -> None:
     path.write_text("[]", encoding="utf-8")
     with pytest.raises(ValueError, match="receipt must be a mapping"):
         read_receipt(tmp_path, "receipts/r.json")
+
+    # Hostile files still fail with a ValueError that names the file.
+    path.write_text('{"window": ' + "9" * 5000 + "}", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"receipt file receipts/r\.json"):
+        read_receipt(tmp_path, "receipts/r.json")
+    path.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"receipt file receipts/r\.json is not UTF-8 JSON"):
+        read_receipt(tmp_path, "receipts/r.json")
+
+
+def test_every_constructible_receipt_has_a_digest() -> None:
+    # Text that cannot be encoded is refused at construction, so ``digest`` and ``to_dict`` cannot fail later.
+    for changes in (
+        {"subject": "data:result.metric#\udc00"},
+        {"policy": "\ud800"},
+        {"parameters": {"label": "\ud800"}},
+        {"parameters": {"\ud800": 1}},
+        {"limitations": ("\ud800",)},
+    ):
+        with pytest.raises(ValueError):
+            make_receipt(**changes)
+    with pytest.raises(ValueError, match="unpaired surrogate"):
+        Binding("source", "data:raw.observations#\ud800", RAW)
+    receipt = make_receipt(parameters={"label": "Δ 行"}, limitations=("valeur approchée",))
+    assert is_digest(receipt.digest) and Receipt.from_dict(receipt.to_dict()) == receipt
+
+
+def test_receipt_paths_through_a_link_are_refused(tmp_path: Path, directory_link) -> None:
+    root = tmp_path / "workspace"
+    (root / "receipts").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    directory_link(root / "linked", outside)
+    receipt = make_receipt()
+    with pytest.raises(ValueError, match="symlink or junction"):
+        write_receipt(receipt, root, "linked/r.json")
+    assert list(outside.iterdir()) == []
+    (outside / "r.json").write_bytes(write_receipt(receipt, root, "receipts/r.json").read_bytes())
+    with pytest.raises(ValueError, match="symlink or junction"):
+        read_receipt(root, "linked/r.json")
 
 
 def test_utc_timestamp_is_accepted_as_created_at() -> None:

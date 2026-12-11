@@ -16,7 +16,6 @@ import copy
 import json
 import os
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +24,7 @@ from typing import Any, Mapping
 from ..pipeline.models import confined_path
 from ..publish import publish_file, staged_output
 from .digest import Digest, canonical_json, digest_json, parse_digest
-from .ids import ResourceRef, parse_ref, validate_id
+from .ids import ResourceRef, _text_problem, parse_ref, validate_id
 from .paths import absolute_path_locations, is_absolute_path
 
 
@@ -42,7 +41,8 @@ RECEIPT_STATUSES = ("pass", "fail", "not_applicable")
 ACTOR_TYPES = ("tool", "human", "agent")
 
 _TIMESTAMP_RE = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-](\d{2}):(\d{2}))"
+    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-](\d{2}):(\d{2}))",
+    re.ASCII,  # without it ``\d`` also matches non-ASCII digits
 )
 _BINDING_FIELDS = frozenset({"role", "ref", "digest"})
 _ACTOR_FIELDS = frozenset({"type", "id", "version"})
@@ -54,14 +54,17 @@ _REQUIRED_FIELDS = ("schema", "digest", "kind", "subject", "actor", "evidence", 
 
 
 def _plain_text(value: object, *, label: str, allow_empty: bool) -> str:
+    """Validate one free-text field: one trimmed line of encodable text that is not an absolute path."""
+
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string, got {type(value).__name__}")
     if not value and not allow_empty:
         raise ValueError(f"{label} must not be empty")
     if value != value.strip():
         raise ValueError(f"{label} must not start or end with whitespace: {value!r}")
-    if any(unicodedata.category(char) == "Cc" for char in value):
-        raise ValueError(f"{label} contains a control character: {value!r}")
+    problem = _text_problem(value)
+    if problem:
+        raise ValueError(f"{label} contains {problem}: {value!r}")
     if is_absolute_path(value):
         raise ValueError(f"{label} must not be an absolute path: {value!r}")
     return value
@@ -195,14 +198,16 @@ class Receipt:
     * ``inputs`` / ``outputs`` are the ``Binding`` items actually read and
       written, in the order the caller gives them (order is content).
     * ``actor`` made the statement.
-    * ``parameters`` is strict JSON data.  A string in it that is spelled as
-      an absolute path is refused, so a receipt stays portable and does not
-      leak a workstation layout.
+    * ``parameters`` is strict JSON data.  A string in it that starts like
+      an absolute path is refused (see ``is_absolute_path`` for what that
+      prefix test does and does not catch).
     * ``evidence`` is one of ``EVIDENCE_LEVELS``; ``status`` one of
       ``RECEIPT_STATUSES``.
     * ``policy`` optionally names the policy id/version the work was judged
       against.
     * ``limitations`` are plain statements of what the receipt does not show.
+      Each is one trimmed line of text and, like the actor id and the policy,
+      must not start like an absolute path.
     * ``created_at`` is optional and excluded from ``digest``, so the same
       work recorded twice has the same receipt digest.
 
@@ -210,6 +215,11 @@ class Receipt:
     ``replayed`` receipts must bind at least one input or output digest.  A
     receipt whose evidence is ``unknown`` or ``unavailable`` cannot have
     status ``pass``.
+
+    The dataclass is frozen but ``parameters`` is a ``dict``: do not mutate
+    it after construction, because ``digest`` is computed from the current
+    content.  For the same reason a receipt is not hashable; key by
+    ``receipt.digest``.
     """
 
     kind: str
@@ -251,8 +261,7 @@ class Receipt:
         _plain_text(self.policy, label=f"{label}: policy", allow_empty=True)
         limitations = _sequence(self.limitations, label=f"{label}: limitations")
         for item in limitations:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError(f"{label}: each limitation must be a non-empty string, got {item!r}")
+            _plain_text(item, label=f"{label}: limitation", allow_empty=False)
         object.__setattr__(self, "limitations", limitations)
         object.__setattr__(self, "created_at", _timestamp(self.created_at))
         if self.evidence in {"recorded", "replayed"} and not (self.inputs or self.outputs):
@@ -352,7 +361,9 @@ def _encode(receipt: Receipt) -> bytes:
 def _load(path: Path, *, label: str) -> Receipt:
     try:
         payload = json.loads(path.read_bytes().decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers bad UTF-8, bad JSON and an over-long integer literal;
+        # RecursionError is a file nested too deeply to parse.
         raise ValueError(f"receipt file {label} is not UTF-8 JSON: {exc}") from exc
     try:
         return Receipt.from_dict(payload)
