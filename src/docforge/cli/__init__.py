@@ -11,6 +11,7 @@ import argparse
 import importlib
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -290,14 +291,15 @@ def build_parser() -> argparse.ArgumentParser:
     style.add_argument("paths", nargs="*", type=Path)
     style.add_argument("--config", type=Path, required=True)
     style.add_argument("--baseline", type=Path)
-    evidence = gate_sub.add_parser("evidence", help="Replace numbers and DOIs that are absent from the source pack")
+    evidence = gate_sub.add_parser("evidence", help="Report numbers and DOIs that are absent from the source pack")
     evidence.add_argument("draft", type=Path)
-    evidence.add_argument("--sources", type=Path, action="append", required=True)
-    evidence.add_argument("--repair", action="store_true", help="Write the repaired draft")
-    evidence.add_argument("-o", "--output", type=Path)
+    evidence.add_argument("--sources", type=Path, action="append", required=True, help="Source text file or directory; repeatable")
+    evidence.add_argument("--config", type=Path, help="JSON config: placeholder, units, years, reference_labels")
+    evidence.add_argument("--repair", action="store_true", help="Also write a copy with unattested values replaced (requires --output; still exits 1)")
+    evidence.add_argument("-o", "--output", type=Path, help="Path for the repaired copy (only with --repair; must differ from the draft)")
     figures = gate_sub.add_parser("figures", help="Check a figure manifest against exported bytes")
     figures.add_argument("manifest", type=Path)
-    figures.add_argument("--root", type=Path, default=Path.cwd())
+    figures.add_argument("--root", type=Path, default=None, help="Directory manifest paths are relative to (default: the manifest's directory)")
 
     pipeline = sub.add_parser("pipeline", help="Run a versioned, auditable document pipeline spec")
     pipeline.add_argument("spec", type=Path, help="JSON (or optional YAML) docforge.pipeline.v1 spec")
@@ -351,6 +353,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_evidence_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject inconsistent ``gate evidence`` options as usage errors (exit 2)."""
+
+    if args.output is not None and not args.repair:
+        parser.error("gate evidence: --output requires --repair")
+    if args.repair and args.output is None:
+        parser.error("gate evidence: --repair requires --output")
+    if args.repair:
+        same = os.path.normcase(str(args.output.resolve())) == os.path.normcase(str(args.draft.resolve()))
+        if not same and args.output.exists() and args.draft.exists():
+            same = os.path.samefile(args.output, args.draft)
+        if same:
+            parser.error("gate evidence: --output must not be the draft itself")
+
+
 def _preflight_docx(*paths: Path | None) -> None:
     """Reject non-DOCX sources before an exporter creates any directories."""
 
@@ -366,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     args = parser.parse_args(raw_argv)
     args._command_argv = ["docforge", *raw_argv]
+    if args.command == "gate" and args.gate_kind == "evidence":
+        _check_evidence_args(parser, args)
     try:
         if args.command == "md2docx":
             return _cmd_md2docx(args)
@@ -959,24 +978,25 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
         return 1 if findings else 0
     if args.gate_kind == "evidence":
-        from ..gates import read_sources, repair_unattested
+        from ..gates import load_evidence_config, read_sources, repair_unattested
+        from ..gates.evidence import read_text_strict
 
-        repaired, notes = repair_unattested(args.draft.read_text(encoding="utf-8"), read_sources(args.sources))
-        for note in notes:
-            print(note)
+        config = load_evidence_config(args.config)
+        draft = read_text_strict(args.draft)
+        repaired, findings = repair_unattested(draft, read_sources(args.sources), path=str(args.draft), config=config)
+        for finding in findings:
+            print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
         if args.repair:
-            if args.output is None:
-                raise ValueError("gate evidence --repair requires --output")
-            args.output.write_text(repaired, encoding="utf-8")
+            args.output.write_bytes(repaired.encode("utf-8"))
             print(args.output)
-            return 0
-        return 1 if notes else 0
+        return 1 if findings else 0
     if args.gate_kind == "figures":
         import json
         from ..gates import check_figure_freshness
 
         manifest = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
-        issues = check_figure_freshness(manifest, args.root)
+        root = args.root if args.root is not None else args.manifest.parent
+        issues = check_figure_freshness(manifest, root)
         for issue in issues:
             print(issue, file=sys.stderr)
         return 1 if issues else 0

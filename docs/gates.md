@@ -1,0 +1,209 @@
+# Evidence and figure gates
+
+`docforge gate evidence` and `docforge gate figures` are source checks for
+CI. Like the other gates, each finding is one line on stderr, and the exit
+code is the result:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | No findings |
+| 1 | At least one finding |
+| 2 | Usage or input error: a bad option combination, a missing or unreadable input, or an invalid config |
+
+## `gate evidence`
+
+```bash
+docforge gate evidence DRAFT --sources PATH [--sources PATH ...] [--config gates.json]
+docforge gate evidence DRAFT --sources PATH --repair -o REPAIRED
+```
+
+The gate reports each number and DOI in `DRAFT` that the source pack does
+not contain. A finding looks like this:
+
+```text
+draft.md:12: evidence.unattested-number: value 'p < 0.05' does not appear in the sources
+draft.md:30: evidence.unattested-doi: DOI 10.1000/example does not appear in the sources
+```
+
+The detection is regex based and deliberately simple. It shows where a
+draft needs a source. It does not prove that a value is correct.
+
+### Sources
+
+`--sources` takes a file or a directory and can be repeated.
+
+- A directory is read recursively. Only files with a text suffix are read:
+  `.txt`, `.md`, `.csv`, `.tsv`, `.json`, and `.tex`. Other files in a
+  directory, such as PDF, images, or office files, are skipped. A directory
+  with no text file is an error.
+- A file named directly must have one of those suffixes. Any other suffix is
+  an error.
+- A missing path is an error.
+- Files are decoded as UTF-8. A byte-order mark is allowed. Invalid UTF-8 is
+  an error that names the file.
+
+The draft is decoded the same way.
+
+### What counts as a value
+
+A value is a number with its optional sign, thousands separators,
+uncertainty, exponent, unit, and comparator. These are single values:
+`12.345(6) Å`, `1.2e-3 Pa`, `1.2×10^-3 Pa`, `-5 °C`, `1,234`, `p < 0.05`,
+and `n = 30`.
+
+A value is checked when it has a unit, a comparator, or a label, or when it
+has a decimal point, a thousands separator, an exponent, an uncertainty, or
+at least three digits. A bare one- or two-digit integer is not checked.
+
+A number that runs into a word or a file extension is not a value: `3D`,
+`2nd`, `fig_0012`, `v1.2`, and `0012.png` are ignored.
+
+The built-in units are SI-style units and prefixes (`mg`, `mL`, `nm`, `K`,
+`°C`, `eV`, `MPa`, `mol`, `M`, and so on), `%`, `‰`, `ppm`, `ppb`, `wt%`,
+`Da`, `dB`, and `rpm`. Single letters that often label things in prose
+(`A`, `S`, `d`, `l`) are not built-in units. Add units with the `units`
+config key.
+
+### Canonical form and matching
+
+Each value becomes `(label, comparator, number, unit)`.
+
+- The number is compared as a decimal. Thousands separators, trailing zeros,
+  and the exponent spelling do not matter: `1,234` equals `1234`, `0.250`
+  equals `0.25`, and `1.2×10^-3` equals `1.2e-3` and `0.0012`. A value with
+  an uncertainty keeps its digits as written, so `12.345(6)` matches only
+  `12.345(6)`.
+- The unit is compared after Unicode NFKC normalisation and with spacing
+  removed. So `℃` equals `°C`, `％` equals `%`, `cm³` equals `cm3`, and
+  `µ` equals `μ`. `ml` is read as `mL`, and `u` is read as `μ` in `ug`,
+  `uL`, `um`, `us`, and `uM`. Other units are case-sensitive.
+- The comparator is one of `<`, `>`, `≤` (or `<=`), `≥` (or `>=`), `=`,
+  `≈` (or `~`), and `±` (or `+/-`).
+- The label is the single letter, with an optional digit or `_` subscript,
+  before a comparator: `p`, `n`, `T`, `R2`, `T_c`. Labels are
+  case-sensitive. An `=` with no label is dropped, so `= 5 mg` is the same
+  as `5 mg`.
+
+A draft value is attested when a source value has the same number and unit.
+A comparator or label in the draft must also be in that source value. The
+draft can drop a label or comparator that the source states, but it cannot
+add or change one. A bare draft number with no unit, comparator, or label is
+attested by the same number anywhere in the sources.
+
+| Draft | Source | Result |
+| --- | --- | --- |
+| `p < 0.05` | `p = 0.05` | reported |
+| `0.25 mg` | `0.25 g/cm3` | reported |
+| `85 K` | `85%` | reported |
+| `n = 30` | `30 samples` | reported |
+| `n = 30` | `n=30` | attested |
+| `298 K` | `T = 298 K` | attested |
+| `0.25` | `0.25 g/cm3` | attested |
+| `0.250 g/cm³` | `0.25 g/cm3` | attested |
+
+A DOI (`10.NNNN/...`) is compared case-insensitively. Trailing punctuation
+and an unbalanced closing parenthesis are not part of it.
+
+### What is not checked
+
+Numbers in these places are ignored:
+
+- fenced code blocks and inline code
+- link and image targets, link reference definitions, and bare URLs
+- the section number of a Markdown heading, as in `## 2.1 Methods`
+- citation brackets such as `[123]`, `[1-3]`, and `[1, 4]`, Pandoc
+  citations and footnotes (`[@key]`, `[^note]`), and TeX `\cite`, `\ref`,
+  `\label`, `\url`, `\href`, `\includegraphics`, and `\input` arguments
+- cross-reference labels: `Figure 3`, `Fig. 3`, `Table 2`, `Eq. 4`,
+  `Equation 4`, `Section 2.1`, `Scheme 1`, `Chart`, `Chapter`, `Appendix`,
+  `Algorithm`, `§`, with an optional `Supplementary` or `Extended Data`
+  prefix, an `S` prefix on the number, and lists such as `Figs. 2-4` or
+  `Tables 1 and 2`. Add other words with the `reference_labels` config key
+- by default, a bare four-digit integer from 1900 to 2099, which is read as
+  a year. With a unit or comparator it is checked as usual
+
+DOIs in code are ignored. A DOI in a link target or URL is still reported,
+but `--repair` does not rewrite it.
+
+### Config
+
+`--config` reads a JSON object. The keys can be at the top level, or under
+`evidence` when the file is shared with other gates. An unknown key is an
+error.
+
+```json
+{
+  "evidence": {
+    "placeholder": "[not provided]",
+    "units": ["cases", "cells"],
+    "years": "skip",
+    "reference_labels": ["Box", "Panel"]
+  }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `placeholder` | `[未提供]` | Text that `--repair` puts in place of a value. It must be one non-empty line. |
+| `units` | `[]` | Extra unit strings, added to the built-in list. |
+| `years` | `"skip"` | `"skip"` ignores bare integers from 1900 to 2099. `"check"` checks them like any other three-digit-or-longer integer. |
+| `reference_labels` | `[]` | Extra cross-reference words. A number right after one is ignored. |
+
+### Repair
+
+By default the gate only reads. It never changes the draft.
+
+`--repair` also writes a copy of the draft to `-o/--output`. In the copy,
+each reported value or DOI is replaced with the placeholder, except a DOI in
+a link target or URL. These cases are usage errors (exit 2), and nothing is
+written:
+
+- `--repair` without `--output`
+- `--output` without `--repair`
+- an `--output` path that is the draft itself
+
+Line endings are kept, and the copy is written as UTF-8 without a BOM. The
+findings are still printed, and the exit code is still 1 if there is any
+finding, so a repair never makes the gate pass. Review the copy before you
+use it.
+
+The number is replaced together with its unit. A label and comparator stay,
+so `p < 0.05` becomes `p < [未提供]`. When the placeholder ends with `]` and
+the next character is `(`, `[`, or `:`, a space is added after the
+placeholder. The result can't become a Markdown link, a reference link, or a
+link definition.
+
+## `gate figures`
+
+```bash
+docforge gate figures MANIFEST [--root DIR]
+```
+
+The manifest is JSON:
+
+```json
+{
+  "files": [
+    {"path": "fig1.svg", "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"}
+  ]
+}
+```
+
+Each `path` is relative to `--root`. The default root is the directory that
+holds the manifest. Each listed file is hashed and compared with its
+`sha256`. The comparison ignores case. The gate prints one line on stderr for
+each problem:
+
+| Message | Cause |
+| --- | --- |
+| `stale PATH` | The file's sha256 differs from the manifest. |
+| `missing PATH` | The file does not exist. |
+| `missing sha256 for PATH` | The entry has no `sha256`, or it is empty. |
+| `absolute path not allowed: PATH` | The path is absolute or has a drive letter. |
+| `path escapes root: PATH` | The path leaves the root through `..`, or through a link whose target is outside the root. |
+| `manifest entry has no path` | An entry has no `path` string. |
+| `manifest entry must be an object` | An entry is not a JSON object. |
+| `manifest files must be a list` | The manifest has no `files` list. |
+
+A manifest that is not valid JSON, or a missing manifest file, is an input
+error (exit 2).
