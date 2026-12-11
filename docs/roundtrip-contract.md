@@ -17,6 +17,14 @@ The runner has three modes:
 - `REBUILD` exports and rebuilds a changed model. It compares only the adapter's
   semantic projection.
 
+A result reports the mode that actually ran. `docforge roundtrip` receipts use
+the lowercase spellings `exact-reuse` and `source-patch`: an edited bundle is
+patched into the source package, so it is `source-patch`, not `rebuild`.
+Markdown or LaTeX converted to DOCX is `REBUILD` even when a style profile is
+applied afterwards. The DOCX, receipt, and optional redline are published as
+one set after every check passes; a failed replacement restores the previous
+files.
+
 Every adapter exposes `probe`, `export`, `build`, `project`, and
 `unsupported_features`. The shared projection uses these invariant codes:
 

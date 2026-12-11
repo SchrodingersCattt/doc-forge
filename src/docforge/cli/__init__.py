@@ -745,7 +745,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     )
     print(result.output)
     print(result.execution_mode)
-    return 0
+    return _validation_exit(result.validation)
 
 
 def _cmd_restyle(args: argparse.Namespace) -> int:
@@ -754,7 +754,18 @@ def _cmd_restyle(args: argparse.Namespace) -> int:
     result = restyle(args.source, args.output, profile=args.profile, loss_policy=args.loss_policy, force=args.force)
     print(result.output)
     print(result.execution_mode)
-    return 0
+    return _validation_exit(result.validation)
+
+
+def _validation_exit(validation) -> int:
+    """Exit 1 when the output's post-publication validation failed."""
+
+    if validation.status != "fail":
+        return 0
+    print("error: output validation failed", file=sys.stderr)
+    for item in validation.diagnostics:
+        print(f"  [{item.code}] {item.message}", file=sys.stderr)
+    return 1
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:

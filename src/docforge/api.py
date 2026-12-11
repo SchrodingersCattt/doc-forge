@@ -106,7 +106,15 @@ def convert(
     bib: Path | str | None = None,
     target: str = "main",
 ) -> WriteResult:
-    """Convert between Markdown, LaTeX, and DOCX."""
+    """Convert between Markdown, LaTeX, and DOCX.
+
+    ``WriteResult.validation`` is the post-publication check of the output:
+    :func:`audit` for a DOCX, or a text check (the file exists, is non-empty,
+    and decodes as UTF-8) for a DOCX to Markdown or LaTeX export. A failed
+    check is returned, not raised; callers must inspect
+    ``result.validation.ok``. The ``docforge convert`` command exits 1 when
+    that status is ``fail``.
+    """
 
     src = Path(source)
     dest = Path(output)
@@ -157,7 +165,7 @@ def convert(
             docx_to_tex(src, output=dest, force=force)
             message = "DOCX to LaTeX is a semantic export"
         notice = finding("warning", "docx.semantic_export", message)
-        return WriteResult(dest, "REBUILD", LossReport(policy, loaded.diagnostics + (notice,)), ValidationReport("pass"))
+        return WriteResult(dest, "REBUILD", LossReport(policy, loaded.diagnostics + (notice,)), _check_text_export(dest))
     raise ConversionError(f"unsupported conversion: {source_format} -> {target_format}", code="UNSUPPORTED_CONVERSION")
 
 
@@ -213,6 +221,27 @@ def audit(path: Path | str) -> ValidationReport:
     from .adapters.docx import audit_docx
 
     return audit_docx(target)
+
+
+def _check_text_export(path: Path) -> ValidationReport:
+    """Check a Markdown or LaTeX export: present, UTF-8, and not blank.
+
+    A missing or undecodable file fails. A blank file is a warning, because a
+    DOCX with no body text legitimately exports to nothing.
+    """
+
+    try:
+        payload = Path(path).read_bytes()
+    except OSError:
+        return ValidationReport("fail", (finding("error", "export.missing", "export was not written"),))
+    try:
+        payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return ValidationReport("fail", (finding("error", "export.encoding", "export is not valid UTF-8"),))
+    metrics = {"export": "text", "size_bytes": len(payload)}
+    if not payload.strip():
+        return ValidationReport("warn", (finding("warning", "export.empty", "export is empty"),), metrics)
+    return ValidationReport("pass", metrics=metrics)
 
 
 def sniff_source(path: Path) -> str:
@@ -311,9 +340,12 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
             run_md2docx(md2docx_namespace(source, staged, force=True, title=title), echo=False)
         else:
             run_tex2docx(tex2docx_namespace(source, staged, si=si, bib=bib, target=target, force=True), echo=False)
-        return restyle(
+        result = restyle(
             staged, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
         )
+    # The DOCX was rebuilt from Markdown or LaTeX; restyling it afterwards
+    # does not make the conversion a source patch.
+    return replace(result, execution_mode="REBUILD")
 
 
 def _write_semantic(
@@ -357,9 +389,10 @@ def _write_semantic(
                 return WriteResult(output, "REBUILD", report, audit(output))
             interim = Path(directory) / "interim.docx"
             run_md2docx(md2docx_namespace(staged, interim, force=True), echo=False)
-            return restyle(
+            result = restyle(
                 interim, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
             )
+            return replace(result, execution_mode="REBUILD")
     writer = MarkdownWriter() if target == "markdown" else LatexWriter()
     result = writer.write(replace_plan_report(plan, report), output)
     return WriteResult(result.output, "REBUILD", report, result.validation)

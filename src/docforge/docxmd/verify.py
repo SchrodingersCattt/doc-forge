@@ -426,9 +426,9 @@ def _public_exact_audit(
     return {
         "artifact_id": "artifact-0",
         "format": "docx",
-        # Preserve the historical audit labels while exposing the shared
-        # invariant statuses and redacted diagnostics below.
-        "mode": "exact-reuse" if unchanged else "rebuild",
+        # An edited bundle is applied to the source package, so it is a
+        # source patch, not a rebuild.
+        "mode": "exact-reuse" if unchanged else "source-patch",
         "invariants": statuses,
         "counts": counts,
         "diagnostics": diagnostics,
@@ -637,7 +637,7 @@ def _exact_roundtrip(
     bundle_manifest_sha256 = _file_sha256(manifest_path)
     audit = {
         "schema": "docforge.roundtrip.v1",
-        "mode": "exact-reuse" if unchanged else "rebuild",
+        "mode": "exact-reuse" if unchanged else "source-patch",
         "legacy_mode": mode,
         "exact_source_reused": unchanged,
         "source_sha256": _file_sha256(source),
@@ -666,11 +666,17 @@ def _exact_roundtrip(
     staged_audit.write_text(json.dumps(public_audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # Final publication is the only point at which destination paths are
     # touched.  All source-package work and validation above is reversible.
-    os.replace(staged_output, output)
-    os.replace(staged_audit, audit_path)
+    # The DOCX, audit, and optional redline are published as one set: if a
+    # later replacement fails, the previous files are restored.
+    from ..publish import publish_files
+
+    pairs = [(staged_output, output), (staged_audit, audit_path)]
     if redline_path is not None and staged_redline is not None:
-        os.replace(staged_redline, redline_path)
-    shutil.rmtree(stage_root, ignore_errors=True)
+        pairs.append((staged_redline, redline_path))
+    try:
+        publish_files(pairs, overwrite=force)
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
     output_sha256 = _file_sha256(output)
     return {
         "mode": audit["mode"],

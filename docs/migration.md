@@ -69,6 +69,19 @@ Pipe-table alignment markers (`:---`, `:---:`, `---:`) are written on header and
 
 The checksum records the hash of the finished DOCX. With the default layout its filename is relative to the checksum and starts with `../`. After an external rewrite, `refresh_assembly_sidecars` looks in `_manifests/` first and falls back to existing adjacent sidecars. The `contract` and `deliver` bundle layouts continue to use adjacent per-document sidecars. [Template roles and layout](template-layout.md)
 
+## Verify before publish
+
+Generated files are built at a staging path beside the destination, checked there, and moved into place with `os.replace`. `docforge.publish.publish_file(staged, dest, verify=..., overwrite=...)` is the shared primitive; `publish_files` publishes several files as one set and restores the previous files if a later replacement fails. A failed build or check leaves no partial or unverified file at the destination, and an existing destination is unchanged.
+
+- `Package.write` (used by `redline`, `md-build`, and `apply-delta`) writes the ZIP to a staging file, checks member CRCs, and then replaces the destination. `overwrite` keeps its meaning.
+- `md2docx --template` / `assemble_markdown_template` save, post-process, restyle, and run `verify_template_output` on the staged DOCX. A failed verification raises and the destination is not created or replaced. The assembly sidecars are written afterwards and hash the published bytes.
+- Standalone `md2docx` checks the staged DOCX (ZIP CRCs, heading outline levels, image and hyperlink relationships) before publishing it.
+- `roundtrip` publishes the DOCX, its audit receipt, and an optional redline as one set.
+- `docforge convert` exits 1 when the returned validation status is `fail`, and prints the diagnostics to stderr. The Python `convert()` still returns the `WriteResult`; check `result.validation.ok`. `docforge restyle` uses the same rule.
+- `convert(docx, md)` and `convert(docx, tex)` now report a real validation of the written file instead of a fixed `pass`: a missing or non-UTF-8 export is `fail`, a blank export is `warn`.
+
+Mode labels now name what ran. `convert(md|tex, docx, style=...)` and `write(..., style=...)` on a semantic document report `REBUILD` (they previously reported the restyle step's `SOURCE_PATCH`). An edited `roundtrip` bundle reports `source-patch` in the returned `mode` and in the public receipt (previously `rebuild`); `legacy_mode` stays `source-package-patch`.
+
 ## Intentionally unchanged
 
 Legacy `md2docx` and `tex2docx` stay, including when no StyleProfile is passed.
