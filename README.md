@@ -1,6 +1,6 @@
 # docforge
 
-Build a Word document from Markdown or LaTeX. A build can write a sha256 sidecar beside the file, and `redline` can record the edits as Word tracked changes.
+Build a Word document from Markdown or LaTeX. Template-backed Markdown builds produce a manifest and SHA-256 checksum. Use `redline` to record edits as Word tracked changes.
 
 ## Install
 
@@ -8,8 +8,13 @@ Build a Word document from Markdown or LaTeX. A build can write a sha256 sidecar
 pip install -e .            # core (python-docx, lxml, Pillow)
 pip install -e ".[plot]"    # matplotlib
 pip install -e ".[aigc]"    # OpenAI-compatible and Google image clients
-pip install -e ".[tex]"     # numpy, used when rendering TeX
+pip install -e ".[tex]"     # PyMuPDF, for PDF figures in TeX
+pip install -e ".[pdf]"     # PyMuPDF, for PDF figures and rendered-PDF checks
+pip install -e ".[pipeline]"  # PyYAML, for YAML pipeline specs
+pip install -e ".[word]"    # pywin32 on Windows, for `--render word`
 ```
+
+External programs are not installed by pip: Pandoc (see below), LibreOffice `soffice` for LibreOffice render gates, and poppler `pdftoppm` as the page-image fallback when PyMuPDF is absent.
 
 Python 3.10+.
 
@@ -119,7 +124,9 @@ Pipe-table separators set column alignment (`:---`, `:---:`, `---:`). An unmarke
 
 In LaTeX, `tex2docx` keeps literal text inside a `figure` in source order with each `\includegraphics`, at the body font size. Spacing between graphics is ignored. Any other figure markup is refused and no DOCX is written. The token list is in [TeX figures](docs/tex-figures.md).
 
-`--citation-base` reads numbers from an existing manifest. A key already in that manifest keeps its number; a key that appears only here is numbered `S1`, `S2`, and so on. The reference list then contains the new entries. `--bibliography-scope all` repeats the shared entries as well. `\cite{key}` and `\citep{key}` use the JSON bibliography. An unknown key fails the build. The DOCX is written with `.manifest.json` and `.sha256` beside it unless `--sidecar-dir` or `--checksum-path` selects another audit location. `--manifest-dir` moves only the manifest. After a word processor or any other tool rewrites the DOCX, rehash both sidecars together; see [template roles and layout](docs/template-layout.md).
+`--citation-base` reads numbers from an existing manifest. A key already in that manifest keeps its number. A key that appears only here is numbered `S1`, `S2`, and so on. The reference list then contains the new entries. `--bibliography-scope all` repeats the shared entries as well. `\cite{key}` and `\citep{key}` use the JSON bibliography. An unknown key fails the build.
+
+A template-backed Markdown build puts its `.manifest.json` and `.sha256` in an `_manifests/` directory under the DOCX output directory. For example, the citation base for `build/main.docx` is `build/_manifests/main.manifest.json`. Use `--sidecar-dir DIR` to select a shared location for both files. See the options for individual paths and for refreshing checksums after Word saves the document. [Template roles and layout](docs/template-layout.md)
 
 `--metadata` reads these level-one fields: `TITLE`, `AUTHOR`, `AFFILIATION`, `Acknowledgement`, and `Code Availability`.
 
@@ -167,6 +174,8 @@ Abbreviation lists stay in configuration:
 pip install -e ".[tests]"
 pytest
 ```
+
+CI (`.github/workflows/tests.yml`) runs `pytest -q -rs` on Ubuntu with Python 3.10 and 3.12 and Pandoc 3.1.11.1 from the official release `.deb`, the version the goldens in `tests/fixtures/pairs/goldens/` record. A second job installs Ubuntu's LibreOffice (not version-pinned) and runs the render-gate tests. Word and LaTeX are not installed, so their tests skip in CI. `DOCFORGE_REQUIRE_PANDOC=<version>` (or `1` for any version) and `DOCFORGE_REQUIRE_LIBREOFFICE=1` stop the session when the tool is missing and turn a skip that names the tool into a failure; set them locally to get the same check.
 
 Public API, CLI, contract, migration, and ADR changes update the stable docs in the same change. The review bar is in [AGENTS.md](AGENTS.md). The pull request checklist is [`.github/pull_request_template.md`](.github/pull_request_template.md).
 

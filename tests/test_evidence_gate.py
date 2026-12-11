@@ -346,11 +346,31 @@ def test_cli_evidence_repair_write_is_atomic(tmp_path: Path, monkeypatch: pytest
     def fail(*_args: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr("docforge.gates.evidence.os.replace", fail)
+    monkeypatch.setattr("docforge.publish.os.replace", fail)
     with pytest.raises(OSError, match="disk full"):
         main(["gate", "evidence", str(draft), "--sources", str(source), "--repair", "-o", str(output)])
     assert output.read_text(encoding="utf-8") == "previous copy\n"
     assert [item.name for item in out_dir.iterdir()] == ["repaired.md"]
+
+
+def test_cli_evidence_output_path_shape(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "source.md"
+    source.write_text(SOURCE, encoding="utf-8")
+    draft = tmp_path / "draft.md"
+    draft.write_text("Yield 99.9%.\n", encoding="utf-8")
+    base = ["gate", "evidence", str(draft), "--sources", str(source), "--repair", "-o"]
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for output, message in ((folder, "--output is a directory"), (source / "x" / "out.md", "--output path cannot be created")):
+        with pytest.raises(SystemExit) as excinfo:
+            main([*base, str(output)])
+        assert excinfo.value.code == 2
+        assert message in capsys.readouterr().err
+    assert list(folder.iterdir()) == []
+    nested = tmp_path / "new" / "dir" / "out.md"
+    assert main([*base, str(nested)]) == 1
+    assert nested.read_text(encoding="utf-8") == "Yield [未提供].\n"
+    assert [item.name for item in nested.parent.iterdir()] == ["out.md"]
 
 
 @pytest.mark.parametrize(

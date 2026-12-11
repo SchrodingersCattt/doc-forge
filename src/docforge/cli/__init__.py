@@ -35,17 +35,17 @@ def build_parser() -> argparse.ArgumentParser:
     md.add_argument(
         "--manifest-dir",
         type=Path,
-        help="Directory for the template assembly JSON manifest only (default: next to the DOCX). The checksum stays beside the DOCX unless --sidecar-dir or --checksum-path is set. Requires --template.",
+        help="Explicit directory for the assembly JSON manifest. The checksum stays beside the DOCX unless --sidecar-dir or --checksum-path is set. Requires --template.",
     )
     md.add_argument(
         "--sidecar-dir",
         type=Path,
-        help="Directory for both assembly sidecars, the JSON manifest and the SHA-256 file. Requires --template. --manifest-dir still selects only the manifest, and --checksum-path still selects the checksum file.",
+        help="Directory for the assembly manifest and SHA-256 file (default without overrides: _manifests next to the DOCX). Requires --template.",
     )
     md.add_argument(
         "--checksum-path",
         type=Path,
-        help="Write the SHA-256 sidecar to this file instead of beside the DOCX. Requires --template. Does not move the manifest.",
+        help="Explicit SHA-256 file. The manifest stays beside the DOCX unless --sidecar-dir or --manifest-dir is set. Requires --template.",
     )
     md.add_argument("--citation-base", type=Path, help="Existing manifest whose citation numbers a supplement should reuse")
     md.add_argument("--citation-format", choices=("template", "bracketed", "superscript", "superscript-bracketed"), default="template", help="Citation rendering policy")
@@ -763,31 +763,64 @@ def _cmd_tex2docx(args: argparse.Namespace) -> int:
 
 def _cmd_convert(args: argparse.Namespace) -> int:
     from ..api import convert
+    from ..publish import VerificationError
 
-    result = convert(
-        args.source,
-        args.output,
-        fidelity=args.fidelity,
-        loss_policy=args.loss_policy,
-        style=args.style,
-        force=args.force,
-        title=args.title,
-        si=args.si,
-        bib=args.bib,
-        target=args.target,
-    )
+    try:
+        result = convert(
+            args.source,
+            args.output,
+            fidelity=args.fidelity,
+            loss_policy=args.loss_policy,
+            style=args.style,
+            force=args.force,
+            title=args.title,
+            si=args.si,
+            bib=args.bib,
+            target=args.target,
+        )
+    except VerificationError as exc:
+        return _verification_exit(exc)
     print(result.output)
     print(result.execution_mode)
-    return 0
+    return _validation_exit(result.validation)
 
 
 def _cmd_restyle(args: argparse.Namespace) -> int:
     from ..api import restyle
+    from ..publish import VerificationError
 
-    result = restyle(args.source, args.output, profile=args.profile, loss_policy=args.loss_policy, force=args.force)
+    try:
+        result = restyle(args.source, args.output, profile=args.profile, loss_policy=args.loss_policy, force=args.force)
+    except VerificationError as exc:
+        return _verification_exit(exc)
     print(result.output)
     print(result.execution_mode)
-    return 0
+    return _validation_exit(result.validation)
+
+
+def _verification_exit(error) -> int:
+    """Exit 1 when the staged output failed verification and was not published."""
+
+    print(f"error: output verification failed; nothing was published: {error}", file=sys.stderr)
+    _print_diagnostics(error.diagnostics)
+    return 1
+
+
+def _validation_exit(validation) -> int:
+    """Exit 1 when the check of an already written text export failed."""
+
+    if validation.status != "fail":
+        return 0
+    print("error: output validation failed", file=sys.stderr)
+    _print_diagnostics(validation.diagnostics)
+    return 1
+
+
+def _print_diagnostics(diagnostics) -> None:
+    for item in diagnostics:
+        code = getattr(item, "code", "diagnostic")
+        message = getattr(item, "message", item)
+        print(f"  [{code}] {message}", file=sys.stderr)
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
@@ -985,7 +1018,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         return 1 if findings else 0
     if args.gate_kind == "evidence":
         from ..gates import load_evidence_config, read_sources, repair_unattested
-        from ..gates.evidence import _write_atomic, read_text_strict, select_source_files
+        from ..gates.evidence import _publish_repaired, read_text_strict, select_source_files
 
         config = load_evidence_config(args.config)
         draft = read_text_strict(args.draft)
@@ -996,7 +1029,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         for finding in findings:
             print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.message}", file=sys.stderr)
         if args.repair:
-            _write_atomic(args.output, repaired.encode("utf-8"))
+            _publish_repaired(args.output, repaired)
             print(args.output)
         return 1 if findings else 0
     if args.gate_kind == "figures":

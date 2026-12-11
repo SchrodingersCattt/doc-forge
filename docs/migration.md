@@ -65,9 +65,25 @@ Pipe-table alignment markers (`:---`, `:---:`, `---:`) are written on header and
 
 ## Assembly sidecars (#72)
 
-`md2docx --template` still writes `<stem>.manifest.json` and `<stem>.sha256` beside the DOCX when no destination flag is set. `--manifest-dir DIR` still moves only the manifest; the checksum stays beside the DOCX. `--sidecar-dir DIR` opts in to storing both sidecars in `DIR`. `--checksum-path FILE` opts in to a separate checksum file. The same three arguments are `manifest_dir`, `sidecar_dir`, and `checksum_path` on `write_assembly_sidecars`.
+`md2docx --template` now puts `<stem>.manifest.json` and `<stem>.sha256` in `_manifests/` within the DOCX output directory when no destination flag is set. Update paths in build scripts and in `--citation-base` references. To use the previous adjacent layout, pass `--sidecar-dir` with the DOCX's output directory. An explicit `--manifest-dir DIR` or `--checksum-path FILE` can still override just one path. The Python equivalents are `manifest_dir`, `sidecar_dir`, and `checksum_path` on `write_assembly_sidecars`.
 
-The checksum is the SHA-256 of the finished DOCX bytes, not of an intermediate package. After any external program rewrites that DOCX, call `refresh_assembly_sidecars` so the manifest digest and the checksum are replaced together. `docforge contract` still publishes both sidecars beside its DOCX. See [template roles and layout](template-layout.md).
+The checksum records the hash of the finished DOCX. With the default layout its filename is relative to the checksum and starts with `../`. After an external rewrite, `refresh_assembly_sidecars` looks in `_manifests/` first and falls back to existing adjacent sidecars. The `contract` and `deliver` bundle layouts continue to use adjacent per-document sidecars. [Template roles and layout](template-layout.md)
+
+## Verify before publish
+
+Generated files are built at a staging path beside the destination, checked there, and moved into place with `os.replace`. `docforge.publish.publish_file(staged, dest, verify=..., overwrite=...)` is the shared primitive. A failed build or check leaves no partial or unverified file at the destination, and an existing destination is unchanged. A staged file that is, or aliases, the destination (same path, a symlink or hard link to it, or a case-only spelling on Windows) raises `ValueError` before anything is moved or deleted.
+
+`publish_files` replaces several files one after another with best-effort rollback. If a later replacement fails it tries to restore the previous files and reports any restore that failed. It is not a multi-file atomic transaction: a crash during the loop, or a concurrent reader, can see a mix of previous and new files. Staged files that alias a destination in the set, and destinations that alias each other, raise `ValueError` before anything changes.
+
+- `Package.write` (used by `redline`, `md-build`, and `apply-delta`) writes the ZIP to a staging file, checks member CRCs, and then replaces the destination. `overwrite` keeps its meaning.
+- `md2docx --template` / `assemble_markdown_template` save, post-process, restyle, and run `verify_template_output` on the staged DOCX. A failed verification raises and the destination is not created or replaced. The assembly sidecars are written afterwards and hash the published bytes.
+- Standalone `md2docx` checks the staged DOCX (ZIP CRCs, heading outline levels, image and hyperlink relationships) before publishing it.
+- `roundtrip` publishes the DOCX, its audit receipt, and an optional redline with `publish_files` after every check passes (sequential replace, best-effort rollback).
+- `convert`, `write`, and `restyle` build every DOCX at a staging path, run `audit()` on the staged file, and publish only when the status is not `fail`. This covers `EXACT_REUSE`, `REBUILD` (with or without `style=`), and preserve-mode `SOURCE_PATCH`. A failed audit raises `docforge.adapters.protocol.AuditFailedError` and the destination is not created or replaced. The error is a `ConversionError` with code `AUDIT_FAILED` and also a `docforge.publish.VerificationError`; its `report` is the failing `ValidationReport` and `diagnostics` its findings. `warn` and `unavailable` are published and returned in `result.validation`. Previously a `REBUILD` wrote the final file first and returned a failed audit in `result.validation`, and `restyle` raised a plain `ConversionError` (`AUDIT_FAILED`); code that catches `ConversionError` keeps working. The semantic Markdown and LaTeX writers, which already audited before writing, raise the same error type.
+- `docforge convert` and `docforge restyle` exit 1 when the staged output fails verification, print the diagnostics to stderr, and publish nothing. They also exit 1 when the returned validation status is `fail` (a DOCX to Markdown or LaTeX export, which is checked after it is written).
+- `convert(docx, md)` and `convert(docx, tex)` now report a real validation of the written file instead of a fixed `pass`: a missing or non-UTF-8 export is `fail`, a blank export is `warn`.
+
+Mode labels now name what ran. `convert(md|tex, docx, style=...)` and `write(..., style=...)` on a semantic document report `REBUILD` (they previously reported the restyle step's `SOURCE_PATCH`). An edited `roundtrip` bundle reports `source-patch` in the returned `mode` and in the public receipt (previously `rebuild`); `legacy_mode` stays `source-package-patch`.
 
 ## Intentionally unchanged
 
@@ -98,6 +114,8 @@ pytest tests/test_contract.py::test_contract_runs_redline_render_and_consistent_
 
 Pandoc is required for display-math OMML and for DOCX export tests that invoke it. PyMuPDF is required only for the PDF-figure regression; without it that test is skipped and a PDF figure raises instead of becoming a missing-figure placeholder.
 
+Optional dependencies are declared as extras: `pdf` and `tex` (PyMuPDF), `pipeline` (PyYAML), `word` (pywin32, Windows only), and `tests` (which now includes PyMuPDF). The `tex` extra no longer installs `bibtexparser` or `numpy`, and `plot` no longer lists `numpy` directly; nothing in `src/` imports them. `.github/workflows/tests.yml` runs the suite with Pandoc 3.1.11.1 and sets `DOCFORGE_REQUIRE_PANDOC`, so a missing or different Pandoc fails CI instead of skipping. Its render job sets `DOCFORGE_REQUIRE_LIBREOFFICE=1` for the LibreOffice gates above.
+
 ## Pair corpus
 
 Slice toward epic #50. This note does not close the epic.
@@ -115,7 +133,7 @@ Synthetic fixtures live in `tests/fixtures/pairs/`. `pytest tests/test_pair_corp
 
 `loss_policy=error` refuses a missing image (`resource.missing`), an unknown TeX command or environment (`latex.unsupported_command`, `latex.unsupported_environment`), and a DOCX text box (`docx.textboxes`). The destination is left untouched and the CLI exits 2. Sources are not modified.
 
-A TeX `tabular` column specification is not a cell. Display `align` is written as `align` with `amsmath`, not nested inside `equation`. `pdflatex` or `latexmk` compiles that fixture when one is installed; a missing engine skips the compile check, and that skip is not a pass. `\label` and `\ref` round-trip in the semantic inline codec. A `\label` inside `figure` or `table` is reported as `latex.float_label` and is not a semantic node. The legacy TeX renderer still resolves those labels when the loss policy is `warn`.
+A TeX `tabular` column specification is not a cell. The `l`, `c`, and `r` letters are stored on each semantic cell as `alignment` (`left` / `center` / `right`), matching Markdown pipe markers, and the LaTeX writer emits the same colspec. Vertical rules and other non-alignment preamble tokens are ignored when extracting those letters. Legacy `tex2docx` maps the same letters to direct `w:jc` on cell paragraphs (keeping the existing colspan / `\quad` left exceptions). A bare `tabular` (no `table` wrapper) also becomes a Word table on that legacy path. A table caption on the semantic tree writes back as `\caption{...}` inside `\begin{table}...\end{table}`. Display `align` is written as `align` with `amsmath`, not nested inside `equation`. `pdflatex` or `latexmk` compiles that fixture when one is installed; a missing engine skips the compile check, and that skip is not a pass. `\label` and `\ref` round-trip in the semantic inline codec. A `\label` inside `figure` or `table` is reported as `latex.float_label` and is not a semantic node. The legacy TeX renderer still resolves those labels when the loss policy is `warn`.
 
 Legacy Markdown `#` is Word Heading 2. A TeX `\section` is Heading 1. Legacy lists are paragraphs. The DOCX reader does not declare list or citation nodes. OMML is `docx.omml`, not TeX.
 

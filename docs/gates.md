@@ -189,9 +189,14 @@ written:
   hard link, or a case variant of one of these paths on a case-insensitive
   file system counts as the same file. A copy from an earlier run inside a
   source directory is a source file too, so write the copy elsewhere.
+- an `--output` path that is a directory, or whose parent can't be created
+  because an existing ancestor is a file
 
-The copy is written to a temporary file in the output directory and then
-moved into place, so a failed write leaves no partial file. Line endings are
+The output checks are those of `docforge.output.validate_output_path`. The
+copy is staged beside the output path, checked against the repaired text,
+and moved into place with `os.replace` by `docforge.publish.publish_file`. A
+failed write leaves no partial file, and an existing copy stays as it was. A
+missing output directory is created. Line endings are
 kept, and the copy is written as UTF-8 without a BOM. The
 findings are still printed, and the exit code is still 1 if there is any
 finding, so a repair never makes the gate pass. Review the copy before you

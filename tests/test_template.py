@@ -11,6 +11,7 @@ from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Pt, RGBColor
 from PIL import Image
 from docforge.cli import build_parser, main
@@ -65,6 +66,31 @@ def test_template_writer_materializes_canonical_inline_atoms(tmp_path: Path) -> 
     assert paragraph.text == "A\tB\nC and a_b"
     assert "<w:tab" in paragraph._p.xml
     assert "<w:br" in paragraph._p.xml
+
+
+def test_template_writer_emits_resolvable_external_hyperlinks(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text(
+        "# TITLE\n\nA title\n\n# DATA AND SOFTWARE AVAILABILITY\n\n"
+        "Code at [the repository](https://example.org/code).\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / "source.md"
+    source.write_text("Body cites [a dataset](https://example.org/data).\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    assemble_markdown_template([source], template_path=template, output=output, metadata_path=metadata)
+
+    document = Document(output)
+    links = list(document._element.iter(qn("w:hyperlink")))
+    targets = []
+    for link in links:
+        relationship = document.part.rels.get(link.get(qn("r:id")))
+        assert relationship is not None and relationship.reltype == RT.HYPERLINK
+        assert relationship.is_external
+        targets.append(relationship.target_ref)
+    assert sorted(targets) == ["https://example.org/code", "https://example.org/data"]
 
 
 def test_figure_groups_consume_emphasized_caption_and_ignore_filename_alt():
@@ -531,7 +557,8 @@ def test_metadata_prototypes_can_preserve_direct_formatting(tmp_path: Path) -> N
     assert title.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert title.runs[0].font.name == "Georgia"  # Explicit font overrides the sample.
     assert title.runs[0].font.size.pt == 16
-    manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["rendering"]["preserve_metadata_prototypes"] is True
 
 
@@ -1001,6 +1028,43 @@ def test_template_assembly_keeps_inline_figure_and_caption_pair(tmp_path: Path) 
     # A portrait page-span figure already fits a one-column body section;
     # keeping that section avoids redundant continuous breaks.
     verify_template_output(output, expected_sections=2)
+
+
+def test_template_dual_figure_labels_keep_source_numbers_and_follow_document_order(tmp_path: Path) -> None:
+    image = tmp_path / "source.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _figure_template(template, image)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text(
+        "# Introduction\n\n"
+        "![Model comparison](source.png)\n\n"
+        "Figure S8 | R9. Model comparison.\n\n"
+        "![Overview](source.png)\n\n"
+        "Figure 4 | R. Overview.\n\n"
+        "![Control](source.png)\n\n"
+        "Figure 99. Control.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, metadata_path=metadata,
+    )
+
+    assert [item["label"] for item in result.figures] == [
+        "Figure S8 | R1", "Figure 4 | R2", "Figure 3",
+    ]
+    captions = [p for p in Document(output).paragraphs if p.text.startswith("Figure ")]
+    assert [p.text for p in captions] == [
+        "Figure S8 | R1. Model comparison.",
+        "Figure 4 | R2. Overview.",
+        "Figure 3. Control.",
+    ]
+    for paragraph, figure in zip(captions, result.figures, strict=True):
+        assert paragraph.runs[0].text == f"{figure['label']}."
+        assert paragraph.runs[0].bold
 
 
 def test_replacement_figure_drops_template_crop_and_fills_section_width(tmp_path: Path) -> None:
@@ -1667,7 +1731,8 @@ def test_opt_in_caption_samples_override_unused_builtin_caption_style(tmp_path: 
     cli_caption = next(p for p in Document(cli_output).paragraphs if p.text.startswith("Figure 1."))
     assert cli_caption.style.name == "Normal"
     assert all(run.font.size == Pt(10) for run in cli_caption.runs if run.text)
-    cli_manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    cli_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert cli_manifest["rendering"]["preserve_caption_prototypes"] is True
 
 

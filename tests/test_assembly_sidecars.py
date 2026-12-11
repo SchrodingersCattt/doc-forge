@@ -74,17 +74,24 @@ def _cli(directory: Path, output: Path, *extra: str) -> int:
     ])
 
 
-def test_default_sidecars_stay_beside_docx_and_match_its_bytes(tmp_path: Path) -> None:
+def test_default_sidecars_use_manifest_directory_and_match_docx(tmp_path: Path) -> None:
     output, manifest, checksum = _write(tmp_path)
-    assert manifest == output.with_suffix(".manifest.json")
-    assert checksum == output.with_suffix(".sha256")
+    assert manifest == tmp_path / "_manifests" / "output.manifest.json"
+    assert checksum == tmp_path / "_manifests" / "output.sha256"
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     assert Path(payload["output"]["path"]) == output.resolve()
     assert payload["output"]["sha256"] == _digest(output)
     assert payload["output"]["size_bytes"] == output.stat().st_size
     text = checksum.read_text(encoding="utf-8")
-    assert text == f"{_digest(output)}  {output.name}\n"
-    assert verify_assembly_checksum(checksum, output=output) == _digest(output)
+    assert text == f"{_digest(output)}  ../{output.name}\n"
+    assert verify_assembly_checksum(checksum) == _digest(output)
+
+
+def test_cli_default_leaves_only_docx_at_output_root(tmp_path: Path) -> None:
+    output = tmp_path / "build" / "output.docx"
+    assert _cli(tmp_path, output) == 0
+    assert {path.name for path in output.parent.iterdir()} == {"output.docx", "_manifests"}
+    assert verify_assembly_checksum(output.parent / "_manifests" / "output.sha256") == _digest(output)
 
 
 def test_manifest_dir_leaves_checksum_beside_docx(tmp_path: Path) -> None:
@@ -305,6 +312,18 @@ def test_refresh_after_external_rewrite_updates_both_sidecars(tmp_path: Path) ->
     assert verify_assembly_checksum(checksum, output=output) == payload["output"]["sha256"]
     digest, _recorded = checksum.read_text(encoding="utf-8").split("  ", 1)
     assert digest == payload["output"]["sha256"]
+
+
+@pytest.mark.parametrize("adjacent", [False, True])
+def test_refresh_discovers_default_and_legacy_sidecars(tmp_path: Path, adjacent: bool) -> None:
+    destinations = {"sidecar_dir": tmp_path} if adjacent else {}
+    output, manifest, checksum = _write(tmp_path, **destinations)
+    output.write_bytes(output.read_bytes() + b"changed")
+
+    assert refresh_assembly_sidecars(output) == (manifest, checksum)
+    assert json.loads(manifest.read_text(encoding="utf-8"))["output"]["sha256"] == _digest(output)
+    assert verify_assembly_checksum(checksum) == _digest(output)
+    assert (tmp_path / "output.sha256").exists() == adjacent
 
 
 def test_failed_refresh_keeps_the_previous_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

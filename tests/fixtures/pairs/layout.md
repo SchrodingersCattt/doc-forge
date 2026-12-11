@@ -17,7 +17,7 @@ code line
 ```
 
 | ion | charge |
-| --- | --- |
+| :--- | :--- |
 | Na | +1 |
 
 ![Mark](media/mark.png)

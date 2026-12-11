@@ -153,7 +153,8 @@ def test_unused_title_is_reported_until_cover_prototypes_are_requested(tmp_path:
             "md2docx", str(source), "-o", str(cli_output), "--template", str(template),
             "--metadata", str(metadata), "--style", "template",
         ]) == 0
-    manifest = json.loads(cli_output.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    manifest_path = cli_output.parent / "_manifests" / f"{cli_output.stem}.manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["rendering"]["preserve_metadata_prototypes"] is False
     assert [item["role"] for item in manifest["rendering"]["metadata_style_conflicts"]] == roles
     assert manifest["verification"]["metadata_style_conflicts"][1]["selected_style"] == "Title"

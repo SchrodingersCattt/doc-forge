@@ -59,10 +59,12 @@ from .launcher import (
     convert_unicode_scripts_in_docx,
     normalize_document_typography,
     parse_markdown,
+    remap_hyperlink_relationships,
     remap_image_relationships,
     remove_docx_comments,
     render_blocks_to_doc,
     verify_clean_review_state,
+    verify_hyperlink_relationships,
     verify_image_relationships,
     verify_navigation_headings,
 )
@@ -846,6 +848,7 @@ def _new_paragraph(
             for direct in list(properties.findall(qn("w:" + tag))):
                 properties.remove(direct)
     _override_run_fonts(element, font_family, east_asia_font)
+    remap_hyperlink_relationships(element, temporary, document)
     return element
 
 
@@ -1217,6 +1220,7 @@ def _clone_body(blocks: Iterable[Block], target: DocumentType, styles: Mapping[s
             continue
         clone = copy.deepcopy(child)
         remap_image_relationships(clone, source, target)
+        remap_hyperlink_relationships(clone, source, target)
         _remap_styles(clone, source, target)
         _add_body_style(clone, styles["body"])
         _fit_tables(clone, body_width)
@@ -1523,7 +1527,22 @@ CAPTION_LABEL_RE = re.compile(
 )
 
 
+DUAL_CAPTION_LABEL_RE = re.compile(
+    r"^\s*(?P<emphasis>\*{1,3}|_{1,3})?(?P<kind>Figure|Scheme|Chart)\s+"
+    r"(?P<original>[A-Za-z]*\d+)\s*\|\s*(?P<prefix>[A-Za-z]+)\d*\."
+    r"(?(emphasis)(?P=emphasis))\s*",
+    re.IGNORECASE,
+)
+
+
 def _numbered_caption(caption: str, number: int, prefix: str) -> tuple[str, str]:
+    dual = DUAL_CAPTION_LABEL_RE.match(caption)
+    if dual:
+        label = (
+            f"{dual['kind'].capitalize()} {dual['original']} | "
+            f"{dual['prefix']}{number}"
+        )
+        return label, f"{label}. {caption[dual.end():]}".rstrip()
     match = CAPTION_LABEL_RE.match(caption)
     raw_kind = match.group(1) if match else "Figure"
     kind = "Supplementary Fig." if raw_kind.lower().startswith("supplementary") else raw_kind.capitalize()
@@ -2043,14 +2062,10 @@ def _clone_figure(
                     other.set("cy", str(limit))
     if not caption.strip():
         return [paragraph]
-    _, caption_text = _numbered_caption(caption, figure_number, number_prefix)
+    label, caption_text = _numbered_caption(caption, figure_number, number_prefix)
     if not image.text.strip():
         _set_drawing_description(paragraph, _drawing_description("", caption_text))
-    caption_text = re.sub(
-        r"^((?:Supplementary Fig\.|Figure|Scheme|Chart)\s+[A-Za-z0-9]+[.:])",
-        r"**\1**",
-        caption_text,
-    )
+    caption_text = f"**{label}.**{caption_text[len(label) + 1:]}"
     preserve = "caption" in getattr(target.part, "_docforge_preserve_caption_roles", ())
     cap = _new_paragraph(target, caption_style_id, caption_text, prototype=caption_prototype,
                          preserve_prototype=preserve)
@@ -2316,6 +2331,7 @@ def verify_template_output(
 ) -> dict[str, object]:
     verify_navigation_headings(path)
     verify_image_relationships(path)
+    verify_hyperlink_relationships(path)
     verify_clean_review_state(path)
     _verify_images(path)
     with zipfile.ZipFile(path) as archive:
@@ -3320,13 +3336,33 @@ def assemble_markdown_template(
     _update_fields(template, enabled=native_toc)
     citation_converted = materialize_citations(template, citation_style)
     normalize_document_typography(template)
+    # ``section_sources`` records which template region supplied each section
+    # for auditability. A page-span figure may intentionally change columns
+    # or orientation, so verification uses the adjusted section XML emitted
+    # above instead of blindly reusing the source region geometry.
+    selected_geometry = tuple(section_geometries)
+
+    def verify_staged(path: Path) -> dict[str, object]:
+        return verify_template_output(
+            path,
+            expected_sections=len(section_sources),
+            expected_geometry=selected_geometry,
+            expected_body_columns=body_columns_after,
+            body_section_index=section_sources.index(body_regions[0].index),
+            expected_reference_labels=tuple(str(mapping[key]) for key in reference_keys),
+        )
+
+    # Save, post-process, and verify in a staging directory beside the
+    # destination. The destination is replaced only after verification
+    # passes, so a failed check never leaves an unverified DOCX at ``output``
+    # and a previous output stays intact. Sidecars are written afterwards by
+    # ``write_assembly_sidecars`` and hash the published bytes.
+    from ..publish import publish_file
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    staged = output
-    authority_dir: Path | None = None
-    if style_authority is not None:
-        authority_dir = Path(tempfile.mkdtemp(prefix=".style-authority-", dir=output.parent))
-        staged = authority_dir / output.name
+    stage_dir = Path(tempfile.mkdtemp(prefix=".docforge-assembly-", dir=output.parent))
     try:
+        staged = stage_dir / output.name
         template.save(staged)
         accept_docx_revisions(staged)
         remove_docx_comments(staged)
@@ -3335,23 +3371,12 @@ def assemble_markdown_template(
         if style_authority is not None:
             from ..style.engine import restyle_docx
 
-            restyle_docx(staged, output, style_authority, force=True, preserve_content=True)
+            restyled = stage_dir / f"{output.stem}.restyled{output.suffix}"
+            restyle_docx(staged, restyled, style_authority, force=True, preserve_content=True)
+            staged = restyled
+        verification = publish_file(staged, output, verify=verify_staged, overwrite=force)
     finally:
-        if authority_dir is not None:
-            shutil.rmtree(authority_dir, ignore_errors=True)
-    # ``section_sources`` records which template region supplied each section
-    # for auditability. A page-span figure may intentionally change columns
-    # or orientation, so verification uses the adjusted section XML emitted
-    # above instead of blindly reusing the source region geometry.
-    selected_geometry = tuple(section_geometries)
-    verification = verify_template_output(
-        output,
-        expected_sections=len(section_sources),
-        expected_geometry=selected_geometry,
-        expected_body_columns=body_columns_after,
-        body_section_index=section_sources.index(body_regions[0].index),
-        expected_reference_labels=tuple(str(mapping[key]) for key in reference_keys),
-    )
+        shutil.rmtree(stage_dir, ignore_errors=True)
     verification["citation_format"] = citation_style.name
     verification["citation_count"] = citation_converted
     verification["metadata_style_conflicts"] = [dict(item) for item in metadata_style_conflicts]
@@ -3566,6 +3591,9 @@ def _reject_sidecar_destination(path: Path, output: Path, *, label: str) -> None
         raise ValueError(f"{label} destination parent is not a directory: {parent}")
 
 
+_DEFAULT_ASSEMBLY_SIDECAR_DIR = "_manifests"
+
+
 def _assembly_sidecar_destinations(
     output: Path,
     *,
@@ -3575,14 +3603,16 @@ def _assembly_sidecar_destinations(
 ) -> tuple[Path, Path]:
     """Return ``(manifest, checksum)`` paths for one finished DOCX.
 
-    The default is beside ``output``. ``manifest_dir`` moves only the manifest.
-    ``sidecar_dir`` moves both. ``checksum_path`` is the checksum file itself
-    and wins over ``sidecar_dir`` for that file. ``manifest_dir`` wins over
-    ``sidecar_dir`` for the manifest. ``manifest_dir`` never moves the checksum.
+    Without destination overrides, both files go in ``output.parent / "_manifests"``.
+    ``sidecar_dir`` supplies a shared directory. A single-file override replaces
+    that file's destination and leaves the other file beside the DOCX when no
+    shared directory was specified.
     """
 
     manifest_name = output.with_suffix(".manifest.json").name
     checksum_name = output.with_suffix(".sha256").name
+    if sidecar_dir is None and manifest_dir is None and checksum_path is None:
+        sidecar_dir = output.parent / _DEFAULT_ASSEMBLY_SIDECAR_DIR
     if sidecar_dir is not None:
         manifest = Path(sidecar_dir) / manifest_name
         checksum = Path(sidecar_dir) / checksum_name
@@ -3687,13 +3717,26 @@ def refresh_assembly_sidecars(
     Call this after any program other than the assembly build rewrites the
     DOCX. ``generated_at_utc`` stays at the original assembly time. Only
     ``output.path``, ``output.sha256``, and ``output.size_bytes`` change.
+    With no paths specified, look in the default sidecar directory first,
+    then beside the DOCX for an older assembly manifest.
     A failed publication leaves the previous sidecar pair in place.
     """
 
     if not output.is_file():
         raise FileNotFoundError(f"DOCX does not exist: {output}")
-    manifest = Path(manifest_path) if manifest_path is not None else output.with_suffix(".manifest.json")
-    checksum = Path(checksum_path) if checksum_path is not None else output.with_suffix(".sha256")
+    adjacent_manifest = output.with_suffix(".manifest.json")
+    default_manifest = output.parent / _DEFAULT_ASSEMBLY_SIDECAR_DIR / adjacent_manifest.name
+    if manifest_path is not None:
+        manifest = Path(manifest_path)
+    elif not default_manifest.is_file() and adjacent_manifest.is_file():
+        manifest = adjacent_manifest
+    else:
+        manifest = default_manifest
+    checksum = output.with_suffix(".sha256")
+    if checksum_path is not None:
+        checksum = Path(checksum_path)
+    elif manifest.resolve() == default_manifest.resolve():
+        checksum = default_manifest.parent / checksum.name
     _reject_sidecar_destination(manifest, output, label="manifest")
     _reject_sidecar_destination(checksum, output, label="checksum")
     if manifest.resolve() == checksum.resolve():
@@ -3732,9 +3775,10 @@ def write_assembly_sidecars(
     """Write the assembly manifest and the SHA-256 sidecar for a finished DOCX.
 
     Both files are published together. The checksum is the hash of
-    ``result.output`` as it exists on disk at publication time. ``manifest_dir``
-    stores only the manifest; the checksum stays beside the DOCX unless
-    ``sidecar_dir`` or ``checksum_path`` selects another file. After an external
+    ``result.output`` as it exists on disk at publication time. Both files
+    default to ``_manifests/`` under the DOCX's parent directory. An explicit
+    single-file destination keeps its counterpart beside the DOCX unless a
+    shared ``sidecar_dir`` is also provided. After an external
     tool rewrites the DOCX, call :func:`refresh_assembly_sidecars` so the
     manifest digest and the checksum stay paired.
     """

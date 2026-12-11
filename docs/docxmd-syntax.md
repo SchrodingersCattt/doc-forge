@@ -40,11 +40,13 @@ docforge contract 01.main.md -o main.docx --template template.docx \
 
 The command discovers every semantic paragraph role before creating output,
 builds and verifies in a sibling temporary directory, then publishes the DOCX,
-`.manifest.json`, and `.sha256` sidecars together beside the DOCX. `md2docx`
-can place those assembly sidecars elsewhere with `--sidecar-dir` or
-`--checksum-path`; `contract` does not. A missing role, malformed
+`.manifest.json`, and `.sha256` sidecars together beside the DOCX. A
+template-backed `md2docx` build puts its sidecars in `_manifests/` by default
+and accepts explicit destination flags. A missing role, malformed
 input, or failed verification leaves an existing output untouched and does not
-publish a misleading partial file. The manifest carries
+publish a misleading partial file. `md2docx --template` follows the same rule:
+the DOCX is verified at a staging path and replaces the destination only after
+`verify_template_output` passes. The manifest carries
 `contract.schema=docforge.docx-contract.v1`, the resolved role map, and one
 decision record for each parsed Markdown block (source, kind, role, and text
 hash). A table caption record uses role `table_caption` and `numbering` of
@@ -53,6 +55,13 @@ because the number lives beside the caption body rather than inside the hashed
 text. The embedded assembly manifest repeats that choice on `tables[]`
 (`role`, `numbering`, `number`, `label`, `caption`) and records each figure's
 authored alt text on `figures[].alt`.
+
+A template-backed image caption can preserve a source figure number and add a
+document sequence number. Place `Figure S8 | R. Caption text.` below the
+image. The first figure renders as `Figure S8 | R1. Caption text.`. An
+authored suffix such as `R9` keeps its letter prefix and takes its number
+from the figure's position in the document. The full label appears in
+`figures[].label` in the assembly manifest.
 
 For source-package edits, `roundtrip` keeps `source-bundle/baseline.md`,
 `full.md`, and `block-map.json` after the first export. Edit `full.md` and run
@@ -77,6 +86,20 @@ references JSON. `_docx/<id>.docx` supplies everything that is not body text:
 styles, numbering, headers and footers, footnote and endnote bodies, settings
 and fonts. Body content comes only from the Markdown.
 
+### Bundle-relative paths
+
+`md-build` reads only files inside the bundle directory. `bundle.json` itself
+(entry `bundle manifest`), its fields `template`, `parts` and
+`bibliography.path`, and every Markdown image
+target (`![](media/…)` and `image` entries of an `::: ooxml` `rels=` list), are
+resolved against the bundle and must stay in it after following symlinks and
+junctions. An absolute path, a drive letter (`C:…`), a UNC path, or a `..` that
+leaves the bundle fails with a `ValueError` naming the entry (for example
+`bundle.json parts[0]` or `image target`) before anything is read. A `..` that
+stays inside the bundle (`media/../x.png`) is allowed. URL and `data:` image
+targets are not fetched; they fail as an unreadable file, as before. The output
+DOCX may not be one of these inputs, even with `--force`.
+
 ### Split configuration
 
 `--split` takes a JSON list. A part starts at the first block whose text
@@ -89,6 +112,46 @@ matches `start` (a regular expression); the first entry has `start: null`.
   {"file": "02.introduction.md", "start": "^Molecular substitution"}
 ]
 ```
+
+### Document ids and export paths
+
+`md-export` writes and deletes only inside the bundle directory. The document
+id (`--id`) names `media/<id>/` (cleared on re-export), `_docx/<id>.docx` and
+the default part `<id>.md`, so it must be one plain name: letters, digits,
+`_`, `.` and `-`, starting and ending with a letter, digit or `_`, at most 128
+characters, and not a Windows device name (`CON`, `NUL`, `COM1`, …). `main`,
+`si` and `v1.2-final` are valid; `..`, `a/b`, `C:x`, absolute paths and ids
+with spaces are not. The `--split` `file` names and `--bibliography` are
+bundle-relative paths: an absolute path, a drive letter (`C:…`), a UNC path,
+or a `..` that leaves the bundle fails, and so does any of these targets,
+`bundle.json` or `_docx/<id>.docx` when a symlink or junction resolves it
+outside the bundle. `media/` and `media/<id>/` may not be symlinks or
+junctions. Each case raises a `ValueError` before anything is created,
+written or deleted. A `..` that stays inside the bundle is allowed.
+
+Inside the bundle, inputs and outputs must not overlap. The export refuses,
+with a `ValueError` that names the entries and before anything is created,
+written or deleted, when:
+
+- two outputs (the split part files, `--bibliography`, `_docx/<id>.docx` and
+  `bundle.json`) are one file. Identical paths, `.`/`..` spellings, symlinks,
+  hard links and, on Windows, case-only differences all count.
+- an output is the input DOCX or an alias of it. `_docx/<id>.docx` is the one
+  exception. Re-exporting from the bundle's own copy is allowed and leaves that
+  copy as it is.
+- an output or the input DOCX lies inside `media/<id>/`, which the export
+  clears.
+- an output is a part file, template or `media/<other-id>/` file that
+  `bundle.json` records for another document. Documents may share one
+  bibliography file, since each keeps its own style key there.
+- `bundle.json` exists but is not valid JSON.
+
+Each part file, the bibliography, `_docx/<id>.docx` and `bundle.json` are
+written to a temporary file beside the destination and then moved into place.
+An existing output that is a hard link is therefore replaced, and the file it
+was linked to stays unchanged. Media files go into the freshly cleared
+`media/<id>/`. A missing parent folder of a split part or bibliography is
+created.
 
 ## Document header
 
@@ -173,6 +236,14 @@ Spans only carry properties that change what is visible. For example, an
 the `ascii` font anyway. Spans nest outermost first:
 revision, link, span, highlight, underline, strike, bold, italic,
 superscript/subscript.
+
+A link becomes a `w:hyperlink` with an external relationship to its URL, and
+adjacent runs that carry the same URL share one hyperlink element. No
+hyperlink character style is applied, so the visible text keeps the
+surrounding run formatting instead of turning blue and underlined, which is
+what a print delivery usually wants. Assembly re-creates each relationship
+against the target package, so links survive the scratch documents used for
+paragraph prototypes.
 
 The characters `\ * < { } |` are always escaped with a backslash, and doubled
 `==` and `~~` are escaped too. Leading or trailing spaces of a paragraph are

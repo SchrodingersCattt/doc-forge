@@ -12,16 +12,16 @@ nothing more.  See ``docs/gates.md`` for the exact rules.
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
 import re
-import tempfile
 import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+
+from ..output import validate_output_path
+from ..publish import VerificationError, _same_file, publish_file, staged_output
 
 RULE_NUMBER = "evidence.unattested-number"
 RULE_DOI = "evidence.unattested-doi"
@@ -474,27 +474,6 @@ def read_text_strict(path: Path) -> str:
         raise ValueError(f"{path}: not valid UTF-8 ({exc.reason} at byte {exc.start})") from exc
 
 
-def _file_keys(path: Path) -> set[tuple[Any, ...]]:
-    """Return identities of *path*: its resolved, case-folded path and, if it exists, its file id.
-
-    Two paths alias each other (symlink, hard link, case variant on a
-    case-insensitive file system) when their key sets intersect.
-    """
-
-    try:
-        resolved = str(path.resolve())
-    except (OSError, RuntimeError):
-        resolved = os.path.abspath(path)
-    keys: set[tuple[Any, ...]] = {("path", os.path.normcase(resolved))}
-    try:
-        stat = path.stat()
-    except OSError:
-        return keys
-    if stat.st_ino:
-        keys.add(("id", stat.st_dev, stat.st_ino))
-    return keys
-
-
 def _directory_text_files(path: Path) -> list[Path]:
     return sorted(item for item in path.rglob("*") if item.is_file() and item.suffix.lower() in TEXT_SUFFIXES)
 
@@ -508,9 +487,11 @@ def select_source_files(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) 
     one directly is an error.  Other errors are those of :func:`read_sources`.
     """
 
-    excluded: set[tuple[Any, ...]] = set()
-    for item in exclude:
-        excluded |= _file_keys(Path(item))
+    excluded = [Path(item) for item in exclude]
+
+    def is_excluded(path: Path) -> bool:
+        return any(_same_file(path, item) for item in excluded)
+
     files: list[Path] = []
     skipped: list[Path] = []
     for path in paths:
@@ -518,13 +499,13 @@ def select_source_files(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) 
             found = _directory_text_files(path)
             kept = []
             for child in found:
-                (skipped if _file_keys(child) & excluded else kept).append(child)
+                (skipped if is_excluded(child) else kept).append(child)
             if not kept:
                 extra = " besides excluded files" if found else ""
                 raise ValueError(f"source directory has no text files{extra} ({', '.join(sorted(TEXT_SUFFIXES))}): {path}")
             files.extend(kept)
         elif path.is_file():
-            if _file_keys(path) & excluded:
+            if is_excluded(path):
                 raise ValueError(f"source file is excluded from the sources (it is the file being checked): {path}")
             if path.suffix.lower() not in TEXT_SUFFIXES:
                 raise ValueError(f"unsupported source file type {path.suffix or '(none)'}: {path}; supported: {', '.join(sorted(TEXT_SUFFIXES))}")
@@ -549,40 +530,54 @@ def read_sources(paths: Iterable[Path], *, exclude: Iterable[Path] = ()) -> str:
     return "\n".join(read_text_strict(path) for path in files)
 
 
-# Private for now: move this and _write_atomic to the shared output-path/publish helpers once those land.
 def _evidence_path_error(draft: Path, sources: Iterable[Path], output: Path | None, config: Path | None) -> str | None:
-    """Return why the ``gate evidence`` paths are unsafe, or None."""
+    """Return why the ``gate evidence`` paths are unsafe, or None.
+
+    Identity checks use the shared helpers: a ``--sources`` file must not be
+    the draft, and *output* must pass :func:`docforge.output.validate_output_path`
+    against the draft, the config, each source file and each text file inside
+    a source directory (path, symlink, case and hard-link aliases).
+    """
 
     sources = list(sources)
-    draft_keys = _file_keys(draft)
     for source in sources:
-        if source.is_file() and _file_keys(source) & draft_keys:
+        if source.is_file() and _same_file(source, draft):
             return f"--sources must not name the draft itself: {source}"
     if output is None:
         return None
-    output_keys = _file_keys(output)
-    if output_keys & draft_keys:
-        return "--output must not be the draft itself"
-    if config is not None and output_keys & _file_keys(config):
-        return "--output must not be the --config file"
+    if output.is_dir():
+        return f"--output is a directory: {output}"
+    try:
+        validate_output_path(output, label="--output")
+    except ValueError as exc:
+        return str(exc)
+    inputs: list[tuple[str, Path]] = [("--output must not be the draft itself", draft)]
+    if config is not None:
+        inputs.append(("--output must not be the --config file", config))
     for source in sources:
         for item in _directory_text_files(source) if source.is_dir() else [source]:
-            if output_keys & _file_keys(item):
-                return f"--output must not overwrite a source file: {item}"
+            inputs.append((f"--output must not overwrite a source file: {item}", item))
+    for problem, item in inputs:
+        try:
+            validate_output_path(output, label="--output", sources=[item])
+        except ValueError:
+            return problem
     return None
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    """Write *data* to *path* via a temporary file in the same directory."""
+def _publish_repaired(path: Path, text: str) -> None:
+    """Publish the repaired draft at *path* via a staged file and ``os.replace``.
 
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
-        raise
+    The staged bytes are checked against *text* before they replace *path*;
+    a failure leaves an existing *path* unchanged.
+    """
+
+    data = text.encode("utf-8")
+
+    def verify(staged: Path) -> None:
+        if staged.read_bytes() != data:
+            raise VerificationError(f"staged repaired draft does not match the repaired text: {path}")
+
+    with staged_output(path) as staged:
+        staged.write_bytes(data)
+        publish_file(staged, path, verify=verify, overwrite=True)

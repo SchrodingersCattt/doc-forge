@@ -1586,6 +1586,18 @@ def verify_image_relationships(path: Path) -> None:
             raise RuntimeError(f"Generated DOCX contains an unresolved image relationship: {rid}")
 
 
+def verify_hyperlink_relationships(path: Path) -> None:
+    """Require every external hyperlink in the saved package to resolve."""
+    check = Document(str(path))
+    for link in check._element.iter(qn("w:hyperlink")):
+        rid = link.get(qn("r:id"))
+        if not rid:
+            continue
+        relationship = check.part.rels.get(rid)
+        if relationship is None or relationship.reltype != RT.HYPERLINK:
+            raise RuntimeError(f"Generated DOCX contains an unresolved hyperlink relationship: {rid}")
+
+
 def render_blocks_to_doc(
     blocks: Iterable[Block],
     *,
@@ -1828,6 +1840,23 @@ def remap_image_relationships(element, source: DocumentType, target: DocumentTyp
         blip.set(qn("r:embed"), new_rid)
 
 
+def remap_hyperlink_relationships(element, source: DocumentType, target: DocumentType) -> None:
+    """Point cloned hyperlinks at the target package's own relationships.
+
+    Inline Markdown is first rendered into a scratch document whose
+    relationships do not exist in the assembled package, so each external link
+    is re-created against the target part.
+    """
+    for link in element.iter(qn("w:hyperlink")):
+        old_rid = link.get(qn("r:id"))
+        if not old_rid:
+            continue
+        source_rel = source.part.rels.get(old_rid)
+        if source_rel is None or source_rel.reltype != RT.HYPERLINK or not source_rel.is_external:
+            continue
+        link.set(qn("r:id"), target.part.relate_to(source_rel.target_ref, RT.HYPERLINK, is_external=True))
+
+
 def remap_heading_style_ids(element, target: DocumentType) -> None:
     """Map temporary-document heading IDs onto the reviewed template styles."""
     for paragraph in element.iter(qn("w:p")):
@@ -1946,7 +1975,7 @@ def accept_docx_revisions(path: Path) -> None:
             node.getparent().remove(node)
             changed = True
         if name == "word/settings.xml":
-            for marker in list(root.xpath("//*[local-name()='trackRevisions']")):
+            for marker in list(root.xpath("//*[local-name()='trackRevisions' or local-name()='revisionView']")):
                 if marker.getparent() is not None:
                     marker.getparent().remove(marker)
                     changed = True
@@ -2002,7 +2031,7 @@ def remove_docx_comments(path: Path) -> None:
                     override.getparent().remove(override)
                     changed = True
         if name == "word/settings.xml":
-            for marker in list(root.xpath("//*[local-name()='trackRevisions']")):
+            for marker in list(root.xpath("//*[local-name()='trackRevisions' or local-name()='revisionView']")):
                 if marker.getparent() is not None:
                     marker.getparent().remove(marker)
                     changed = True
@@ -2043,7 +2072,7 @@ def verify_clean_review_state(path: Path) -> None:
         "cellMerge",
         "numberingChange",
     }
-    review_markers = {"commentRangeStart", "commentRangeEnd", "commentReference", "trackRevisions"}
+    review_markers = {"commentRangeStart", "commentRangeEnd", "commentReference", "trackRevisions", "revisionView"}
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         retained_parts = sorted(review_parts & names)

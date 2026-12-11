@@ -24,6 +24,10 @@ from docforge.tex.converter import (
     latex_to_docx,
 )
 
+# TeX separates a named operator from its operand, and the tokenizer carries
+# that as a thin space because ordinary spaces are discarded in math mode.
+THIN_SPACE = "\u2009"
+
 TEX_DOC = r"""
 \section{Introduction}
 A molecule with $\alpha$ and $x_i^{2}$ and \textbf{bold} text.
@@ -217,6 +221,47 @@ class TokenizeTests(unittest.TestCase):
             summary = validate_docx_package(output, tex)
         self.assertEqual(summary["figures"], 1)
 
+    def test_straight_quotes_in_a_source_listing_do_not_fail_validation(self) -> None:
+        from docforge.tex.converter import add_listing_text, validate_docx_package
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            document = Document()
+            document.add_paragraph("Body prose with \u201cproper\u201d marks.")
+            add_listing_text(document, ['Never turn "low" into "high".'])
+            output = root / "record.docx"
+            document.save(str(output))
+            tex = root / "record.tex"
+            tex.write_text(
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "Body prose.\n"
+                "\\lstinputlisting{record.txt}\n"
+                "\\end{document}\n",
+                encoding="utf-8",
+            )
+            summary = validate_docx_package(output, tex)
+        self.assertIsInstance(summary, dict)
+
+    def test_straight_quote_in_prose_fails_validation(self) -> None:
+        from docforge.tex.converter import validate_docx_package
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = "\n".join([
+                r"\documentclass{article}",
+                r"\begin{document}",
+                r"\section*{Body}",
+                'Prose carrying a straight "quote" pair.',
+                r"\end{document}",
+            ])
+            tex = root / "main.tex"
+            tex.write_text(source, encoding="utf-8")
+            output = root / "main.docx"
+            latex_to_docx(source, output=output)
+            with self.assertRaises(ValueError):
+                validate_docx_package(output, tex)
+
     def test_starred_equations_do_not_shift_label_numbers(self) -> None:
         source = r"""
         \begin{equation*}x = 0\label{eq:unpublished}\end{equation*}
@@ -284,6 +329,51 @@ class TokenizeTests(unittest.TestCase):
 
     def test_relation_that_is_its_own_math_group_is_not_double_spaced(self) -> None:
         self.assertEqual(spans_to_plain(tokenize_tex(r"X $>$ A $\approx$ B")), "X > A ≈ B")
+
+    def test_named_operators_survive_conversion(self) -> None:
+        plain = spans_to_plain(tokenize_tex(r"$\ln x$, $\log y$, $\exp z$ and $\sin t$"))
+        self.assertEqual(
+            plain,
+            f"ln{THIN_SPACE}x, log{THIN_SPACE}y, exp{THIN_SPACE}z and sin{THIN_SPACE}t",
+        )
+
+    def test_named_operator_is_upright(self) -> None:
+        spans = tokenize_tex(r"$\ln x$")
+        operator = [span for span in spans if "ln" in span.text]
+        self.assertTrue(operator)
+        self.assertFalse(operator[0].italic)
+        greek = tokenize_tex(r"$\alpha x$")
+        self.assertTrue(all(span.italic for span in greek if span.text))
+
+    def test_named_operator_inside_a_fraction_is_not_dropped(self) -> None:
+        plain = spans_to_plain(tokenize_tex(r"$\frac{\mathrm{d}\ln f}{\mathrm{d}\ln V}$"))
+        self.assertEqual(
+            plain,
+            f"d{THIN_SPACE}ln{THIN_SPACE}f/d{THIN_SPACE}ln{THIN_SPACE}V",
+        )
+
+    def test_operator_spacing_drops_before_a_script_and_at_a_boundary(self) -> None:
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\log_{10} N$")), "log10N")
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\lim_{x}$")), "limx")
+        self.assertEqual(spans_to_plain(tokenize_tex(r"$\ln$")), "ln")
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\ln$, $\log y$")),
+            f"ln, log{THIN_SPACE}y",
+        )
+
+    def test_operator_names_do_not_shadow_longer_symbols(self) -> None:
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\infty$ and $\in$ and $\inf$")),
+            "∞ and ∈ and inf",
+        )
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\limsup a_n$ and $\liminf a_n$")),
+            f"lim sup{THIN_SPACE}an and lim inf{THIN_SPACE}an",
+        )
+        self.assertEqual(
+            spans_to_plain(tokenize_tex(r"$\tanh u$ and $\tan u$")),
+            f"tanh{THIN_SPACE}u and tan{THIN_SPACE}u",
+        )
 
     def test_tokenize_tex_bold(self) -> None:
         spans = tokenize_tex(r"\textbf{bold}")
@@ -551,6 +641,96 @@ class LabelMapTests(unittest.TestCase):
         )
         text = "\n".join(paragraph.text for paragraph in document.paragraphs)
         self.assertIn("Equation 1", text)
+
+    def test_macro_definition_block_is_not_emitted_as_text(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \makeatletter
+        \newcommand{\name}[1]{\texttt{\expandafter\split@dot#1.\split@end}}
+        \def\split@dot#1.#2\split@end{%
+          #1%
+          \ifx\split@mark#2\split@mark\else
+            .\hspace{0pt}\split@dot#2\split@end
+          \fi}
+        \def\split@mark{\split@mark}
+        \makeatother
+        Visible text.
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "macro.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Visible text.", text)
+        for leaked in (
+            "makeatletter",
+            "makeatother",
+            "split@dot",
+            "split@end",
+            "split@mark",
+            "ifx",
+        ):
+            self.assertNotIn(leaked, text)
+
+    def test_typesetting_wrappers_do_not_reach_the_document(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \begin{landscape}
+        \begin{small}
+        \setlength{\tabcolsep}{5pt}
+        Visible paragraph.
+        \end{small}
+        \end{landscape}
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "wrapper.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Visible paragraph.", text)
+        for leaked in ("landscape", "tabcolsep", "5pt", "setlength", "small"):
+            self.assertNotIn(leaked, text)
+
+    def test_declaration_sharing_a_line_with_prose_is_kept(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \noindent Prose on the same line.
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "inline.docx"
+            document = latex_to_docx(source, output=output)
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("Prose on the same line.", text)
+
+    def test_stacked_cell_macro_stays_in_one_cell(self) -> None:
+        source = r"""
+        \documentclass{article}
+        \begin{document}
+        \begin{table}
+        \begin{tabular}{ll}
+        \toprule
+        A & \shortstack{First\\Second} \\
+        \midrule
+        1 & 2 \\
+        \bottomrule
+        \end{tabular}
+        \end{table}
+        \end{document}
+        """
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "stacked.docx"
+            document = latex_to_docx(source, output=output)
+        tables = document.tables
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0].rows), 2)
+        header = [cell.text for cell in tables[0].rows[0].cells]
+        self.assertEqual(len(header), 2)
+        self.assertIn("First", header[1])
+        self.assertIn("Second", header[1])
 
     def test_starred_display_does_not_shift_next_equation_number(self) -> None:
         source = r"""
