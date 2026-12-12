@@ -544,7 +544,8 @@ selector that starts with `/`; read the artifact id from
   touches; there is no streaming or remote payload fetching, and an external
   archived asset is not fetched.
 - Inspection checks decoded selector keys on the result and its upstream
-  references. It refuses values, keys or producer metadata containing recognized
+  data references. It checks selectors belonging to other resource kinds as opaque
+  text. It refuses values, keys or producer metadata containing recognized
   machine paths with `data.inspection_private`. JSON pointer selectors appear
   in inspection records as URI fragments, for example `#/mean`.
 - `register_format` is per process.

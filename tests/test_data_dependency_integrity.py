@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from docforge.contracts import Binding, digest_bytes
 
 from docforge.data import (
     DataError, DataResolver, candidate_lock, impact, read_registry, recorded_run, trace, verify_lock,
@@ -79,6 +81,16 @@ def test_inspection_checks_decoded_pointer_keys(tmp_path: Path) -> None:
     with pytest.raises(DataError) as caught:
         point.to_inspection()
     assert caught.value.code == "data.inspection_private" and private not in str(caught.value)
+
+
+def test_inspection_preserves_opaque_upstream_figure_selector(tmp_path: Path) -> None:
+    with recorded_run(tmp_path, id="capture") as run:
+        run.write_json("point", "point.json", 7)
+    registry = read_registry(tmp_path)
+    point = DataResolver(tmp_path, registry, candidate_lock(tmp_path, registry)).resolve("data:point")
+    upstream = Binding("source", "figure:diagram#row[axis]", digest_bytes(b"scene"))
+    point = replace(point, receipt=replace(point.receipt, inputs=(upstream,)))
+    assert point.to_inspection()["upstream"] == [upstream.to_dict()]
 
 
 @pytest.mark.parametrize(("name", "role"), [("observations.txt", "input"), ("analysis.py", "code")])
