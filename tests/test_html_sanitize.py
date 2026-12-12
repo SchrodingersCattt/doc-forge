@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
+
+import base64
 import hashlib
 import re
 
@@ -20,7 +23,8 @@ from docforge.html import (
 from docforge.html.assets import INSPECTOR_JS
 from docforge.semantic import BlockNode, InlineNode, SemanticDocument, text_node
 
-PNG = "data:image/png;base64,iVBORw0KGgo="
+PNG_BYTES = (Path(__file__).parent / "fixtures" / "html" / "dot.png").read_bytes()
+PNG = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode("ascii")
 
 
 def parse(text: str):

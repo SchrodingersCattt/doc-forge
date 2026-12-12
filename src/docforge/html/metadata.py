@@ -117,6 +117,7 @@ def _check_integer_range(value: Any, path: str) -> None:
 
 
 def _check_entry(section: str, key: str, entry: Any) -> None:
+    ref: ResourceRef | None = None
     try:
         if section == SECTION_OCCURRENCES:
             OccurrenceId.parse(key)
@@ -132,6 +133,8 @@ def _check_entry(section: str, key: str, entry: Any) -> None:
         raise ValueError(
             f"inspection {section} entry {key!r} has state {entry['state']!r}; expected one of {', '.join(STATES)}"
         )
+    if ref is not None and ref.version and "version" in entry and entry["version"] != ref.version:
+        raise ValueError(f"inspection {section} entry {key!r} version disagrees with the pinned version in its key")
     if "upstream" in entry:
         upstream = entry["upstream"]
         if not isinstance(upstream, list):

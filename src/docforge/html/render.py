@@ -43,7 +43,7 @@ from ..pipeline.models import Diagnostic
 from ..semantic import BlockNode, InlineNode, SemanticDocument
 from .assets import BASE_CSS, INSPECTOR_JS, THEME_CSS
 from .markup import SVG, Element, el, serialize_document
-from .media import embed_image
+from .media import embed_image, verify_raster_data_url
 from .metadata import SECTION_OCCURRENCES, build_metadata, is_path_text, metadata_entries, resolve_state, stated_states
 from .sanitize import check_image_path, check_link, css_external_reference, sanitize_fragment, script_json
 
@@ -879,20 +879,41 @@ def _is_table_caption(block: BlockNode) -> bool:
     return block.kind == "caption" and block.attr("kind") == "table"
 
 
-def panel_matches_figure(figure: ResourceRef, ref_text: str | None) -> bool:
-    """Check a fragment panel against the enclosing pinned figure before it is shown."""
+def figure_ref_matches(pinned: ResourceRef, actual: ResourceRef) -> bool:
+    """Whether a whole figure, panel or series identifies a part of the pinned figure."""
 
-    if ref_text is None:
-        return True
-    try:
-        ref = ResourceRef.parse(ref_text)
-    except ValueError:
-        return True  # The handle validator reports the malformed reference.
-    if ref.kind != "figure" or not ref.part:
-        return True
-    return ref.id == figure.id and ref.version == figure.version and (
-        not figure.part or ref.part == figure.part or ref.part.startswith(figure.part + "/")
+    return actual.id == pinned.id and actual.version == pinned.version and (
+        not pinned.part or actual.part == pinned.part or actual.part.startswith(pinned.part + "/")
     )
+
+
+def _check_fragment_content(page: _Page, root: Element, where: str, pinned: ResourceRef | None) -> bool:
+    """Verify identities and raster images before attaching any fragment content or handles."""
+
+    valid = True
+    for element in root.iter():
+        ref_text = element.attrs.get(ATTR_REF, "")
+        if pinned is not None and ref_text.startswith("figure:"):
+            try:
+                ref = ResourceRef.parse(ref_text)
+            except ValueError:
+                pass  # The handle validator reports malformed references.
+            else:
+                if not figure_ref_matches(pinned, ref):
+                    page.add(
+                        "error", "html.figure_fragment_mismatch",
+                        f"{where}: fragment reference {ref.without_selector()} disagrees with pinned figure "
+                        f"{pinned.without_selector()}; the fragment was not written",
+                    )
+                    valid = False
+        image = element.attrs.get("href", "") if element.tag == "image" else ""
+        if image.startswith("data:"):
+            try:
+                verify_raster_data_url(image)
+            except ValueError as error:
+                page.add("error", "html.image_unavailable", f"{where}: {error}; the fragment was not written")
+                valid = False
+    return valid
 
 
 def embed_fragment(
@@ -910,14 +931,8 @@ def embed_fragment(
     if result.root is None:
         page.add("error", "html.fragment_rejected", f"{where}: the fragment was not embedded: {result.error}")
         return None
-    if pinned is not None:
-        for element in result.root.iter():
-            if not panel_matches_figure(pinned, element.attrs.get(ATTR_REF)):
-                page.add(
-                    "error", "html.figure_fragment_mismatch",
-                    f"{where}: a panel does not identify the pinned figure {pinned.without_selector()}; the fragment was not written",
-                )
-                return None
+    if not _check_fragment_content(page, result.root, where, pinned):
+        return None
     for element in result.root.iter():
         ref = element.attrs.pop(ATTR_REF, None)
         occurrence = element.attrs.pop(ATTR_OCCURRENCE, "")

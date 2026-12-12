@@ -67,7 +67,8 @@ assert check_html_contract("site/main.html").ok
   replaced by `-` (`document_id_from_name`). The page records the source
   reader's digest and embeds local PNG, JPEG and GIF images from the source
   directory. If the reader supplied an image digest, docforge verifies
-  the image bytes against it before embedding.
+  the image bytes against it before embedding. Every supplied raster frame
+  must decode successfully.
 - `write_html(result, output, *, force=False) -> HtmlWriteResult` publishes
   the page and a `.sha256` sidecar (`page.html` gives `page.sha256`, one
   line `<hex>  page.html`). It refuses (`VerificationError`) a result with
@@ -201,7 +202,9 @@ The `df-metadata` element holds one JSON object:
 
 Entries in `resources`, `occurrences` and `relations` are objects. Their
 `state`, when present, is one of the four states; `upstream`, when present,
-is a list of reference texts. Other entry keys are carried unchanged; the
+is a list of reference texts. In a resource or relation entry with a pinned
+key, an explicit `version` must equal the digest in that key. Other entry
+keys are carried unchanged. The
 inspector shows them, with readable labels for `value`, `display`, `unit`,
 `uncertainty`, `version`, `operation`, `parameters`, `evidence`, `scope`,
 `assumptions`, `evidence_refs`, `limitations`, `record` (the plot-data
@@ -274,12 +277,15 @@ codes:
 - `html.contract.unverified_state`: a handle's displayed state must agree
   with the state rules above. A handle without a resource entry shows
   `unknown`.
-- `html.contract.figure_fragment_mismatch`: panels inside a pinned figure
-  must identify its figure version.
+- `html.contract.figure_fragment_mismatch`: whole-figure, panel and series
+  references inside a pinned figure must identify that version of the
+  enclosing figure or its selected part.
 - `html.contract.inspector`: the trusted executable inspector is present
   once, after the metadata and the panel controls it needs at startup.
-- `html.contract.image`: a relative image URL is portable and, for file
-  checks and publication, resolves to a file inside the page directory.
+- `html.contract.image`: raster data URLs decode with the declared image
+  type. For file checks and publication, a relative image must resolve
+  inside the page directory. Local PNG, JPEG and GIF files must decode and
+  match their filename extension.
 - `html.contract.active_content`: no `script src`, no script type other than
   JSON or classic, no event-handler or `style` attribute, no `iframe`,
   `object`, `embed`, `link`, `base`, `form`, `foreignObject`, animation or
@@ -313,7 +319,7 @@ refuses `script`/`style` text containing `</script`, `</style` or `<!--`.
   directory as the asset root. With no asset root, `render_document` writes
   percent-encoded URLs relative to the page. Absolute, `..` and scheme
   paths give `html.image_path_rejected`. When embedding, missing files,
-  unsupported raster signatures and digest mismatches give
+  unsupported or undecodable raster data and digest mismatches give
   `html.image_unavailable` and block publication.
 - Fragments (`fragments=` and `render_resource_page`): parsed with lxml as
   XML without DTD loading, network or entity expansion; a fragment that
@@ -335,8 +341,10 @@ refuses `script`/`style` text containing `</script`, `</style` or `<!--`.
   reported.
 - A pinned figure uses the fragment keyed by its full reference or that
   reference with only the selector removed. The exact versioned key binds
-  a fragment without panel handles. Embedded and standalone fragments
-  with panel handles must use the same figure id and version. Missing or
+  a fragment without figure handles. A whole-figure, panel or series
+  reference in an embedded or standalone fragment must use the same figure
+  id and version. A selected part can contain references to itself and
+  its descendants. Missing or
   conflicting fragment identity gives `html.figure_fragment_missing` or
   `html.figure_fragment_mismatch` and blocks publication. Unpinned figures
   can also use a fragment keyed by the block's resource id.
@@ -390,8 +398,9 @@ These may change without a new contract version:
   navigation and Escape in a DOM fixture. Relative images depend on
   the browser's handling of `img-src 'self'` under `file:` URLs. Pages
   generated from Markdown or LaTeX use embedded raster image data.
-- The checker uses lxml's HTML parser. Raster embedding checks the file
-  signature and any digest supplied by the reader.
+- The checker uses lxml's HTML parser. Raster validation uses Pillow to
+  verify the container and decode all frames. Source-based embedding also
+  checks any digest supplied by the reader.
 - Math is TeX text, cross-references show label keys, citations show keys.
 - Path detection in metadata is a pattern match (see above), not a proof
   that no private path is present. Document text is not searched.
