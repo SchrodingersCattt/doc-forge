@@ -25,10 +25,6 @@ CITATIONS_SCHEMA = "docforge.compile.citations.v1"
 
 _SIDECAR_OPTIONS = ("manifest_dir", "sidecar_dir", "checksum_path")
 _NO_LOSS_REPORT = "the renderer does not measure fidelity losses, so none are reported"
-_IMPLICIT_FILES = (
-    "files the sources pull in (images, included fragments) are pinned only when the target lists them "
-    "under source.resources"
-)
 
 
 def _check_markdown_docx(config: MarkdownDocxConfig) -> None:
@@ -129,7 +125,7 @@ MARKDOWN_DOCX = Backend(
     build=build_markdown_docx,
     check=_check_markdown_docx,
     citations=_writes_citations,
-    limitations=(_NO_LOSS_REPORT, _IMPLICIT_FILES),
+    limitations=(_NO_LOSS_REPORT,),
 )
 
 TEX_DOCX = Backend(
@@ -140,7 +136,6 @@ TEX_DOCX = Backend(
     build=build_tex_docx,
     limitations=(
         _NO_LOSS_REPORT,
-        _IMPLICIT_FILES,
         "citation numbers are computed inside one render; no citation map is handed to or from another target",
     ),
 )

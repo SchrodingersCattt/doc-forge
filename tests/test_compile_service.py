@@ -330,3 +330,157 @@ def test_compile_stage_kind_is_reserved(tmp_path: Path) -> None:
         compile_targets(root, _spec(), BuildRequest(targets=("note",)), output_dir=tmp_path / "out", registry=registry)
     with pytest.raises(ValueError, match="run id"):
         compile_targets(root, _spec(), BuildRequest(targets=("note",)), output_dir=tmp_path / "out", run_id="../x")
+
+
+def test_effective_tex_companion_is_pinned(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    for name, text in (("main", "Main text."), ("alpha", "Original."), ("beta", "Actual.")):
+        (root / f"{name}.tex").write_text(
+            "\\begin{document}\n" + text + "\n\\end{document}\n", encoding="utf-8",
+        )
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "note", "source": {"format": "latex", "main": "main.tex", "si": "alpha.tex"},
+                       "outputs": ["docx"]}],
+        "policy": {"compile": {"permitted_overrides": ["si", "target"]}},
+    }
+    request = BuildRequest(strict=True, overrides={"si": "beta.tex", "target": "si"})
+    plan = plan_build(spec, request, workspace=root)
+    assert {pin.path for pin in plan.snapshot.pins if pin.path} == {"main.tex", "beta.tex"}
+    (root / "beta.tex").write_text("\\begin{document}\nChanged.\n\\end{document}\n", encoding="utf-8")
+    assert plan_build(spec, request, workspace=root).snapshot.digest != plan.snapshot.digest
+    old = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert not old.success
+    assert [(item.code, item.details.get("path")) for item in old.pipeline.diagnostics] == [
+        ("compile.input_changed", "beta.tex"),
+    ]
+    good = compile_targets(root, spec, request, output_dir=tmp_path / "out")
+    assert good.success, good.pipeline.report
+    assert b"Changed." in _part(tmp_path / "out" / "note.docx")
+
+
+def test_resource_added_after_planning_blocks_old_release(tmp_path: Path) -> None:
+    from PIL import Image
+
+    root = _workspace(tmp_path / "ws")
+    figures = root / "figures"
+    figures.mkdir()
+    (figures / "labels.txt").write_text("Labels.", encoding="utf-8")
+    (root / "text" / "body.md").write_text("# Results\n\n![Marker](../figures/mark.png)\n", encoding="utf-8")
+    spec = _spec()
+    spec["documents"][0]["source"]["resources"] = ["figures/labels.txt", "figures"]
+    request = BuildRequest(targets=("note",), strict=True)
+    plan = plan_build(spec, request, workspace=root)
+    Image.new("RGB", (8, 8), color="red").save(figures / "mark.png")
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert not result.success
+    assert any(
+        item.code == "compile.resources_changed" and item.details["added"] == ["figures/mark.png"]
+        for item in result.pipeline.diagnostics
+    )
+    assert not (tmp_path / "out").exists()
+    fresh = plan_build(spec, request, workspace=root)
+    assert fresh.snapshot.digest != plan.snapshot.digest
+    assert {pin.path for pin in fresh.snapshot.pins if pin.role == "implicit-resource"} == {"figures/mark.png"}
+    result = run_plan(fresh, root, output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    assert _part(tmp_path / "out" / "note.docx", "word/media/image1.png")
+
+
+def test_implicit_tex_include_is_pinned(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    (root / "main.tex").write_text(
+        "\\begin{document}\n\\input{paragraph}\n\\end{document}\n", encoding="utf-8",
+    )
+    (root / "paragraph.tex").write_text("Included text.\n", encoding="utf-8")
+    spec = {"schema": "docforge.pipeline.v1",
+            "documents": [{"id": "note", "source": {"format": "latex", "main": "main.tex"}, "outputs": ["docx"]}]}
+    request = BuildRequest(strict=True)
+    plan = plan_build(spec, request, workspace=root)
+    assert {pin.path for pin in plan.snapshot.pins if pin.role == "implicit-resource"} == {"paragraph.tex"}
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    assert b"Included text." in _part(tmp_path / "out" / "note.docx")
+
+
+def test_file_declaration_change_blocks_plan_and_changes_snapshot(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    request = BuildRequest(targets=("note",), strict=True)
+    plan = plan_build(load_spec(root), request, workspace=root)
+    assert plan.snapshot.get("pipeline-spec", "file").path == "docforge.pipeline.json"
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    before = _tree(tmp_path / "out")
+    spec = _spec()
+    spec["release"] = {"required_artifacts": ["a-new-required-output"]}
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    fresh = plan_build(load_spec(root), request, workspace=root)
+    assert fresh.snapshot.digest != plan.snapshot.digest
+    assert fresh.snapshot.get("pipeline-spec", "declaration") == plan_build(
+        spec, request, workspace=root,
+    ).snapshot.get("pipeline-spec", "declaration")
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert not result.success
+    assert any(item.code == "compile.spec_changed" for item in result.pipeline.diagnostics)
+    assert _tree(tmp_path / "out") == before
+    result = run_plan(fresh, root, output_dir=tmp_path / "out")
+    assert any(item.code == "pipeline.required_artifact_missing" for item in result.pipeline.diagnostics)
+    assert _tree(tmp_path / "out") == before
+
+
+def test_missing_promised_output_preserves_previous_publication(tmp_path: Path) -> None:
+    from dataclasses import dataclass
+
+    from docforge.compile import Backend, BackendResult, register_backend, unregister_backend
+    from docforge.contracts import CapabilityReport
+
+    @dataclass(frozen=True)
+    class PreviewConfig:
+        pass
+
+    failure = ""
+
+    def build(context):
+        artifacts = []
+        if failure != "primary":
+            context.output.write_text("Preview.\n", encoding="utf-8")
+            artifacts.append(context.output_artifact("text/plain"))
+        if failure != "citations":
+            context.citations_output.write_text("{}\n", encoding="utf-8")
+            artifacts.append(context.citations_artifact())
+        return BackendResult(tuple(artifacts), CapabilityReport("markdown-preview"))
+
+    root = _workspace(tmp_path / "ws")
+    spec = _spec()
+    spec["documents"][0]["outputs"] = ["preview"]
+    request = BuildRequest(targets=("note",), strict=True)
+    output = tmp_path / "out"
+    register_backend(Backend("markdown-preview", ("markdown",), "preview", PreviewConfig, build,
+                             citations=lambda config: True))
+    try:
+        result = compile_targets(root, spec, request, output_dir=output)
+        assert result.success, result.pipeline.report
+        before = _tree(output)
+        for failure, expected in (("primary", "note.preview"), ("citations", "note.citations")):
+            result = compile_targets(root, spec, request, output_dir=output)
+            assert not result.success
+            assert [(item.code, item.details.get("artifact")) for item in result.pipeline.diagnostics] == [
+                ("compile.required_output_missing", expected),
+            ]
+            assert _tree(output) == before
+    finally:
+        unregister_backend("markdown-preview")
+
+
+def test_compile_cli_preserves_builtin_pipeline_registrations(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    spec = _spec()
+    spec["stages"] = [{
+        "id": "copy", "kind": "copy-artifact", "produces": ["note-copy"],
+        "parameters": {"source": "text/body.md", "artifact_id": "note-copy", "role": "copy", "output": "copy.md"},
+    }]
+    spec["gates"] = [{"id": "document", "kind": "artifact-presence", "parameters": {"required": ["note.docx"]}}]
+    spec["validators"] = [{"id": "preserved", "kind": "artifact-presence", "parameters": {"artifacts": ["note-copy"]}}]
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert main(["compile", "note", "--workspace", str(root), "--strict"]) == 0
+    assert (root / "dist" / "copy.md").read_text(encoding="utf-8") == BODY
