@@ -59,7 +59,15 @@ share a caption across panels, use one mixed-panel saved figure. To give each
 graphic a caption, use separate figure environments. A draft preview of a
 multi-graphic environment displays its first image and reports a warning.
 A scientific target uses one canonical source. For a TeX supplement, declare
-its primary TeX file as its own document source. The local CLI resolves saved
+its primary TeX file as its own document source. Literal local `\input{file}`
+and `\include{file}` commands expand relative to the containing TeX file before
+bindings and figures are resolved. Graphics keep the primary source's native
+search paths. Use workspace-relative paths and literal filenames. Missing files,
+include cycles and unsupported include syntax block publication and produce
+draft diagnostics. The manifest and HTML distinguish the canonical file digest
+from the source revision that also binds all included file bytes.
+
+The local CLI resolves saved
 plots and raster assets. Python callers may pass explicit scene providers with
 `figure_providers` to `compile_targets` or `preview`, using the same provider
 objects as standalone figure export.
@@ -113,7 +121,11 @@ scratch space. The accepted lock, registry, source files and receipts remain
 read-only. Keep project inputs outside the publication directory and its
 `.previous` backup. The compiler also checks existing Markdown images, TeX
 includes, graphics and listings, and input paths named in Markdown and TeX
-backend profiles for documents outside the requested build. Use
+backend profiles for documents outside the requested build. It also reads saved
+figure specs and registered receipts to protect panel assets, provider inputs,
+producer code and unregistered inputs, including files declared by upstream
+producers. This preflight reads declarations without running other targets or
+requiring their data payloads to be available. Use
 `source.resources` to declare additional inputs consumed by project-specific
 stages. A publication directory may share a parent with project inputs. Each
 output reports the same snapshot digest along with its own capabilities and

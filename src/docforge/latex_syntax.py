@@ -13,8 +13,31 @@ without pulling in python-docx.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import MappingProxyType
+
+
+_TEX_INPUT_TOKEN = re.compile(
+    r"(?P<literal>(?<!\\)%[^\r\n]*"
+    r"|(?<!\\)\\begin\{(?P<env>verbatim\*?|lstlisting)\}[\s\S]*?(?:\\end\{(?P=env)\}|\Z)"
+    r"|(?<!\\)\\verb\*?(?P<delimiter>[^A-Za-z0-9\s])(?:(?!(?P=delimiter))[^\r\n])*(?P=delimiter))"
+    r"|(?<!\\)\\(?:input|include)(?![A-Za-z])(?:\{(?P<name>[^{}]+)\})?"
+)
+
+
+def substitute_tex_inputs(text: str, include: Callable[[str, str], str]) -> str:
+    """Visit literal native include commands and report unsupported spellings to the caller."""
+    def replace(match: re.Match[str]) -> str:
+        original = match[0]
+        if match["literal"] is not None:
+            return original
+        name = (match["name"] or "").strip()
+        if name and not name.endswith(".tex"):
+            name += ".tex"
+        return include(name, original)
+
+    return _TEX_INPUT_TOKEN.sub(replace, text)
 
 
 @dataclass(frozen=True)
@@ -143,5 +166,6 @@ __all__ = [
     "citation_pattern",
     "parse_column_alignments",
     "split_citation_keys",
+    "substitute_tex_inputs",
     "unsupported_citation_commands",
 ]

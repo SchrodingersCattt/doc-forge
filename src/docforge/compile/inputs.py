@@ -5,19 +5,19 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, cast
 
 from ..contracts import InputPin, digest_file, portable_path
+from ..latex_syntax import substitute_tex_inputs
 from ..pipeline.models import confined_path
 from .config import MarkdownDocxConfig, TexDocxConfig
 from .source import DocumentSource, PlanningError
 
 
-_TEX_INCLUDE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
 _TEX_GRAPHIC = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
 _TEX_LISTING = re.compile(r"\\lstinputlisting(?:\[.*?\])?\s*\{([^}]+)\}", re.DOTALL)
 # These are the raw options exposed by the built-in configs' input_files().
@@ -163,6 +163,45 @@ def tex_graphic_paths(
     return tuple(paths)
 
 
+def expand_confined_tex(
+    root: Path, source: Path, read: Callable[[Path], str], *, declared_only: bool = False,
+    report: Callable[[str], None] | None = None,
+) -> str:
+    """Expand confined fragments using the native literal include syntax."""
+    resolve = _existing_resource if declared_only else _local
+    seen: set[Path] = set()
+
+    def problem(code: str, original: str) -> str:
+        if report is not None:
+            report(code)
+            return " "
+        return original
+
+    def expand(path: Path, active: frozenset[Path]) -> str:
+        def include(name: str, original: str) -> str:
+            if not name or (report is not None and any(char in name for char in "\\%#{}$~^")):
+                return problem("unsupported", original)
+            fragment = resolve(root, path.parent, name)
+            if fragment is None or not fragment.is_file():
+                return problem("missing", original)
+            if fragment in active:
+                return problem("cycle", original)
+            if report is None and fragment in seen:
+                return original
+            seen.add(fragment)
+            return expand(fragment, active | {fragment})
+
+        try:
+            text = read(path)
+        except (OSError, UnicodeError):
+            if not declared_only:
+                raise
+            return ""
+        return substitute_tex_inputs(text, include)
+
+    return expand(source, frozenset({source}) if report is not None else frozenset())
+
+
 def _tex_files(root: Path, source: DocumentSource, config: TexDocxConfig, *, declared_only: bool = False) -> set[Path]:
     from ..tex.converter import _strip_latex_comments
 
@@ -178,31 +217,16 @@ def _tex_files(root: Path, source: DocumentSource, config: TexDocxConfig, *, dec
         figure_root = main.parent
         resolve = _local
 
-    def expand(path: Path, seen: set[Path]) -> str:
-        def include(match: re.Match[str]) -> str:
-            name = match[1].strip()
-            fragment = resolve(root, path.parent, name if name.endswith(".tex") else f"{name}.tex")
-            if fragment is None or fragment in seen or not fragment.is_file():
-                return match[0]
-            seen.add(fragment)
-            found.add(fragment)
-            return expand(fragment, seen)
-
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            if not declared_only:
-                raise
-            return ""
-        if declared_only:
-            text = _strip_latex_comments(text)
-        return _TEX_INCLUDE.sub(include, text)
-
     primary = si if config.target == "si" else main
     for path in (main, si):
         if path is None:
             continue
-        expanded = expand(path, set())
+        def read_fragment(fragment: Path) -> str:
+            if fragment != path:
+                found.add(fragment)
+            return fragment.read_text(encoding="utf-8")
+
+        expanded = expand_confined_tex(root, path, read_fragment, declared_only=declared_only)
         if not declared_only and path != primary:
             continue
         text = _strip_latex_comments(expanded)

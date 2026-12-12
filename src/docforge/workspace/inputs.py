@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..contracts import InputPin, digest_file, digest_json, parse_ref, read_receipt
-from ..data import DataRegistry
+from ..contracts import InputPin, Receipt, digest_file, digest_json, parse_ref, read_receipt
+from ..data import DataRegistry, load_registry
+from ..data.observe import declared_local_files
 from ..pipeline.models import Diagnostic, confined_path
+from .policy import ScientificPolicy
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,63 @@ def _digest(root: Path, path: str, directory: bool) -> str | None:
     })
 
 
+def registry_paths(registry: DataRegistry) -> set[str]:
+    return {path for artifact in registry.artifacts for path in (artifact.path, artifact.receipt) if path}
+
+
+def _data_receipt(root: Path, path: str) -> Receipt | None:
+    try:
+        if confined_path(root, path, allow_missing=False).is_file():
+            return read_receipt(root, path)
+    except (OSError, ValueError, RecursionError):
+        return None  # The data resolver diagnoses the unavailable or invalid receipt when used.
+    return None
+
+
+def _producer_files(receipt: Receipt) -> tuple[tuple[str, int, str], ...]:
+    try:
+        pins = declared_local_files(receipt)
+    except ValueError:
+        return ()
+    return tuple(
+        (category, index, path)
+        for role, category in (("code", "code"), ("input", "unregistered_inputs"))
+        for index, path in enumerate((pin.path for pin in pins if pin.role == role), start=1)
+    )
+
+
+def declared_scientific_paths(root: Path, settings: ScientificPolicy) -> set[str]:
+    """Find protected files from declarations without resolving any unselected resource."""
+    from ..figures import load_figure
+
+    figure_paths = {path for target in settings.targets.values() for path in target.figures.values()}
+    files = set(figure_paths)
+    for path in figure_paths:
+        try:
+            location = confined_path(root, path, allow_missing=False)
+            if not location.is_file():
+                continue
+            figure = load_figure(location)
+        except (OSError, ValueError, RecursionError):
+            continue
+        files.update(relative for panel in figure.panels for relative in panel.input_files().values())
+
+    try:
+        if not confined_path(root, settings.registry, allow_missing=False).is_file():
+            return files
+        registry = load_registry(root, settings.registry)
+    except (OSError, ValueError, RuntimeError):
+        return files  # The compile plan still holds the initial paths and verifies the registry pin.
+    files.update(registry_paths(registry))
+    # The registry already enumerates the transitive registered inputs, so a
+    # single pass covers each receipt without reading payloads or resolving the lock.
+    receipt_paths = {artifact.receipt for artifact in registry.artifacts if artifact.receipt}
+    for path in receipt_paths:
+        if (receipt := _data_receipt(root, path)) is not None:
+            files.update(relative for _, _, relative in _producer_files(receipt))
+    return files
+
+
 class WorkspaceInputs:
     def __init__(self, root: Path, registry: DataRegistry) -> None:
         self.root = root
@@ -63,21 +122,15 @@ class WorkspaceInputs:
         if not artifact.receipt:
             return
         self.add(f"data-receipt.{id}", artifact.receipt)
-        try:
-            receipt = read_receipt(self.root, artifact.receipt)
-        except (OSError, ValueError):
-            return  # The data resolver diagnoses the unavailable or invalid receipt.
+        receipt = _data_receipt(self.root, artifact.receipt)
+        if receipt is None:
+            return
         for binding in receipt.inputs:
             ref = parse_ref(binding.ref)
             if ref.kind == "data":
                 self.data(ref.id)
-        if receipt.actor.id == "docforge.data.recorded_run" and receipt.evidence == "recorded":
-            for category in ("code", "unregistered_inputs"):
-                paths = receipt.parameters.get(category, {})
-                if not isinstance(paths, dict):
-                    continue
-                for index, relative in enumerate(sorted(paths), start=1):
-                    self.add(f"{category}.{id}.{index}", relative)
+        for category, index, relative in _producer_files(receipt):
+            self.add(f"{category}.{id}.{index}", relative)
 
     def verify(self) -> tuple[Diagnostic, ...]:
         return verify_files(self.root, tuple(self.files.values()))

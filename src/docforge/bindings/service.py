@@ -396,6 +396,7 @@ def read_bound_source(
     source: Path | str, *, document_id: str, resolver: DataResolver, strict: bool = True,
     required: Iterable[OccurrenceId | str] = (), exemptions: Iterable[Receipt] = (),
     authorize: Callable[[ResourceRef], bool] | None = None,
+    _source_revision: Digest | None = None,
 ) -> BindingResult:
     """Resolve this document's explicit scalar occurrences against the caller's data snapshot.
 
@@ -409,7 +410,7 @@ def read_bound_source(
     if fmt is None:
         raise ValueError("bindings require a Markdown (.md, .markdown) or LaTeX (.tex) source")
     payload = path.read_bytes()
-    revision = digest_bytes(payload)
+    revision = parse_digest(_source_revision) if _source_revision is not None else digest_bytes(payload)
     text = payload.decode("utf-8-sig")
     required_ids = {_occurrence(item, document_id) for item in required}
     approved, diagnostics = _approved_exemptions(exemptions, document_id, revision, required_ids)

@@ -95,6 +95,8 @@ def build_html(context: BuildContext) -> BackendResult:
 
     projection = _projection(context)
     metadata = {**projection.inspection, "snapshot": context.snapshot.digest}
+    if projection.canonical_revision:
+        metadata["canonical_source_revision"] = projection.canonical_revision
     html = render_document(
         _apply_citation_map(projection.document, context, projection.citation_format),
         document_id=context.target, inspection=metadata,

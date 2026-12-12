@@ -201,7 +201,7 @@ def resolve_figure(
             pins.append(InputPin("plot-version", panel.id, ResourceRef.parse(rendered.source.ref).version))
             bindings.append(rendered.source)
         elif panel.kind == "asset":
-            original = _read(root, panel.path, f"panel {panel.id}")
+            original = _read(root, panel.input_files()["asset"], f"panel {panel.id}")
             digest = digest_bytes(original)
             source = ResourceRef("figure", spec.id, part=f"{panel.id}/asset", version=digest)
             pins.append(InputPin("panel-asset", panel.id, digest))
@@ -213,7 +213,7 @@ def resolve_figure(
             if not isinstance(provider, FigureProvider) or provider.id != panel.provider:
                 raise ValueError(f"panel {panel.id} requires explicit provider {panel.provider!r}")
             inputs = {}
-            for name, filepath in sorted(panel.inputs.items()):
+            for name, filepath in sorted(panel.input_files().items()):
                 inputs[name] = _read(root, filepath, f"panel {panel.id} input {name}")
                 digest = digest_bytes(inputs[name])
                 source = ResourceRef("figure", spec.id, part=f"{panel.id}/{name}", version=digest)

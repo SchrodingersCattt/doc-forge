@@ -41,7 +41,8 @@ def _is_recorded_run(receipt: Receipt) -> bool:
     return receipt.evidence == "recorded" and receipt.actor.type == "tool" and receipt.actor.id == RECORDED_RUN_ACTOR
 
 
-def _local_file_pins(receipt: Receipt) -> tuple[LocalFilePin, ...]:
+def declared_local_files(receipt: Receipt) -> tuple[LocalFilePin, ...]:
+    """Read the local file declarations from a recorded-run receipt without opening the files."""
     if not _is_recorded_run(receipt):
         return ()
     pins = []
@@ -155,7 +156,7 @@ def observe(workspace: str | os.PathLike[str], artifact: DataArtifact, *, parse:
             )
             return Observation(artifact, "corrupt", error=error, **base)
     try:
-        local_files = _local_file_pins(receipt) if receipt is not None else ()
+        local_files = declared_local_files(receipt) if receipt is not None else ()
     except ValueError as exc:
         error = DataError(
             "data.receipt_invalid", f"{label}: receipt has invalid declared inputs: {exc}", artifact=artifact.id,

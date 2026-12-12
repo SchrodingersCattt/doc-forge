@@ -350,6 +350,9 @@ def run_plan(
 
 def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path | str | None, run_id: str) -> None:
     """Protect inputs from the runner's whole-directory replacement operations."""
+    from ..workspace.inputs import declared_scientific_paths
+    from ..workspace.policy import ScientificPolicy
+
     scientific = plan.scientific
     assert scientific is not None
     workspace = workspace.resolve()
@@ -362,6 +365,7 @@ def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path 
     directories = {pin.path for pin in scientific.files if pin.directory}
     files.update(pin.path for pin in scientific.files if not pin.directory)
     files.update(scientific.protected_paths)
+    files.update(declared_scientific_paths(workspace, ScientificPolicy.from_spec(plan.pipeline)))
     settings = CompileSettings.from_policy(
         plan.pipeline.policy.get("compile"), documents=(document.id for document in plan.pipeline.documents),
     )

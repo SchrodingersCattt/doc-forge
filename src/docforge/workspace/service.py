@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping
 from ..arguments import ArgumentGraph, annotate_document, check_arguments, load_graph, to_usage_records
 from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
-from ..compile.inputs import implicit_files, materialized_inputs, tex_graphic_paths
+from ..compile.inputs import expand_confined_tex, implicit_files, materialized_inputs, tex_graphic_paths
 from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
 from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
@@ -22,7 +22,7 @@ from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, 
 from ..pipeline.runner import Registry
 from ..semantic import BlockNode, SemanticDocument
 from .audit import MAPPING_MISMATCH, _workspace_audit
-from .inputs import FilePin, WorkspaceInputs, verify_files
+from .inputs import FilePin, WorkspaceInputs, registry_paths, verify_files
 from .inspection import public_inspection
 from .policy import ScientificPolicy, TargetPolicy
 
@@ -87,6 +87,7 @@ class DocumentProjection:
     figures: tuple[FigureProjection, ...]
     usage: tuple[Mapping[str, Any], ...]
     citation_format: str = "bracket"
+    canonical_revision: str | None = None
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -96,6 +97,7 @@ class DocumentProjection:
     def digest(self) -> str:
         return digest_json({
             "source_revision": self.revision, "resolved_source": digest_bytes(self.text.encode("utf-8")),
+            **({"canonical_source_revision": self.canonical_revision} if self.canonical_revision else {}),
             "document": self.document.semantic_hash(),
             "assets": {asset.path: {"sha256": digest_bytes(asset.payload), "size_emu": asset.size} for asset in self.assets},
             "figures": {figure.ref: figure.receipt.get("digest") for figure in self.figures},
@@ -178,6 +180,7 @@ class WorkspacePlan:
         projection = self.targets[target]
         return {
             "source_revision": projection.revision,
+            **({"canonical_source_revision": projection.canonical_revision} if projection.canonical_revision else {}),
             "resolved_source": digest_bytes(projection.text.encode("utf-8")),
             "figures": [{"ref": figure.ref, "png": digest_bytes(figure.payload) if figure.payload is not None else None,
                          "receipt": figure.receipt,
@@ -211,10 +214,9 @@ def _figure(
     for panel in spec.panels:
         if panel.dataset:
             inputs.data(parse_ref(panel.dataset).id)
-        if panel.path:
-            inputs.add(f"figure-asset.{id}.{panel.id}", panel.path)
-        for name, relative in panel.inputs.items():
-            inputs.add(f"figure-scene.{id}.{panel.id}.{name}", relative)
+        for name, relative in panel.input_files().items():
+            identity = f"figure-asset.{id}.{panel.id}" if panel.kind == "asset" else f"figure-scene.{id}.{panel.id}.{name}"
+            inputs.add(identity, relative)
     resolved = resolve_figure(spec, workspace=inputs.root, lock=lock, registry=inputs.registry, providers=providers)
     ref = parse_ref(resolved.ref)
     if ref.id != id:
@@ -337,6 +339,49 @@ def _tex_assets(
     return authored_paths, tuple(assets.values())
 
 
+def _stage_tex_includes(
+    inputs: WorkspaceInputs, target: str, source: str, staged: Path, *, draft: bool,
+) -> tuple[str | None, str | None, tuple[Diagnostic, ...]]:
+    original = confined_path(inputs.root, source, allow_missing=False)
+    primary = staged.read_bytes()
+    fragments: dict[str, tuple[bytes, str]] = {}
+    problems: set[str] = set()
+
+    def read(path: Path) -> str:
+        if path == original:
+            payload = primary
+        else:
+            relative = path.relative_to(inputs.root).as_posix()
+            if relative not in fragments:
+                pin = inputs.add(f"tex-fragment.{target}.{len(fragments)}", relative)
+                payload = confined_path(inputs.root, relative, allow_missing=False).read_bytes()
+                digest = digest_bytes(payload)
+                if digest != pin.digest:
+                    raise ValueError(f"TeX fragment {relative!r} changed after its bytes were pinned")
+                fragments[relative] = (payload, digest)
+            payload = fragments[relative][0]
+        return payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+    expanded = expand_confined_tex(inputs.root, original, read, report=problems.add)
+    messages = {
+        "missing": "a TeX input file is missing; supply the referenced local .tex file",
+        "cycle": "a cycle in the TeX inputs prevents expansion; remove the cyclic include",
+        "unsupported": "use a literal \\input{file} or \\include{file} with a workspace-relative .tex path",
+    }
+    findings = tuple(
+        Diagnostic("warning" if draft else "error", f"workspace.tex_include_{code}",
+                   f"target {target}: {messages[code]}", details={"target": target})
+        for code in sorted(problems)
+    )
+    if fragments or problems:
+        staged.write_bytes(expanded.encode("utf-8"))
+    if not fragments:
+        return None, None, findings
+    canonical = digest_bytes(primary)
+    revision = digest_json({"source": canonical, "includes": {path: digest for path, (_, digest) in fragments.items()}})
+    return revision, canonical, findings
+
+
 def _prepare_document(
     inputs: WorkspaceInputs, build: PlannedBuild, policy: TargetPolicy, resolver: DataResolver,
     shared_figures: Mapping[str, FigureProjection], *, draft: bool,
@@ -374,16 +419,22 @@ def _prepare_document(
         inputs.add(f"binding-exemption.{build.target}.{index}", path)
         exemptions.append(read_receipt(inputs.root, path))
     declared_paths = {}
+    tex_revision = canonical_revision = None
+    include_findings = ()
     with materialized_inputs(inputs.root, build.pins) as scratch:
         for asset in staged:
             output = confined_path(scratch, asset.path)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(asset.payload)
         staged_source = confined_path(scratch, source, allow_missing=False)
+        if build.source.format == "latex":
+            tex_revision, canonical_revision, include_findings = _stage_tex_includes(
+                inputs, build.target, source, staged_source, draft=draft,
+            )
         result = read_bound_source(
             staged_source, document_id=build.target,
             resolver=_StagedSourceResolver(scratch, resolver), strict=resolver.mode == "pinned", required=policy.required,
-            exemptions=exemptions, authorize=authorize,
+            exemptions=exemptions, authorize=authorize, _source_revision=tex_revision,
         )
 
         if build.source.format == "markdown" and any(figure.payload is None for figure in figures.values()):
@@ -395,7 +446,7 @@ def _prepare_document(
                 declared_paths.update(zip(semantic_images, parsed_images))
 
     authored_paths = {}
-    diagnostics = result.diagnostics
+    diagnostics = (*include_findings, *result.diagnostics)
     if build.source.format == "latex":
         from ..adapters.latex import MULTIPLE_FIGURE_GRAPHICS
 
@@ -430,7 +481,7 @@ def _prepare_document(
     return (
         DocumentProjection(build.target, source, result.resolved_source, result.source_revision, document,
                            tuple(staged), fragments, metadata, used, usage,
-                           getattr(build.config.value, "citation_format", "bracket")),
+                           getattr(build.config.value, "citation_format", "bracket"), canonical_revision),
         findings,
     )
 
@@ -582,8 +633,7 @@ def prepare_workspace(
     inputs.add("data-registry", settings.registry)
     inputs.add("data-lock", settings.lock)
     inputs.registry = load_registry(root, settings.registry)
-    inputs.protected_paths.update(path for artifact in inputs.registry.artifacts
-                                  for path in (artifact.path, artifact.receipt) if path)
+    inputs.protected_paths.update(registry_paths(inputs.registry))
     for target in settings.targets.values():
         inputs.protected_paths.update((*target.figures.values(), *target.exemptions))
     lock = load_lock(root, settings.lock)

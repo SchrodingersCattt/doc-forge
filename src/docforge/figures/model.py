@@ -134,6 +134,10 @@ class PanelSpec:
             raise ValueError("panel needs id and kind")
         return cls(**values)
 
+    def input_files(self) -> Mapping[str, str]:
+        """The workspace files supplied directly to this panel."""
+        return {"asset": self.path} if self.kind == "asset" else self.inputs
+
     def to_dict(self) -> dict[str, Any]:
         record: dict[str, Any] = {"id": self.id, "kind": self.kind, "title": self.title}
         if self.kind in {"scatter", "line"}:

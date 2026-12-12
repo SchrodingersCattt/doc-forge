@@ -14,6 +14,7 @@ from docx.oxml.ns import qn, nsdecls
 from docx.oxml import OxmlElement, parse_xml
 from ..docxdiff import Package
 from ..latex_syntax import CITATION_COMMANDS, CITATION_RE, parse_column_alignments as _parse_column_alignments
+from ..latex_syntax import substitute_tex_inputs
 from ..docxdiff.redline import W as DIFF_W, NS as DIFF_NS, _accepted_revision_view, _blocks, visible_text
 from ..math import latex_to_omml
 from ..output import validate_output_path
@@ -2063,18 +2064,17 @@ def _expand_inputs(text: str, base_dir: Path, seen: set[Path] | None = None) -> 
     if seen is None:
         seen = set()
 
-    def repl(m: re.Match) -> str:
-        name = m.group(2).strip()
-        if not name.endswith(".tex"):
-            name += ".tex"
+    def repl(name: str, command: str) -> str:
+        if not name:
+            return command
         path = (base_dir / name).resolve()
         if path in seen or not path.exists():
-            return m.group(0)
+            return command
         seen.add(path)
         nested = path.read_text(encoding="utf-8")
         return _expand_inputs(nested, path.parent, seen)
 
-    return re.sub(r"\\(input|include)\{([^}]+)\}", repl, text)
+    return substitute_tex_inputs(text, repl)
 
 
 def _expand_supplementary_counters(text: str) -> str:

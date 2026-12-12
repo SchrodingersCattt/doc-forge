@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from runpy import run_path
 from zipfile import ZipFile
 
 import pytest
@@ -16,7 +17,7 @@ from PIL import Image
 from docforge.api import read
 from docforge.arguments import Anchor, ArgumentGraph, Claim, Evidence, block_anchor_digest, record_review, write_graph
 from docforge.cli import main
-from docforge.compile import BuildRequest, PlanningError, compile_targets, load_spec
+from docforge.compile import BuildRequest, PlanningError, compile_targets, load_spec, plan_build, run_plan
 from docforge.contracts import Actor, Capability, CapabilityReport, digest_bytes
 from docforge.data import DataResolver, candidate_lock, read_lock, read_registry, recorded_run, write_lock
 from docforge.figures import FigureProvider, ProviderRender
@@ -220,6 +221,136 @@ def test_main_release_protects_an_unselected_template_declared_in_a_profile(proj
         _compile(root)
 
     assert _files(root) == before
+
+
+def _published_input(root: Path, spec: dict, name: str, payload: bytes, *, owned: bool) -> Path:
+    location = root / "dist" / name
+    if owned:
+        (root / name).write_bytes(payload)
+        spec["stages"] = [{"id": "source-asset", "kind": "copy-artifact", "produces": ["asset"], "parameters": {
+            "source": name, "artifact_id": "asset", "role": "asset", "output": name,
+        }}]
+        _json(root, "docforge.pipeline.json", spec)
+    result = _compile(root)
+    assert result.success, result.pipeline.report
+    if owned:
+        assert name in (root / "dist/manifest.json").read_text(encoding="utf-8")
+        del spec["stages"]
+    else:
+        location.write_bytes(payload)
+    return location
+
+
+@pytest.mark.parametrize(("kind", "owned"), [("asset", False), ("scene", True)])
+def test_main_release_protects_unselected_figure_panel_files(project, kind: str, owned: bool) -> None:
+    root, spec = project
+    png = BytesIO()
+    Image.new("RGB", (16, 8), color="#2266aa").save(png, format="PNG")
+    asset = _published_input(root, spec, "panel.png", png.getvalue(), owned=owned)
+    # Build the plan before the figure's independent declaration is updated.
+    # The output check should look at its current paths without rendering it.
+    panel = {"id": "overview", "kind": kind}
+    if kind == "asset":
+        panel["path"] = "separate/panel.png"
+    else:
+        panel.update(provider="custom-scene", inputs={"snapshot": "separate/panel.png"})
+    figure_spec = {"schema": "docforge.figure.v1", "id": "overview", "width_mm": 65, "height_mm": 35, "panels": [panel]}
+    _json(root, "supplement-figure.json", figure_spec)
+    spec["policy"]["scientific"]["targets"] = {"supplement": {"figures": {"overview": "supplement-figure.json"}}}
+    _json(root, "docforge.pipeline.json", spec)
+    (root / "supplement.md").write_text(
+        "# Supplement\n\n![Saved panel](docforge-figures/overview.png)\n", encoding="utf-8",
+    )
+    parsed = load_spec(root)
+    request = BuildRequest(targets=("main",), formats=("html",), strict=True)
+    plan = plan_build(parsed, request, workspace=root)
+    if kind == "asset":
+        panel["path"] = asset.relative_to(root).as_posix()
+    else:
+        panel["inputs"]["snapshot"] = asset.relative_to(root).as_posix()
+    _json(root, "supplement-figure.json", figure_spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match="overlaps input 'dist/panel.png'"):
+        run_plan(plan, root)
+    assert _files(root) == before
+
+    calls = []
+
+    def render_scene(context):
+        calls.append(context.panel_id)
+        return ProviderRender(context.inputs["snapshot"], CapabilityReport("scene", (Capability("scene.capture", "supported"),)))
+
+    providers = {"custom-scene": FigureProvider("custom-scene", digest_bytes(b"saved scene renderer"), render_scene)}
+    draft = preview(root, parsed, ("supplement",), figure_providers=providers)
+    assert draft.success, draft.pipeline.report
+    assert calls == (["overview"] if kind == "scene" else [])
+    page = html.parse(str(draft.manifest.parent / "supplement.html"))
+    assert page.xpath('//image[starts-with(@href,"data:image/png;base64,")]')
+
+
+@pytest.mark.parametrize(("kind", "owned"), [("code", True), ("unregistered-input", False)])
+def test_main_release_protects_transitive_registered_producer_files(project, kind: str, owned: bool) -> None:
+    root, spec = project
+    source = b"def result(value):\n    return value / 2\n"
+    raw = b"5\n"
+    if kind == "code":
+        published = _published_input(root, spec, "reduce.py", source, owned=owned)
+        code, observation = published, root / "raw.txt"
+        observation.write_bytes(raw)
+    else:
+        published = _published_input(root, spec, "raw.txt", raw, owned=owned)
+        observation, code = published, root / "reduce.py"
+        code.write_bytes(source)
+
+    with recorded_run(root, id="reduce", code=[code.relative_to(root).as_posix()]) as run:
+        run.input(observation.relative_to(root))
+        result = run_path(str(code))["result"](float(observation.read_text(encoding="utf-8")))
+        run.write_json("intermediate", "intermediate.json", {"mean": result})
+    with recorded_run(root, id="report") as run:
+        run.input("data:intermediate")
+        result = json.loads((root / "intermediate.json").read_text(encoding="utf-8"))
+        run.write_json("supplement-summary", "supplement-summary.json", result)
+    _lock(root)
+    ref = "data:supplement-summary#/mean"
+    (root / "supplement.md").write_text(f"# Supplement\n\nThe mean is {{{{df mean {ref}}}}}.\n", encoding="utf-8")
+    spec["policy"]["scientific"]["targets"] = {"supplement": {"public_evidence": [ref], "required": ["mean"]}}
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match=f"overlaps input 'dist/{published.name}'"):
+        _compile(root, strict=True)
+
+    assert _files(root) == before
+    released = compile_targets(
+        root, load_spec(root), BuildRequest(targets=("supplement",), formats=("html",), strict=True),
+        output_dir=root / "supplement-release",
+    )
+    assert released.success, released.pipeline.report
+    page = html.parse(str(released.manifest.parent / "supplement.html"))
+    assert page.xpath('//*[@data-df-occurrence="occurrence:supplement/mean"]/text()') == ["2.5"]
+
+
+def test_main_release_needs_no_unavailable_unselected_scientific_resources(project) -> None:
+    root, spec = project
+    with recorded_run(root, id="unavailable") as run:
+        run.write_json("unavailable", "unavailable.json", {"mean": 2})
+    _lock(root)
+    pending = read_registry(root).get("unavailable")
+    (root / pending.path).unlink()
+    (root / pending.receipt).write_text("corrupt receipt", encoding="utf-8")
+    (root / "invalid-figure.json").write_text("invalid figure declaration", encoding="utf-8")
+    _json(root, "unavailable-scene.json", {
+        "schema": "docforge.figure.v1", "id": "scene", "width_mm": 65, "height_mm": 35,
+        "panels": [{"id": "overview", "kind": "scene", "provider": "unconfigured-scene", "inputs": {"snapshot": "missing.png"}}],
+    })
+    spec["policy"]["scientific"]["targets"] = {"supplement": {
+        "figures": {"unavailable": "missing-figure.json", "invalid": "invalid-figure.json", "scene": "unavailable-scene.json"},
+        "public_evidence": ["data:unavailable#/mean"],
+    }}
+    _json(root, "docforge.pipeline.json", spec)
+    result = _compile(root, strict=True)
+    assert result.success, result.pipeline.report
 
 
 def test_publication_protects_spec_origin_outside_the_workspace(project) -> None:

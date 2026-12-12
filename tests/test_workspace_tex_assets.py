@@ -12,18 +12,21 @@ from docx import Document
 from lxml import html
 from PIL import Image
 
-from docforge.compile import BuildRequest, compile_targets, load_spec
+from docforge.compile import BuildRequest, PlanningError, compile_targets, load_spec, run_plan
 from docforge.contracts import digest_bytes
 from docforge.data import DataRegistry, candidate_lock, read_registry, recorded_run, write_lock, write_registry
 from docforge.workspace import preview
 
 
-def _declare(root: Path, source: str, *, figures: dict[str, str] | None = None) -> None:
+def _declare(
+    root: Path, source: str, *, figures: dict[str, str] | None = None,
+    public_evidence: tuple[str, ...] = ("data:points",), required: tuple[str, ...] = (),
+) -> None:
     spec = {
         "schema": "docforge.pipeline.v1",
         "documents": [{"id": "main", "source": {"format": "latex", "main": source}, "outputs": ["docx", "html"]}],
         "policy": {"scientific": {"targets": {
-            "main": {"figures": figures or {}, "public_evidence": ["data:points"]},
+            "main": {"figures": figures or {}, "public_evidence": public_evidence, "required": required},
         }}},
     }
     (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
@@ -91,7 +94,8 @@ def test_authored_tex_graphic_shares_exact_asset_in_word_html_and_preview(
         assert [archive.read(name) for name in archive.namelist() if name.startswith("word/media/")] == [payload]
 
 
-def test_multi_graphic_tex_float_blocks_release_and_reports_preview(tmp_path: Path) -> None:
+@pytest.mark.parametrize("include_second", [False, True])
+def test_multi_graphic_tex_float_blocks_release_and_reports_preview(tmp_path: Path, include_second: bool) -> None:
     source = tmp_path / "main.tex"
     with recorded_run(tmp_path, id="observe") as run:
         run.write_table("points", "points.csv", [{"id": "a", "x": 1, "y": 2}, {"id": "b", "x": 2, "y": 3}], key=["id"])
@@ -122,6 +126,10 @@ def test_multi_graphic_tex_float_blocks_release_and_reports_preview(tmp_path: Pa
     manifest = release.manifest.read_bytes()
 
     _tex_source(source, "docforge-figures/combined.png", "docforge-figures/second.png")
+    if include_second:
+        command = r"\includegraphics[width=0.6\linewidth]{docforge-figures/second.png}"
+        (tmp_path / "more-graphics.tex").write_text(command, encoding="utf-8")
+        source.write_text(source.read_text(encoding="utf-8").replace(command, r"\input{more-graphics}"), encoding="utf-8")
     for strict in (True, False):
         refused = compile_targets(tmp_path, spec, BuildRequest(strict=strict))
         assert not refused.success
@@ -139,3 +147,117 @@ def test_multi_graphic_tex_float_blocks_release_and_reports_preview(tmp_path: Pa
     assert len(page.xpath("//figure[starts-with(@data-df-ref, 'figure:combined@')]")) == 1
     assert not page.xpath("//figure[starts-with(@data-df-ref, 'figure:second@')]")
     assert page.xpath("//figure/figcaption/text()") == ["Observed points."]
+
+
+def test_nested_tex_includes_share_resolved_figures_bindings_and_source_revision(tmp_path: Path) -> None:
+    source = tmp_path / "paper" / "main.tex"
+    source.parent.mkdir()
+    source.write_text(
+        r"\documentclass{article}" "\n"
+        r"\begin{document}" "\n"
+        r"% \input{unused-comment.tex}" "\n"
+        r"\input{sections/results}" "\n"
+        r"\end{document}" "\n",
+        encoding="utf-8",
+    )
+    (source.parent / "unused-comment.tex").write_text("\nCommented include must stay out of the output.\n", encoding="utf-8")
+    fragment = source.parent / "sections" / "results.tex"
+    fragment.parent.mkdir()
+    fragment.write_text(r"\include{details}", encoding="utf-8")
+    details = fragment.with_name("details.tex")
+    details.write_text(
+        r"Result: \dfbind[decimals=1]{reading}{data:value#/reading}." "\n\n"
+        r"\begin{figure}" "\n"
+        r"\includegraphics{../assets/photo.png}" "\n"
+        r"\caption{Included figure.}" "\n"
+        r"\end{figure}" "\n",
+        encoding="utf-8",
+    )
+    payload = _png(tmp_path / "assets" / "photo.png", "red")
+    with recorded_run(tmp_path, id="observe") as run:
+        run.write_json("value", "value.json", {"reading": 2.5})
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    _declare(tmp_path, "paper/main.tex", public_evidence=("data:value#/reading",), required=("reading",))
+    spec = load_spec(tmp_path)
+    source_bytes = source.read_bytes()
+    first_fragment_bytes = fragment.read_bytes()
+    details_bytes = details.read_bytes()
+    first = compile_targets(tmp_path, spec, BuildRequest(strict=True))
+    draft = preview(tmp_path, spec, ("main",))
+    for result in (first, draft):
+        assert result.success, result.pipeline.report
+        provenance = result.plan.scientific.stage_provenance("main")
+        assert provenance["canonical_source_revision"] == digest_bytes(source_bytes)
+        assert provenance["source_revision"] != provenance["canonical_source_revision"]
+        page = html.fromstring((result.manifest.parent / "main.html").read_bytes())
+        metadata = json.loads(page.get_element_by_id("df-metadata").text)
+        assert metadata["source_revision"] == provenance["source_revision"]
+        assert metadata["canonical_source_revision"] == provenance["canonical_source_revision"]
+        assert metadata["occurrences"]["occurrence:main/reading"]["display"] == "2.5"
+        uri, = page.xpath("//figure/img/@src")
+        assert b64decode(uri.split(",", 1)[1]) == payload
+        pinned_paths = {pin.path for pin in result.plan.scientific.files}
+        assert {"paper/sections/results.tex", "paper/sections/details.tex"} <= pinned_paths
+        assert "paper/unused-comment.tex" not in pinned_paths
+        assert "Commented include must stay out" not in page.text_content()
+    assert source.read_bytes() == source_bytes and fragment.read_bytes() == first_fragment_bytes
+    assert details.read_bytes() == details_bytes
+    word = first.manifest.parent / "main.docx"
+    assert any("Result: 2.5." in paragraph.text for paragraph in Document(word).paragraphs)
+    with ZipFile(word) as archive:
+        assert [archive.read(name) for name in archive.namelist() if name.startswith("word/media/")] == [payload]
+
+    details.write_bytes(details_bytes.replace(b"Included figure.", b"Changed included figure."))
+    previous_manifest = first.manifest.read_bytes()
+    refused = run_plan(first.plan, tmp_path)
+    assert not refused.success
+    assert any(item.code in {"workspace.input_changed", "compile.input_changed"} for item in refused.pipeline.diagnostics)
+    assert first.manifest.read_bytes() == previous_manifest
+    changed = preview(tmp_path, spec, ("main",))
+    assert changed.success, changed.pipeline.report
+    assert changed.plan.snapshot.digest != draft.plan.snapshot.digest
+    assert changed.plan.scientific.targets["main"].revision != draft.plan.scientific.targets["main"].revision
+    assert changed.plan.scientific.targets["main"].canonical_revision == draft.plan.scientific.targets["main"].canonical_revision
+
+
+@pytest.mark.parametrize(("command", "code"), [
+    (r"\input{absent}", "missing"),
+    (r"\include{main}", "cycle"),
+    (r"\input {absent}", "unsupported"),
+])
+def test_tex_include_failures_block_publication_and_explain_preview(tmp_path: Path, command: str, code: str) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{document}" "\nRetained text.\n\n" + command + "\n" + r"\end{document}",
+        encoding="utf-8",
+    )
+    registry = DataRegistry()
+    write_registry(tmp_path, registry)
+    write_lock(tmp_path, candidate_lock(tmp_path, registry))
+    _declare(tmp_path, "main.tex")
+    spec = load_spec(tmp_path)
+    blocked = compile_targets(tmp_path, spec, BuildRequest(strict=True))
+    assert not blocked.success
+    problem, = [item for item in blocked.pipeline.diagnostics if item.code == f"workspace.tex_include_{code}"]
+    assert problem.severity == "error"
+    draft = preview(tmp_path, spec, ("main",))
+    assert draft.success, draft.pipeline.report
+    problem, = [item for item in draft.pipeline.diagnostics if item.code == f"workspace.tex_include_{code}"]
+    assert problem.severity == "warning"
+    assert r"\input" not in draft.plan.scientific.targets["main"].text
+    assert r"\include" not in draft.plan.scientific.targets["main"].text
+
+
+def test_tex_include_cannot_leave_the_workspace(tmp_path: Path) -> None:
+    root = tmp_path / "work"
+    root.mkdir()
+    (tmp_path / "outside.tex").write_text("This is outside the workspace.", encoding="utf-8")
+    (root / "main.tex").write_text(r"\begin{document}\input{../outside}\end{document}", encoding="utf-8")
+    registry = DataRegistry()
+    write_registry(root, registry)
+    write_lock(root, candidate_lock(root, registry))
+    _declare(root, "main.tex")
+    spec = load_spec(root)
+    with pytest.raises(PlanningError, match="outside the workspace"):
+        compile_targets(root, spec, BuildRequest(strict=True))
+    with pytest.raises(PlanningError, match="outside the workspace"):
+        preview(root, spec, ("main",))
