@@ -170,7 +170,9 @@ def test_trace_walks_to_the_roots_with_explicit_unknowns(ws: Path) -> None:
     summary, normalized, raw = result.hops
     assert summary.evidence == "recorded" and summary.inputs[0].artifact == "table.normalized"
     assert [(item.artifact, item.path, item.current) for item in normalized.inputs] == [
-        ("raw.samples", "", True), ("", "calibration/offsets.txt", None),
+        ("raw.samples", "", True),
+        ("", "calibration/offsets.txt", True),
+        ("", "analysis/steps.py", True),
     ]
     assert raw.evidence == "imported" and raw.inputs == ()
     legacy = trace(ws, registry, "data:raw.legacy").hops[0]

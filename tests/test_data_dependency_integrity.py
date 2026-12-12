@@ -66,3 +66,86 @@ def test_inspection_refuses_private_nested_values_without_disclosing_them(tmp_pa
     assert caught.value.code == "data.inspection_private"
     assert private not in str(caught.value)
     assert json.loads((tmp_path / "sample.json").read_bytes())["record"][0]["origin"] == private
+
+
+@pytest.mark.parametrize(("name", "role"), [("observations.txt", "input"), ("analysis.py", "code")])
+def test_declared_local_file_change_blocks_current_resolution_and_lock(
+    tmp_path: Path, name: str, role: str,
+) -> None:
+    (tmp_path / "observations.txt").write_bytes(b"2\n")
+    (tmp_path / "analysis.py").write_bytes(b"# accepts one reading\n")
+    with recorded_run(tmp_path, id="summarize", code=["analysis.py"]) as run:
+        run.input("observations.txt")
+        run.write_json("summary", "summary.json", {"result": 2})
+    with recorded_run(tmp_path, id="restate") as run:
+        run.input("data:summary")
+        run.write_json("display", "display.json", {"value": 2})
+    registry = read_registry(tmp_path)
+    lock = candidate_lock(tmp_path, registry)
+    files = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    reference = f"data:display@{lock.get('display').version}#/value"
+    assert DataResolver(tmp_path, registry, lock).resolve(reference).quantity.value == 2
+
+    path = tmp_path / name
+    path.write_bytes(b"changed\n")
+    report = verify_lock(tmp_path, registry, lock)
+    assert report.get("summary").state == report.get("display").state == "stale"
+    with pytest.raises(DataError, match=name) as blocked:
+        candidate_lock(tmp_path, registry)
+    assert blocked.value.code == "data.lock_blocked"
+    with pytest.raises(DataError, match=name) as stale:
+        DataResolver(tmp_path, registry, lock).resolve(reference)
+    assert stale.value.code == "data.stale"
+    assert DataResolver(tmp_path, registry, lock, mode="draft").resolve(reference).state == "stale"
+    hop = trace(tmp_path, registry, "data:summary").hops[0]
+    pin = next(item for item in hop.inputs if item.path == name)
+    assert hop.outdated and pin.role == role and pin.current is False
+    path.unlink()
+    assert verify_lock(tmp_path, registry, lock).get("display").state == "stale"
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for filename, data in files.items():
+        (archive / filename).write_bytes(data)
+    verified = DataResolver(archive, read_registry(archive), lock).resolve(reference)
+    assert verified.state == "current" and verified.quantity.value == 2
+
+
+def test_unavailable_imported_inputs_do_not_claim_local_freshness(tmp_path: Path) -> None:
+    from docforge.contracts import Actor, Binding, Receipt, digest_bytes, write_receipt
+    from docforge.data import DataArtifact, DataRegistry
+
+    payload = b'{"result":2}'
+    (tmp_path / "summary.json").write_bytes(payload)
+    archived = digest_bytes(b"archived observations")
+    receipt = Receipt(
+        kind="data.import", subject="data:summary", actor=Actor("tool", "archive"), evidence="imported",
+        status="pass", inputs=(Binding("input", "data:archived", archived),),
+        outputs=(Binding("output", "data:summary", digest_bytes(payload)),),
+        parameters={"unregistered_inputs": {"archive.txt": archived}},
+    )
+    write_receipt(receipt, tmp_path, "summary.receipt.json")
+    registry = DataRegistry((DataArtifact("summary", "summary.json", "json", receipt="summary.receipt.json"),))
+    lock = candidate_lock(tmp_path, registry)
+    assert verify_lock(tmp_path, registry, lock).ok
+    hop = trace(tmp_path, registry, "data:summary").hops[0]
+    assert [item.current for item in hop.inputs] == [None, None]
+    assert not hop.outdated
+
+
+def test_versioned_feedback_traces_to_older_unavailable_estimate(tmp_path: Path) -> None:
+    with recorded_run(tmp_path, id="initial") as run:
+        run.write_json("estimate", "estimate.json", {"value": 2})
+    old_version = candidate_lock(tmp_path, read_registry(tmp_path)).get("estimate").version
+    with recorded_run(tmp_path, id="feedback") as run:
+        run.input("data:estimate")
+        run.write_json("feedback", "feedback.json", {"adjustment": 1})
+    with recorded_run(tmp_path, id="refine") as run:
+        run.input("data:feedback")
+        run.write_json("estimate", "estimate.json", {"value": 3})
+    registry = read_registry(tmp_path)
+    hops = trace(tmp_path, registry, "data:estimate").hops
+    assert [(item.artifact, item.state) for item in hops] == [
+        ("estimate", "present"), ("feedback", "present"), ("estimate", "unavailable"),
+    ]
+    assert hops[-1].version == old_version and hops[0].version != old_version

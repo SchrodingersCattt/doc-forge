@@ -267,7 +267,7 @@ identifies the lock for a build snapshot.
 | State | Meaning |
 | --- | --- |
 | `current` | Bytes, receipt and declaration are the locked version. |
-| `stale` | Something the version depends on changed (`changed` names it). |
+| `stale` | A dependency changed or a declared local dependency is unavailable (`changed` names it). |
 | `missing` | The payload file does not exist.  It stays missing; nothing is reconstructed from the lock. |
 | `unlocked` | Registered but not in the lock. |
 | `corrupt` | The payload does not parse, or its receipt is missing, does not verify (`data.receipt_invalid`) or does not record these bytes (`data.receipt_mismatch`). |
@@ -283,6 +283,14 @@ write_lock(workspace, candidate)
 lock = read_lock(workspace)
 assert verify_lock(workspace, registry, lock).ok
 ```
+
+For a result produced by `recorded_run`, lock verification, lock acceptance
+and pinned resolution also check the recorded digest of each declared local
+code file and raw input. A changed or missing local file makes its results
+and their dependents stale. Imported receipts can report archived inputs
+whose bytes are unavailable locally. Trace displays these with unknown
+freshness. To verify a historical lock, restore the recorded inputs, code,
+outputs and receipts together, or open a workspace containing those bytes.
 
 ## Resolving references
 
@@ -414,23 +422,21 @@ assert replayed.state == "current" and read_lock(workspace) == lock
 
 ## Lineage: trace and impact
 
-`Lineage(workspace, registry)` builds the provenance graph from the receipts
-of registered artifacts: a receipt input that is a registered `data:`
-artifact is an edge to the receipt's output.  Nothing else is inferred.
-Receipts that form a cycle raise `data.lineage_cycle` naming the ids; a
-corrupt artifact on a queried path raises its error.
+Cycle detection follows input pins whose payload and, when pinned, version
+match an available artifact. An older version of a reused artifact ID appears
+as an unavailable terminal hop. A cycle among matching inputs raises
+`data.lineage_cycle` and names the IDs involved.
 
-`trace(ref)` returns a `Trace`: one `TraceHop` per artifact, the queried one
-first, then its inputs breadth-first to the roots.  A hop carries the state
-(`present`/`missing`), evidence, receipt kind and digest, actor, parameters,
-payload digest, version and inputs.  Each `TraceInput` says whether it is
-registered and whether the digest the producer read is still the input's
-current payload digest (`current`; `None` when unknown).  A hop is
-`outdated` when one of its inputs changed since.  Unknowns are explicit: an
-artifact without a receipt has evidence `unknown` and the note "no receipt:
-provenance unknown"; an input the registry does not hold is reported with
-its reference or path and `registered: false`; a missing payload has
-evidence `unavailable`.
+`trace(ref)` returns a `Trace`, starting at the queried version and
+following its inputs breadth-first. A hop carries the state
+(`present`, `missing` or `unavailable`), evidence, receipt kind and digest,
+actor, parameters, payload digest, version and inputs. Each `TraceInput`
+reports whether it is registered and whether its recorded digest matches the
+available payload or file (`current`, or `None` when unknown). Changed inputs
+and missing declared local files mark the hop as `outdated`. An artifact
+without a receipt has evidence `unknown`. Unregistered inputs show their
+references or paths and `registered: false`. A missing payload has evidence
+`unavailable`.
 
 Pinned resolution, lock verification and candidate locks walk registered
 receipt inputs transitively. They compare both payload digests and any

@@ -43,7 +43,7 @@ from ..publish import publish_files, staging_path
 from .errors import DataError, single_line
 from .formats import parse_payload, table_delimiter
 from .model import DataArtifact
-from .observe import matches_input, observe
+from .observe import RECORDED_RUN_ACTOR, matches_input, observe
 from .registry import DEFAULT_REGISTRY, _WRITER_LOCK, DataRegistry, _registry_writer, _staged_registry, load_registry
 
 
@@ -368,7 +368,7 @@ def recorded_run(
         "run": id, "arguments": arguments, "code": code_digests, "python": platform.python_version(),
         "unregistered_inputs": dict(sorted(run._unregistered.items())),
     }
-    actor = Actor("tool", "docforge.data.recorded_run", _version())
+    actor = Actor("tool", RECORDED_RUN_ACTOR, _version())
     limitations = ("inputs are the ones the run declared; undeclared reads are not detected",)
     files: list[tuple[DataArtifact, str, bytes]] = []
     for output in run._outputs.values():
