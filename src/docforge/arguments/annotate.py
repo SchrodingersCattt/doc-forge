@@ -36,17 +36,20 @@ ATTR_RELATIONS = "df-relations"
 def claim_state(assessment: ClaimAssessment) -> str:
     """Handle state of a claim from its evidence: ``stale``, ``unknown``, ``current`` or ``""``.
 
-    ``stale`` when any evidence changed, otherwise ``unknown`` when any is
-    unassessed or has no known current version, otherwise ``current``.  A
-    claim without evidence has no state.  The review is not part of it.
+    ``stale`` when any evidence changed or a claim it rests on has changed
+    evidence (``UpstreamIssue.stale``), otherwise ``unknown`` when any
+    evidence is unassessed or has no known current version or a claim it
+    rests on is otherwise unsettled, otherwise ``current``.  A claim with
+    neither evidence nor premises has no state.  The claim's own review is
+    not part of it.
     """
 
     states = {item.state for item in assessment.evidence}
-    if not states:
+    if not states and not assessment.upstream:
         return ""
-    if "stale" in states:
+    if "stale" in states or any(item.stale for item in assessment.upstream):
         return "stale"
-    if states & {"unknown", "unassessed"}:
+    if states & {"unknown", "unassessed"} or assessment.upstream:
         return "unknown"
     return "current"
 
@@ -134,6 +137,7 @@ def annotate_document(
             "evidence": [item.to_dict() for item in assessment.evidence],
             "state": claim_state(assessment) or None,
             "reassess": assessment.reassess,
+            "upstream": [item.to_dict() for item in assessment.upstream],
             "review": assessment.review.to_dict(),
         }
 

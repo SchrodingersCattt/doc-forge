@@ -26,11 +26,19 @@ _MAX_CANDIDATES = 5
 _TEXT_ATTR = {"math": "tex", "code": "code", "reference_entry": "text"}
 
 
+def _inline_text(node: InlineNode) -> str:
+    """Reader-visible text of one inline.  A label marker (``\\label{...}`` read as a span) has none."""
+
+    if node.kind == "span" and node.attr("label") and not node.children:
+        return ""
+    return node.plain()
+
+
 def block_text(block: BlockNode) -> str:
-    """Text carried by *block* itself, without the text of its child blocks."""
+    """Text carried by *block* itself, without the text of its child blocks or its label markers."""
 
     if block.inlines:
-        return "".join(node.plain() for node in block.inlines)
+        return "".join(_inline_text(node) for node in block.inlines)
     return block.attr(_TEXT_ATTR.get(block.kind, ""))
 
 
@@ -145,7 +153,7 @@ class ConnectiveLocation:
 def locate_connective(block: BlockNode, anchor: RelationAnchor) -> ConnectiveLocation:
     """Find the occurrence of ``anchor.connective`` that *anchor* names in *block*."""
 
-    pieces = [node.plain() for node in block.inlines]
+    pieces = [_inline_text(node) for node in block.inlines]
     text = "".join(pieces)
     matches = list(connective_pattern(anchor.connective).finditer(text))
     count = len(matches)

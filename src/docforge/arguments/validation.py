@@ -11,7 +11,7 @@ its conclusion are left alone.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from ..contracts import Digest, Receipt, ResourceRef, parse_digest, read_receipt, validate_id
@@ -137,24 +137,88 @@ class ReviewState:
 
 
 @dataclass(frozen=True)
+class UpstreamIssue:
+    """A claim this claim rests on is not settled.
+
+    ``claim`` is the upstream claim id.  ``via`` is the relation id when the
+    dependence is a declared relation, or ``""`` when the upstream claim is
+    cited as evidence; ``type`` is the relation type or the evidence role.
+    ``stale`` is true when the upstream claim's evidence (or something it
+    rests on in turn) changed; false when only its review is not current.
+    """
+
+    claim: str
+    via: str
+    type: str
+    reason: str
+    stale: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "claim": self.claim, "via": self.via or "evidence", "type": self.type, "reason": self.reason,
+            "stale": self.stale,
+        }
+
+    def describe(self) -> str:
+        how = f"{self.type}, relation {self.via}" if self.via else f"cited as evidence, role {self.type}"
+        return f"claim {self.claim} ({how}): {self.reason}"
+
+
+@dataclass(frozen=True)
 class ClaimAssessment:
     """What the deterministic checks found for one claim."""
 
     claim_id: str
     evidence: tuple[EvidenceState, ...]
     review: ReviewState
+    upstream: tuple[UpstreamIssue, ...] = ()
 
     @property
     def reassess(self) -> bool:
-        """True when at least one piece of evidence changed after it was assessed."""
+        """True when evidence changed after it was assessed or a claim this one rests on is not settled."""
 
-        return any(item.state == "stale" for item in self.evidence)
+        return bool(self.upstream) or any(item.state == "stale" for item in self.evidence)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "claim": self.claim_id, "reassess": self.reassess,
             "evidence": [item.to_dict() for item in self.evidence], "review": self.review.to_dict(),
+            "upstream": [item.to_dict() for item in self.upstream],
         }
+
+
+PREMISE_ROLE = "premise"
+
+
+def premise_sources(graph: ArgumentGraph, claim_id: str) -> list[tuple[str, str, str]]:
+    """Claims *claim_id* rests on, as ``(upstream claim id, relation id or "", relation type or evidence role)``.
+
+    These are the sources of dependence relations that target the claim (in
+    relation order) and the claims it cites as evidence (in evidence order).
+    """
+
+    claim = graph.claim(claim_id)
+    rows = [
+        (relation.source, relation.id, relation.type)
+        for relation in graph.relations
+        if relation.target == claim_id and relation.source and relation.carries_dependence
+    ]
+    rows.extend(
+        (entry.ref.split(":", 1)[1], "", entry.role) for entry in claim.evidence if entry.ref.startswith("claim:")
+    )
+    return rows
+
+
+def premise_bindings(graph: ArgumentGraph, claim_id: str) -> list[tuple[str, str, Digest]]:
+    """``(role, ref, version)`` of each claim *claim_id* rests on through a dependence relation.
+
+    A review receipt binds these besides the evidence, so a review no longer
+    matches once a premise claim is reworded, reassessed or given new
+    premises.  Claims cited as evidence are bound as evidence already.
+    """
+
+    upstream = sorted({source for source, via, _ in premise_sources(graph, claim_id) if via})
+    return [(PREMISE_ROLE, f"claim:{source}", claim_version(graph, source)) for source in upstream]
 
 
 def _evidence_state(entry: Evidence, versions: Mapping[str, Digest]) -> EvidenceState:
@@ -177,6 +241,12 @@ def display_ref(ref_text: str) -> str:
 
     ref = ResourceRef.parse(ref_text)
     return str(ref.without_selector()) + (" (with selector)" if ref.selector else "")
+
+
+def _bare_ref(ref_text: str) -> str:
+    """Reference text without its selector, for diagnostic details (which are redacted like messages)."""
+
+    return str(ResourceRef.parse(ref_text).without_selector())
 
 
 def _receipt_problem(receipt: Receipt, claim: Claim) -> str:
@@ -207,7 +277,10 @@ def _receipt_problem(receipt: Receipt, claim: Claim) -> str:
 
 
 def _review_state(
-    claim: Claim, evidence: tuple[EvidenceState, ...], receipts_root: str | os.PathLike[str] | None,
+    claim: Claim,
+    evidence: tuple[EvidenceState, ...],
+    premises: list[tuple[str, str, Digest]],
+    receipts_root: str | os.PathLike[str] | None,
 ) -> ReviewState:
     if claim.review is None:
         return ReviewState("missing", reason="no review is recorded on the claim")
@@ -234,8 +307,13 @@ def _review_state(
         return result("stale", "the claim's statement, kind, scope, assumptions or limitations changed after the review")
     bound = sorted((item.role, item.ref, item.digest) for item in receipt.inputs)
     recorded = sorted((item.role, item.ref, item.assessed) for item in evidence)
-    if bound != recorded:
+    if sorted(item for item in bound if item[0] != PREMISE_ROLE) != recorded:
         return result("stale", "the review binds other evidence or other versions than the claim records now")
+    if sorted(item for item in bound if item[0] == PREMISE_ROLE) != sorted(premises):
+        return result(
+            "stale",
+            "the claims this claim rests on through relations changed after the review, or the relations changed",
+        )
     changed = [display_ref(item.ref) for item in evidence if item.state == "stale"]
     if changed:
         return result("stale", f"evidence changed after the review: {', '.join(changed)}")
@@ -263,8 +341,70 @@ def assess_claims(
     assessments: dict[str, ClaimAssessment] = {}
     for claim in graph.claims:
         evidence = tuple(_evidence_state(entry, versions) for entry in claim.evidence)
-        assessments[claim.id] = ClaimAssessment(claim.id, evidence, _review_state(claim, evidence, receipts_root))
-    return assessments
+        review = _review_state(claim, evidence, premise_bindings(graph, claim.id), receipts_root)
+        assessments[claim.id] = ClaimAssessment(claim.id, evidence, review)
+    return _propagate(graph, assessments)
+
+
+def _unsettled(assessment: ClaimAssessment, upstream: list[UpstreamIssue]) -> tuple[str, bool]:
+    """Why a claim others rest on is not settled, and whether that is a change; ``("", False)`` when settled."""
+
+    changed = [display_ref(item.ref) for item in assessment.evidence if item.state == "stale"]
+    if changed:
+        return f"its evidence changed since it was assessed: {', '.join(changed)}", True
+    if upstream:
+        names = ", ".join(dict.fromkeys(item.claim for item in upstream))
+        return f"it rests on claim(s) that need reassessment: {names}", any(item.stale for item in upstream)
+    review = assessment.review
+    if review.state != "current":
+        return f"its review is {review.state}", False
+    if review.verdict != "accepted":
+        return f"its current review gives the verdict {review.verdict!r}", False
+    return "", False
+
+
+def _propagate(graph: ArgumentGraph, base: dict[str, ClaimAssessment]) -> dict[str, ClaimAssessment]:
+    """Flag every claim that rests, directly or through other claims, on a claim that is not settled.
+
+    A claim rests on the sources of the dependence relations that target it
+    and on the claims it cites as evidence.  The flags are computed to a fixed
+    point, so chains and cycles of relations are followed.  A review that
+    would otherwise be ``current`` becomes ``stale``: the reviewer judged the
+    claim while what it rests on was in a state that no longer holds or was
+    never confirmed.
+    """
+
+    sources = {claim.id: premise_sources(graph, claim.id) for claim in graph.claims}
+    upstream: dict[str, list[UpstreamIssue]] = {claim.id: [] for claim in graph.claims}
+    changed = True
+    while changed:
+        changed = False
+        for claim in graph.claims:
+            for source, via, kind in sources[claim.id]:
+                known = [item for item in upstream[claim.id] if (item.claim, item.via, item.type) == (source, via, kind)]
+                reason, stale = _unsettled(base[source], upstream[source])
+                if not reason:
+                    continue
+                if known and (known[0].reason, known[0].stale) == (reason, stale):
+                    continue
+                if known:
+                    upstream[claim.id].remove(known[0])
+                upstream[claim.id].append(UpstreamIssue(source, via, kind, reason, stale))
+                changed = True
+    result: dict[str, ClaimAssessment] = {}
+    for claim in graph.claims:
+        order = {row: index for index, row in enumerate(sources[claim.id])}
+        issues = tuple(sorted(upstream[claim.id], key=lambda item: order[(item.claim, item.via, item.type)]))
+        assessment = base[claim.id]
+        review = assessment.review
+        if issues and review.state == "current":
+            names = ", ".join(dict.fromkeys(item.claim for item in issues))
+            review = replace(
+                review, state="stale",
+                reason=f"claim(s) this claim rests on need reassessment: {names}",
+            )
+        result[claim.id] = replace(assessment, review=review, upstream=issues)
+    return result
 
 
 class _Findings:
@@ -367,7 +507,7 @@ def check_arguments(
     for claim_id, assessment in assessments.items():
         for index, item in enumerate(assessment.evidence, start=1):
             evidence_counts[item.state] += 1
-            details = {"claim": claim_id, "evidence": index, "ref": item.ref, "role": item.role}
+            details = {"claim": claim_id, "evidence": index, "ref": _bare_ref(item.ref), "role": item.role}
             shown = f"evidence {index} ({display_ref(item.ref)})"
             if item.state == "stale":
                 findings.soft(
@@ -388,6 +528,13 @@ def check_arguments(
                     f"claim {claim_id}: no current version was supplied for {shown}, so its freshness is unknown",
                     **details,
                 )
+        for issue in assessment.upstream:
+            findings.soft(
+                "argument.upstream.reassess",
+                f"claim {claim_id}: rests on {issue.describe()}; the claim is a candidate for reassessment "
+                "and was not modified",
+                claim=claim_id, upstream=issue.claim, relation=issue.via or None, type=issue.type, stale=issue.stale,
+            )
         review = assessment.review
         review_counts[review.state] += 1
         details = {"claim": claim_id, "state": review.state}
@@ -418,6 +565,6 @@ def check_arguments(
 
 __all__ = [
     "EVIDENCE_STATES", "REVIEWER_ACTOR_TYPES", "REVIEW_KIND", "REVIEW_STATES", "VERDICTS", "VERDICT_STATUS",
-    "ClaimAssessment", "EvidenceState", "ReviewState", "assess_claims", "check_arguments", "current_versions",
-    "lookup_version",
+    "PREMISE_ROLE", "ClaimAssessment", "EvidenceState", "ReviewState", "UpstreamIssue", "assess_claims",
+    "check_arguments", "current_versions", "display_ref", "lookup_version", "premise_bindings", "premise_sources",
 ]

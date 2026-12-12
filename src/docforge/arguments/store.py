@@ -45,13 +45,32 @@ def _parse(payload: bytes, *, as_yaml: bool, label: str) -> Any:
     if as_yaml:
         yaml = _yaml()
         try:
-            return yaml.safe_load(text)
+            return yaml.load(text, Loader=_unique_key_loader(yaml))  # noqa: S506 - a SafeLoader subclass
         except yaml.YAMLError as exc:
             raise ValueError(f"{label} is not valid YAML: {exc}") from exc
     try:
         return json.loads(text, object_pairs_hook=_unique_keys)
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"{label} is not valid JSON: {exc}") from exc
+
+
+def _unique_key_loader(yaml: Any) -> Any:
+    """A ``SafeLoader`` that refuses a repeated mapping key, which PyYAML would resolve silently."""
+
+    class UniqueKeyLoader(yaml.SafeLoader):
+        def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+            seen: list[Any] = []
+            for key_node, _ in node.value:
+                # A list, not a set: an unhashable key is left for the base class to report.
+                key = self.construct_object(key_node, deep=deep)
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"repeated key {key!r}", key_node.start_mark,
+                    )
+                seen.append(key)
+            return super().construct_mapping(node, deep=deep)
+
+    return UniqueKeyLoader
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -146,8 +165,10 @@ def read_sources(root: str | os.PathLike[str], sources: Mapping[str, str | os.Pa
     """Read source files into documents, keyed by document id.
 
     *sources* maps a document id to a Markdown, TeX or DOCX path under
-    *root*.  Each file is read with ``docforge.api.read``; the diagnostics of
-    that read are not returned.
+    *root*.  Each file is read with ``docforge.api.read``.  A read that
+    reports an error raises ``ValueError``; warnings (conversion-fidelity
+    notes such as constructs a writer would lose) do not affect which blocks
+    exist and are not returned.
     """
 
     from ..api import read
@@ -156,7 +177,14 @@ def read_sources(root: str | os.PathLike[str], sources: Mapping[str, str | os.Pa
     for document_id, relative_path in sources.items():
         validate_id(document_id, label="document id")
         path = confined_path(Path(root), relative_path, allow_missing=False)
-        documents[document_id] = read(path).document
+        result = read(path)
+        errors = [item for item in result.diagnostics if item.severity == "error"]
+        if errors:
+            raise ValueError(
+                f"source of document {document_id} ({relative_path}) could not be read: "
+                + "; ".join(f"{item.code}: {item.message}" for item in errors)
+            )
+        documents[document_id] = result.document
     return documents
 
 

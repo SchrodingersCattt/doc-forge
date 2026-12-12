@@ -100,6 +100,8 @@ def _run_list(args: argparse.Namespace) -> int:
             print(f"  anchor: document {anchor.document}, {anchor.target}")
         for item in assessment.evidence:
             print(f"  evidence: {item.role} {item.ref} ({item.state})")
+        for issue in assessment.upstream:
+            print(f"  rests on {issue.describe()}")
         review = assessment.review
         by = f", {review.verdict} by {review.actor_type} {review.actor_id}" if review.actor_id else ""
         print(f"  review: {review.state}{by}")
