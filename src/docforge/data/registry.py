@@ -9,11 +9,13 @@ producer helpers in ``docforge.data.emit`` write its entries.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from ..contracts import Digest, digest_json
 from ..pipeline.models import confined_path
@@ -24,6 +26,7 @@ from .quantity import Conversion
 
 
 DEFAULT_REGISTRY = "docforge.data.json"
+_WRITER_LOCK = ".docforge-data-writer.lock"
 _YAML_SUFFIXES = (".yaml", ".yml")
 _FIELDS = frozenset({"schema", "artifacts", "conversions"})
 
@@ -235,28 +238,56 @@ def encode_registry(registry: DataRegistry, path: str | os.PathLike[str] = DEFAU
     return (json.dumps(registry.to_dict(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+@contextmanager
+def _registry_writer(workspace: Path, path: str | os.PathLike[str]) -> Iterator[Path]:
+    """Hold the workspace's interprocess writer lock and yield the registry destination."""
+    try:
+        destination = confined_path(workspace, path)
+        guard = confined_path(workspace, _WRITER_LOCK)
+    except ValueError as exc:
+        raise DataError("data.path", f"data registry path is not usable: {exc}") from exc
+    if destination == guard:
+        raise DataError("data.path", f"{_WRITER_LOCK} is reserved for coordinating data writers")
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    # Use a stable inode across registry replacements. Closing the descriptor
+    # releases the OS lock even if a writer exits unexpectedly.
+    with guard.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise DataError("data.registry_busy", "another data writer is publishing; retry the operation") from exc
+        yield destination
+
+
+@contextmanager
+def _staged_registry(registry: DataRegistry, destination: Path) -> Iterator[Path]:
+    """Stage and verify the registry using the destination's declared format."""
+    with staged_output(destination) as staged:
+        staged.write_bytes(encode_registry(registry, destination))
+        if _parse(staged.read_bytes(), destination.name) != registry:
+            raise DataError("data.registry_invalid", f"data registry {destination.name} did not read back as written")
+        yield staged
+
+
 def write_registry(
     workspace: str | os.PathLike[str], registry: DataRegistry, path: str | os.PathLike[str] = DEFAULT_REGISTRY,
 ) -> Path:
-    """Write *registry* at workspace-relative *path*, replacing the file atomically.
+    """Atomically replace the registry after verifying its staged JSON or YAML.
 
-    The staged file is read back and compared with *registry* before it
-    replaces the existing one.  Rewriting a YAML registry drops its comments.
+    Concurrent publication raises data.registry_busy. Rewriting YAML drops its comments.
     """
-
-    relative = str(path)
-    try:
-        destination = confined_path(Path(workspace), relative)
-    except ValueError as exc:
-        raise DataError("data.path", f"data registry path is not usable: {exc}") from exc
-
-    def verify(staged: Path) -> None:
-        if _parse(staged.read_bytes(), relative) != registry:
-            raise DataError("data.registry_invalid", f"data registry {relative} did not read back as written")
-
-    with staged_output(destination) as staged:
-        staged.write_bytes(encode_registry(registry, relative))
-        publish_file(staged, destination, verify=verify, overwrite=True)
+    with _registry_writer(Path(workspace), path) as destination, _staged_registry(registry, destination) as staged:
+        publish_file(staged, destination, overwrite=True)
     return destination
 
 

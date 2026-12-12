@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from ..contracts import (
     Actor,
@@ -43,8 +43,8 @@ from ..publish import publish_files, staging_path
 from .errors import DataError, single_line
 from .formats import parse_payload, table_delimiter
 from .model import DataArtifact
-from .observe import observe
-from .registry import DEFAULT_REGISTRY, DataRegistry, load_registry, write_registry
+from .observe import matches_input, observe
+from .registry import DEFAULT_REGISTRY, _WRITER_LOCK, DataRegistry, _registry_writer, _staged_registry, load_registry
 
 
 RECEIPT_SUFFIX = ".receipt.json"
@@ -217,12 +217,13 @@ class RecordedRun:
         """
 
         validate_id(role, label="input role")
-        artifact: DataArtifact | None = None
+        version = ""
         if isinstance(source, ResourceRef) or (isinstance(source, str) and source.startswith("data:")):
             ref = source if isinstance(source, ResourceRef) else ResourceRef.parse(source)
             if ref.kind != "data" or ref.part or ref.selector:
                 raise DataError("data.ref_kind", f"run input {ref} must name a whole data artifact")
             artifact = self._registry.get(ref.id)
+            version = ref.version
         else:
             relative, location = _confine(self._workspace, source, label="run input", must_exist=True)
             artifact = self._registry.find_path(relative)
@@ -235,15 +236,33 @@ class RecordedRun:
                 self._unregistered[relative] = digest
                 self._input_paths.add(relative)
                 return digest
-        observation = observe(self._workspace, artifact, parse=False)
+        observation = observe(self._workspace, artifact)
         if observation.error is not None:
             raise observation.error
+        if version and version != observation.version:
+            raise DataError(
+                "data.version_mismatch", f"input data:{artifact.id} requested {version}, observed {observation.version}",
+                artifact=artifact.id,
+            )
         binding = Binding(role, str(ResourceRef("data", artifact.id, version=observation.version)), observation.payload_digest)
         if any(item.ref == binding.ref for item in self._inputs):
             raise DataError("data.path", f"run input data:{artifact.id} is declared twice", artifact=artifact.id)
         self._inputs.append(binding)
         self._input_paths.add(artifact.path)
         return observation.payload_digest
+
+    def _verify_inputs(self, registry: DataRegistry) -> None:
+        for relative, digest in self._unregistered.items():
+            location = confined_path(self._workspace, relative)
+            if registry.find_path(relative) is not None or not location.is_file() or digest_file(location) != digest:
+                raise DataError("data.input_changed", f"run {self._run_id}: input {relative} changed during the run")
+        for binding in self._inputs:
+            ref = ResourceRef.parse(binding.ref)
+            artifact = registry.find(ref.id)
+            if artifact is None or not matches_input(binding, observe(self._workspace, artifact)):
+                raise DataError(
+                    "data.input_changed", f"run {self._run_id}: input {ref} changed during the run", artifact=ref.id,
+                )
 
     def _add(self, artifact: DataArtifact, payload: bytes) -> str:
         if artifact.id in self._outputs:
@@ -322,13 +341,12 @@ def recorded_run(
     declared inputs (with the digests taken when they were declared), that
     one output, and the parameters ``{"run", "arguments", "code", "python",
     "unregistered_inputs"}``; then the registry entries are added or
-    replaced.  Code digests and input digests are taken again at exit, and
-    a file that changed while the step ran makes the run fail.  The lock is
+    replaced. Code digests and complete input versions are checked again
+    before publication. A change during the step makes it fail. The accepted data lock is
     never touched.  If the block raises, nothing is written.
 
-    Files are staged, verified and replaced one by one with best-effort
-    rollback (``docforge.publish.publish_files``); the registry is written
-    last, so a failure while publishing leaves the registry as it was.
+    A workspace writer lock serializes publication. The registry joins the
+    staged payloads and receipts in the same publish_files rollback operation.
     """
 
     root = Path(workspace)
@@ -346,25 +364,12 @@ def recorded_run(
     yield run
     if not run._outputs:
         raise DataError("data.payload_invalid", f"run {id} wrote no outputs; nothing to record")
-    if _code_digests(root, code) != code_digests:
-        raise DataError("data.input_changed", f"run {id}: a code file changed while the run was in progress")
-    for relative, digest in run._unregistered.items():
-        if digest_file(confined_path(root, relative, allow_missing=False)) != digest:
-            raise DataError("data.input_changed", f"run {id}: input {relative} changed while the run was in progress")
-    for binding in run._inputs:
-        artifact = before.get(ResourceRef.parse(binding.ref).id)
-        if observe(root, artifact, parse=False).payload_digest != binding.digest:
-            raise DataError(
-                "data.input_changed", f"run {id}: input data:{artifact.id} changed while the run was in progress",
-                artifact=artifact.id,
-            )
     receipt_parameters: dict[str, Any] = {
         "run": id, "arguments": arguments, "code": code_digests, "python": platform.python_version(),
         "unregistered_inputs": dict(sorted(run._unregistered.items())),
     }
     actor = Actor("tool", "docforge.data.recorded_run", _version())
     limitations = ("inputs are the ones the run declared; undeclared reads are not detected",)
-    after = before
     files: list[tuple[DataArtifact, str, bytes]] = []
     for output in run._outputs.values():
         artifact = output.artifact
@@ -375,8 +380,24 @@ def recorded_run(
         )
         files.append((artifact, artifact.path, output.payload))
         files.append((artifact, artifact.receipt, _receipt_bytes(receipt)))
-        after = after.with_artifact(artifact)
-    _publish(root, before, after, files, registry_path)
+    with _registry_writer(root, registry_path) as registry_destination:
+        current = load_registry(root, registry_path)
+        after = current
+        for output in run._outputs.values():
+            artifact = output.artifact
+            if current.find(artifact.id) != before.find(artifact.id):
+                raise DataError(
+                    "data.registry_changed", f"data:{artifact.id} was registered or redeclared during run {id}; retry the run",
+                    artifact=artifact.id,
+                )
+            after = after.with_artifact(artifact)
+
+        def verify_inputs() -> None:
+            if _code_digests(root, code) != code_digests:
+                raise DataError("data.input_changed", f"run {id}: a code file changed during the run")
+            run._verify_inputs(current)
+
+        _publish(root, current, after, files, registry_destination, verify_inputs)
 
 
 def _receipt_bytes(receipt: Receipt) -> bytes:
@@ -385,13 +406,16 @@ def _receipt_bytes(receipt: Receipt) -> bytes:
 
 def _publish(
     root: Path, before: DataRegistry, after: DataRegistry, files: list[tuple[DataArtifact, str, bytes]],
-    registry_path: str,
+    registry_destination: Path, verify_inputs: Callable[[], None],
 ) -> None:
-    """Stage every file, check it reads back, replace the destinations, then write the registry."""
+    """Stage the outputs and registry, recheck inputs, and publish in one rollback group."""
 
     destinations = []
+    controls = {registry_destination, root.resolve() / _WRITER_LOCK}
     for artifact, relative, _payload in files:
         _, location = _confine(root, relative, label=f"file of data:{artifact.id}")
+        if location in controls or confined_path(root, artifact.path) in controls:
+            raise DataError("data.path", f"data:{artifact.id} overlaps a registry control file", artifact=artifact.id)
         _check_destination(root, before, artifact, location, relative)
         destinations.append(location)
     staged: list[Path] = []
@@ -406,12 +430,13 @@ def _publish(
                 Receipt.from_dict(json.loads(payload.decode("utf-8")))
             else:
                 parse_payload(artifact, payload)
-        publish_files(list(zip(staged, destinations)), overwrite=True)
+        with _staged_registry(after, registry_destination) as registry_stage:
+            verify_inputs()
+            publish_files([*zip(staged, destinations), (registry_stage, registry_destination)], overwrite=True)
     finally:
         for path in staged:
             if path.exists():
                 path.unlink()
-    write_registry(root, after, registry_path)
 
 
 def import_artifact(
@@ -450,10 +475,6 @@ def import_artifact(
     )
     single_line(note, label=f"data:{id}: import note")
     registry_path = str(registry)
-    before = load_registry(root, registry_path)
-    owner = before.find_path(relative)
-    if owner is not None and owner.id != artifact.id:
-        raise DataError("data.path", f"{relative} is already registered as data:{owner.id}", artifact=artifact.id)
     payload = location.read_bytes()
     parse_payload(artifact, payload)
     receipt = Receipt(
@@ -463,9 +484,18 @@ def import_artifact(
         parameters={"note": note} if note else {},
         limitations=("the payload was registered as found; how it was produced is not recorded",),
     )
-    if digest_file(location) != digest_bytes(payload):
-        raise DataError("data.input_changed", f"data:{id}: {relative} changed while it was being imported", artifact=artifact.id)
-    _publish(root, before, before.with_artifact(artifact), [(artifact, artifact.receipt, _receipt_bytes(receipt))], registry_path)
+    def verify_input() -> None:
+        _, actual = _confine(root, relative, label=f"path of data:{id}")
+        if not actual.is_file() or digest_file(actual) != receipt.outputs[0].digest:
+            raise DataError("data.input_changed", f"data:{id}: {relative} changed while it was being imported", artifact=artifact.id)
+
+    with _registry_writer(root, registry_path) as registry_destination:
+        before = load_registry(root, registry_path)
+        owner = before.find_path(relative)
+        if owner is not None and owner.id != artifact.id:
+            raise DataError("data.path", f"{relative} is already registered as data:{owner.id}", artifact=artifact.id)
+        files = [(artifact, artifact.receipt, _receipt_bytes(receipt))]
+        _publish(root, before, before.with_artifact(artifact), files, registry_destination, verify_input)
     return artifact
 
 
