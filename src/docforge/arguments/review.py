@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Mapping
 
 from ..contracts import Actor, Binding, Receipt, digest_json, portable_path, utc_timestamp, write_receipt
+from .anchors import reviewed_anchors_digest
 from .model import ArgumentGraph, ReviewRef, claim_content_digest, claim_premises
 from .validation import (
     REVIEW_KIND, REVIEWER_ACTOR_TYPES, VERDICT_STATUS, VERDICTS, current_versions, display_ref, lookup_version,
@@ -48,8 +49,8 @@ def record_review(
     taken from *evidence_versions* (and from the graph for cited claims),
     and every claim it rests on through a dependence relation, in role
     ``premise``, to that claim's current ``claim_version``.
-    Its parameters hold the verdict, the note and the digest of what the
-    claim says.
+    Its parameters hold the verdict, the note and digests of the claim's
+    content, anchors, and declared premises.
 
     The returned graph has those versions recorded as the claim's assessed
     versions and the claim's review set to the receipt's path and digest.
@@ -89,6 +90,7 @@ def record_review(
         + tuple(Binding(role, ref, version) for role, ref, version in premise_bindings(graph, claim.id)),
         parameters={
             "verdict": verdict, "note": note, "claim": claim_content_digest(claim),
+            "anchors": reviewed_anchors_digest(claim.anchors),
             "premises": digest_json(claim_premises(graph, claim.id)),
         },
         limitations=REVIEW_LIMITATIONS,

@@ -17,7 +17,7 @@ from typing import Any, Mapping
 from ..contracts import Digest, Receipt, ResourceRef, digest_json, parse_digest, read_receipt, validate_id
 from ..pipeline.models import Diagnostic, ValidationReport
 from ..semantic import SemanticDocument
-from .anchors import ConnectiveCuts, locate_connective, reserve_connective, resolve_block
+from .anchors import ConnectiveCuts, locate_connective, reserve_connective, resolve_block, reviewed_anchors_digest
 from .model import ArgumentGraph, Claim, Evidence, claim_content_digest, claim_premises, claim_version
 
 
@@ -296,6 +296,8 @@ def _review_state(
 
     if receipt.parameters.get("claim") != claim_content_digest(claim):
         return result("stale", "the claim's statement, kind, scope, assumptions or limitations changed after the review")
+    if receipt.parameters.get("anchors", digest_json([])) != reviewed_anchors_digest(claim.anchors):
+        return result("stale", "the review does not bind the current anchor declarations or their block content")
     if receipt.parameters.get("premises", digest_json([])) != digest_json(claim_premises(graph, claim.id)):
         return result("stale", "the relation types, conditions or assumptions changed after the review")
     bound = sorted((item.role, item.ref, item.digest) for item in receipt.inputs)

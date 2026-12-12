@@ -294,18 +294,26 @@ judgment, not a recorded computation) and status `pass` for the verdict
 `accepted`, `fail` for `rejected` and `needs-revision`. Its inputs bind every
 evidence reference of the claim to its current version and, in role
 `premise`, every claim the claim rests on through a dependence relation to
-that claim's current `claim_version`. Its parameters hold the verdict, the
-note and the digest of what the claim says. The actor must be an `Actor` of
+that claim's current `claim_version`. Its parameters hold the verdict, note,
+and digests of the claim's content, anchors and declared premises. The actor
+must be an `Actor` of
 type `human` or `agent`. Recording is refused when a cited evidence reference
 has no current version: nobody can attest to evidence that cannot be
 identified.
+
+A changed anchor declaration requires reassessment. If an author updates
+only the position of an identical, uniquely matched block in the same
+document, its unchanged `block_digest` preserves review freshness. Updating
+that digest to match different block content makes the earlier receipt
+stale. Existing receipts that omit anchor declarations need a fresh review
+for claims with anchors.
 
 A recorded review is in one of five states (`REVIEW_STATES`):
 
 | State | Meaning |
 | --- | --- |
-| `current` | the receipt verifies and binds exactly the recorded evidence versions, all of them current, and the current premise versions; nothing the claim rests on is unsettled |
-| `stale` | a valid receipt exists, but the statement, the evidence, an evidence version, a premise or the relations changed after it, or a claim it rests on is unsettled |
+| `current` | the receipt verifies and binds the current claim content, anchors, evidence versions and premises. The claim's dependencies are settled. |
+| `stale` | the receipt lacks a current binding for the claim's content, anchors, evidence or premises, or an upstream claim needs reassessment. |
 | `unknown` | no receipts root was given, or an evidence version is unknown |
 | `invalid` | the receipt file is missing or altered, its digest is not the one recorded on the claim (a replaced receipt), or it is not a review of this claim (another kind, subject, actor type or evidence level, an unknown verdict, a verdict that does not fit the status, outputs bound) |
 | `missing` | the claim records no review |

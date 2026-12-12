@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterator
 
-from ..contracts import Digest, digest_json
+from ..contracts import Digest, canonical_json, digest_json
 from ..semantic import BlockNode, InlineNode, SemanticDocument
 from .model import Anchor, RelationAnchor
 
@@ -48,6 +48,19 @@ def block_anchor_digest(block: BlockNode) -> Digest:
     """Digest a block's complete semantic content, excluding ids and source positions."""
 
     return digest_json(block.project())
+
+
+def reviewed_anchors_digest(anchors: tuple[Anchor, ...]) -> Digest:
+    """Bind anchor declarations while allowing a verified block to move within its document."""
+    declarations = []
+    for anchor in anchors:
+        declaration = anchor.to_dict()
+        if anchor.block_digest and _POSITIONAL_BLOCK_ID.fullmatch(anchor.block):
+            # The digest identifies this positional block's reviewed content.
+            # Validation still requires the author to set its current block id.
+            del declaration["block"]
+        declarations.append(declaration)
+    return digest_json(sorted(declarations, key=canonical_json))
 
 
 def _squash(text: str) -> str:
