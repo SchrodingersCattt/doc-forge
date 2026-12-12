@@ -97,4 +97,5 @@ jobs:
           tests/test_template_roles.py
           tests/test_typography.py
           tests/test_workspace_build.py
+          tests/test_workspace_pdf_engine.py
           tests/test_scientific_acceptance.py

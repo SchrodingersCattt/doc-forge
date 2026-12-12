@@ -41,6 +41,8 @@ Details are in `docforge <command> --help`.
 - `slides` — write an editable PPTX from a JSON list of titles and bullets; see [docs/slides.md](docs/slides.md)
 - `check` — check a DOCX
 - `gate abbr`, `gate references`, `gate style` — source checks from a JSON config
+- `gate evidence` — report numbers and DOIs that are absent from a supplied source pack. It checks that values occur in the sources, not that claims are true. `--repair -o FILE` also writes a copy with a placeholder. See [docs/gates.md](docs/gates.md)
+- `gate figures` — check a path and sha256 manifest against exported figure bytes; see [docs/gates.md](docs/gates.md)
 - `pipeline` — run a `docforge.pipeline.v1` spec; see [docs/pipeline.md](docs/pipeline.md)
 - `convert`, `restyle`, `audit` — semantic conversion, DOCX restyle, and package audit; see [docs/migration.md](docs/migration.md)
 
@@ -71,6 +73,8 @@ docforge contract main.md -o main.docx --template template.docx \
 
 docforge gate abbr main.tex si.tex --config gates.json --project paper
 docforge gate references --root . --config reference-gate.json
+docforge gate evidence draft.md --sources sources/
+docforge gate figures figures/manifest.json
 
 docforge pipeline pipeline.json --workspace . --output-dir dist
 ```
@@ -90,7 +94,7 @@ snapshot, backend capabilities, bound evidence and figure versions. See the
 | Lock, check or trace evidence | `docforge data lock --accept`, `docforge data verify`, and `docforge data trace data:summary#/mean`. [Data registry and receipts](docs/data.md) |
 | Bind selected data to prose and tables | `docforge bind main.md --document-id main -o resolved.md`. [Authoring syntax](docs/bindings.md) |
 | Inspect HTML or export saved figures | `docforge html --check dist/main.html` and `docforge figure export trend -o trend.svg`. [HTML contract](docs/html-contract.md), [saved figures](docs/figures.md) |
-| Run scientific evidence checks | `docforge obligations run --help`. [Audit policy and receipts](docs/audit-obligations.md) |
+| Run scientific evidence checks | `docforge obligations run --spec docforge.pipeline.json` records checks against the workspace's accepted data versions. [Audit policy and receipts](docs/audit-obligations.md) |
 | Check and trace declared arguments | `docforge claims check --help` and `docforge claims impact --help`. [Scoped arguments](docs/arguments.md) |
 
 The figure package uses Pillow and supports static external assets and Python
@@ -104,9 +108,10 @@ python -m pytest -q tests/test_scientific_acceptance.py
 ```
 
 The suite covers a replicate benchmark, a mixed structure figure with
-archived evidence, and a condition-dependent interpretation. Install
-LibreOffice to include the native PDF check. The examples measure synthetic
-outputs. External consumer migration and its savings remain unmeasured.
+archived evidence, and a condition-dependent interpretation. It reads bound
+Word cells and compares main and supplement citations with direct `md2docx`
+runs. Install LibreOffice to measure figure placement in the native PDF.
+External consumer migration and its savings remain unmeasured.
 
 ## Templates, math, figures, and citations
 
@@ -143,7 +148,7 @@ A figure is an image plus an optional caption paragraph that follows:
 Figure 1. Caption text.
 ```
 
-The following caption is the only visible caption. Alt text is stored as the drawing description and is not printed a second time. With no following caption, a descriptive alt is the caption: standalone conversion prints it as written, and template assembly numbers it as the next figure. An empty alt or a filename used as alt does not create a visible caption. `Table: Measurements.` is numbered automatically. `Table 5. Measurements.` immediately before a table keeps that number. `Table: Table 5. Measurements.` is rejected instead of printing two numbers. See [template roles and layout](docs/template-layout.md).
+The following caption is the only visible caption. Alt text is stored as the drawing description and is not printed a second time. With no following caption, a descriptive alt is the caption: standalone conversion prints it as written, and template assembly numbers it as the next figure. In template assembly, Figure, Scheme, Chart, and Supplementary Fig. captions have independent number sequences. An empty alt or a filename used as alt does not create a visible caption. `Table: Measurements.` is numbered automatically. `Table 5. Measurements.` immediately before a table keeps that number. `Table: Table 5. Measurements.` is rejected instead of printing two numbers. See [template roles and layout](docs/template-layout.md).
 
 `--figure-span column|page` sets the default width. Figures also fit within the active section text height, reserving estimated caption space and preserving aspect ratio. `span=` on the image overrides it, as in `![Figure 1|span=page](figure.png)`. `span=column` stays in the current column. In a two-column body, `span=page` puts the figure and caption in a temporary one-column section. `orientation=portrait|landscape` is separate, and landscape requires `span=page`.
 
@@ -153,7 +158,7 @@ Pipe-table separators set column alignment (`:---`, `:---:`, `---:`). An unmarke
 
 In LaTeX, `tex2docx` keeps literal text inside a `figure` in source order with each `\includegraphics`, at the body font size. Spacing between graphics is ignored. Any other figure markup is refused and no DOCX is written. The token list is in [TeX figures](docs/tex-figures.md).
 
-`--citation-base` reads numbers from an existing manifest. A key already in that manifest keeps its number. A key that appears only here is numbered `S1`, `S2`, and so on. The reference list then contains the new entries. `--bibliography-scope all` repeats the shared entries as well. `\cite{key}` and `\citep{key}` use the JSON bibliography. An unknown key fails the build.
+`--citation-base` reads numbers from an existing manifest. `\mainref{key}` keeps the number the key has in that manifest. `\cite{key}` and `\citep{key}`, and `\mainref` of a key not in the manifest, are numbered locally as `S1`, `S2`, and so on, as in `tex2docx`. The reference list then contains the locally numbered entries. `--bibliography-scope all` repeats the inherited entries as well. All three commands use the JSON bibliography. An unknown key, or an unsupported citation command such as `\citet`, fails the build.
 
 A template-backed Markdown build puts its `.manifest.json` and `.sha256` in an `_manifests/` directory under the DOCX output directory. For example, the citation base for `build/main.docx` is `build/_manifests/main.manifest.json`. Use `--sidecar-dir DIR` to select a shared location for both files. See the options for individual paths and for refreshing checksums after Word saves the document. [Template roles and layout](docs/template-layout.md)
 
@@ -174,7 +179,7 @@ Abbreviation lists stay in configuration:
 }
 ```
 
-`docforge gate abbr` reports an abbreviation that is undefined or used once. `docforge gate style` checks the rules in its config and can compare them with a baseline. `docforge gate references` checks TeX figure and table labels from its config.
+`docforge gate abbr` reports an abbreviation that is undefined or used once. `docforge gate style` checks the rules in its config and can compare them with a baseline. `docforge gate references` checks TeX figure and table labels from its config. `docforge gate evidence` and `docforge gate figures` are described in [docs/gates.md](docs/gates.md).
 
 ## Library layout
 

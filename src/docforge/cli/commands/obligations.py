@@ -24,16 +24,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ("status", "Show the status of every requirement (exit 0)"),
     ):
         action = actions.add_parser(name, help=help_text)
-        action.add_argument("--policy", type=Path, required=True, help="Audit policy file (JSON, or YAML with PyYAML)")
+        source = action.add_mutually_exclusive_group(required=True)
+        source.add_argument("--policy", type=Path, help="Audit policy file (JSON, or YAML with PyYAML)")
+        source.add_argument("--spec", type=Path, help="Scientific pipeline spec defining the audit and its accepted data lock")
         action.add_argument("--workspace", type=Path, default=Path("."), help="Workspace root (default: current directory)")
-        action.add_argument("--artifacts", type=Path, required=True, help="Artifact map file (docforge.audit.artifacts.v1)")
+        action.add_argument("--artifacts", type=Path, help="Artifact map for standalone --policy mode")
         action.add_argument("--receipts", default=None, metavar="DIR", help="Workspace-relative receipts directory (default: audit/receipts)")
         action.add_argument("--scope", default=None, metavar="REF", help="Only obligations whose target is in REF, or obligation:<id>")
         mode = action.add_mutually_exclusive_group()
         mode.add_argument("--strict", dest="mode", action="store_const", const="strict", help="Refuse unmet required obligations (default)")
         mode.add_argument("--draft", dest="mode", action="store_const", const="draft", help="Report unmet obligations as warnings")
         action.add_argument("--json", action="store_true", help="Print JSON")
-        action.set_defaults(mode="strict")
+        action.set_defaults(mode="strict", obligations_parser=action)
     parser.set_defaults(handler=_run)
 
 
@@ -50,9 +52,20 @@ def _run(args: argparse.Namespace) -> int:
         run_checks,
     )
 
-    policy = load_policy(args.policy)
-    resolver = FileEvidenceResolver.from_file(args.workspace, args.artifacts)
-    store = ReceiptStore(args.workspace, args.receipts or DEFAULT_RECEIPTS_DIR)
+    if args.spec is not None:
+        if args.artifacts is not None or args.receipts is not None:
+            args.obligations_parser.error("--spec supplies both the artifact map and receipt directory")
+        from ...compile import load_spec
+        from ...workspace import load_workspace_audit
+
+        audit = load_workspace_audit(args.workspace, load_spec(args.workspace, args.spec))
+        policy, resolver, store = audit.policy, audit.resolver, audit.store
+    else:
+        if args.artifacts is None:
+            args.obligations_parser.error("--artifacts is required with --policy")
+        policy = load_policy(args.policy)
+        resolver = FileEvidenceResolver.from_file(args.workspace, args.artifacts)
+        store = ReceiptStore(args.workspace, args.receipts or DEFAULT_RECEIPTS_DIR)
     only = policy.select(args.scope) if args.scope else None
     # A fresh registry holds only the built-in checks: the CLI never runs consumer code.
     registry = CheckRegistry()

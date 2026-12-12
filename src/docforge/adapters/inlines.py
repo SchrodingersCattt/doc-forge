@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import re
 
+from ..latex_syntax import (
+    CITATION_COMMANDS,
+    CITATION_RE,
+    citation_pattern,
+    split_citation_keys,
+    unsupported_citation_commands,
+)
 from ..semantic import InlineNode, text_node
 
 
 _MD = re.compile(
-    r"\\cite[p]?\{(?P<cite>[^}]+)\}"
-    r"|\\label\{(?P<label>[^}]+)\}"
+    citation_pattern(keys_group="cite", command_group="cite_command")
+    + r"|\\label\{(?P<label>[^}]+)\}"
     r"|\\(?:eq|auto)?ref\{(?P<ref>[^}]+)\}"
     r"|`(?P<code>[^`]+)`"
     r"|\$\$?(?P<math>[^$]+)\$\$?"
@@ -36,8 +43,7 @@ def parse_markdown_inlines(text: str) -> tuple[InlineNode, ...]:
         if match.start() > cursor:
             nodes.append(text_node(text[cursor:match.start()]))
         if match.group("cite") is not None:
-            keys = tuple(part.strip() for part in match.group("cite").split(",") if part.strip())
-            nodes.append(InlineNode("citation", attrs=(("keys", ",".join(keys)),)))
+            nodes.append(citation_node(match.group("cite_command"), match.group("cite")))
         elif match.group("label") is not None:
             label = match.group("label").strip()
             nodes.append(InlineNode("span", text=label, attrs=(("label", label),)))
@@ -97,7 +103,7 @@ def _write_markdown(node: InlineNode) -> str:
     if node.kind == "underline":
         return f"<u>{inner or node.text}</u>"
     if node.kind == "citation":
-        return "\\cite{" + node.attr("keys") + "}"
+        return citation_source(node)
     if node.kind == "break":
         return "\n"
     if node.kind == "strike":
@@ -135,7 +141,7 @@ def _write_latex(node: InlineNode) -> str:
     if node.kind == "underline":
         return "\\underline{" + (inner or _escape_latex(node.text)) + "}"
     if node.kind == "citation":
-        return "\\cite{" + node.attr("keys") + "}"
+        return citation_source(node)
     if node.kind == "break":
         return "\n"
     return inner or _escape_latex(node.text)
@@ -175,12 +181,25 @@ _TEX_CMD = re.compile(r"\\([A-Za-z]+)\*?")
 
 
 def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[InlineNode, ...]:
-    """Parse a supported TeX inline subset. Unknown commands keep their argument text."""
+    """Parse a supported TeX inline subset. Unknown commands keep their argument text.
+
+    Every command outside the subset is appended to ``diagnostics`` by name.
+    Citation commands follow :data:`docforge.latex_syntax.CITATION_COMMANDS`,
+    the same table the legacy ``tex2docx`` renderer uses. A citation-like
+    command outside it (``\\citet``), or a supported one in a form the
+    renderer does not accept (``\\citep[p.~5]{key}``, ``\\cite*{key}``), is
+    reported like any other unknown command.
+    """
 
     nodes: list[InlineNode] = []
     index = 0
     while index < len(text):
         if text[index] == "\\":
+            citation = CITATION_RE.match(text, index)
+            if citation is not None:
+                nodes.append(citation_node(citation.group("command"), citation.group("keys")))
+                index = citation.end()
+                continue
             match = _TEX_CMD.match(text, index)
             if match is None:
                 nodes.append(text_node(text[index]))
@@ -188,6 +207,12 @@ def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[
                 continue
             command = match.group(1)
             index = match.end()
+            if command in CITATION_COMMANDS:
+                # A supported name in a form CITATION_RE rejected: starred,
+                # optional argument, or no key list. Report it by its spelling.
+                if diagnostics is not None:
+                    diagnostics.append(match.group(0)[1:])
+                continue
             argument, index = _braced(text, index)
             if command in {"textbf", "mathbf"}:
                 nodes.append(InlineNode("strong", children=parse_latex_inlines(argument, diagnostics=diagnostics)))
@@ -195,9 +220,6 @@ def parse_latex_inlines(text: str, *, diagnostics: list | None = None) -> tuple[
                 nodes.append(InlineNode("emph", children=parse_latex_inlines(argument, diagnostics=diagnostics)))
             elif command == "texttt":
                 nodes.append(InlineNode("code", text=argument))
-            elif command in {"cite", "citep", "mainref"}:
-                keys = ",".join(part.strip() for part in argument.split(",") if part.strip())
-                nodes.append(InlineNode("citation", attrs=(("keys", keys),)))
             elif command == "href":
                 label, index = _braced(text, index)
                 nodes.append(InlineNode("link", attrs=(("href", argument),), children=parse_latex_inlines(label, diagnostics=diagnostics)))
@@ -257,6 +279,70 @@ def _braced(text: str, index: int) -> tuple[str, int]:
     return text[start:], len(text)
 
 
+def citation_node(command: str, raw_keys: str) -> InlineNode:
+    """Build a ``citation`` inline that remembers the command that wrote it.
+
+    ``command`` is a name from :data:`docforge.latex_syntax.CITATION_COMMANDS`
+    and also fixes the numbering domain: ``\\mainref`` uses the inherited
+    main-text numbers, ``\\cite`` and ``\\citep`` use the document's own.
+    """
+
+    if command not in CITATION_COMMANDS:
+        raise ValueError(f"unsupported citation command: {command}")
+    keys = ",".join(split_citation_keys(raw_keys))
+    return InlineNode("citation", attrs=(("command", command), ("keys", keys)))
+
+
+def citation_command(node: InlineNode) -> str:
+    """The citation command of ``node``. A node without one is ``\\cite``."""
+
+    return node.attr("command") or "cite"
+
+
+def citation_source(node: InlineNode) -> str:
+    """Write a citation node back as its TeX command.
+
+    Markdown and LaTeX use the same spelling, so ``\\mainref`` stays
+    ``\\mainref`` and ``\\citep`` stays ``\\citep``. A command outside the
+    table is refused here and by :meth:`SemanticDocument.validate`.
+    """
+
+    command = citation_command(node)
+    if command not in CITATION_COMMANDS:
+        raise ValueError(f"unsupported citation command: {command}")
+    return "\\" + command + "{" + node.attr("keys") + "}"
+
+
+def iter_citations(nodes: tuple[InlineNode, ...]):
+    """Yield every ``citation`` inline in ``nodes``, depth first."""
+
+    for node in nodes:
+        if node.kind == "citation":
+            yield node
+        yield from iter_citations(node.children)
+
+
+def unsupported_citation_text(nodes: tuple[InlineNode, ...]) -> tuple[str, ...]:
+    """Citation-like commands left in plain ``text`` inlines (``\\citet``).
+
+    Code and math inlines are literal and are not checked. Names are returned
+    without the backslash, once each, in order of first appearance.
+    """
+
+    found: dict[str, None] = {}
+
+    def visit(items: tuple[InlineNode, ...]) -> None:
+        for node in items:
+            if node.kind == "text":
+                for command in unsupported_citation_commands(node.text):
+                    found.setdefault(command, None)
+            elif node.kind not in {"code", "math"}:
+                visit(node.children)
+
+    visit(nodes)
+    return tuple(found)
+
+
 def citation_keys(nodes: tuple[InlineNode, ...]) -> tuple[str, ...]:
     found: list[str] = []
     for node in nodes:
@@ -267,6 +353,7 @@ def citation_keys(nodes: tuple[InlineNode, ...]) -> tuple[str, ...]:
 
 
 __all__ = [
-    "citation_keys", "parse_latex_inlines", "parse_markdown_inlines",
+    "citation_command", "citation_keys", "citation_node", "citation_source", "iter_citations",
+    "parse_latex_inlines", "parse_markdown_inlines", "unsupported_citation_text",
     "write_latex_inlines", "write_markdown_inlines",
 ]

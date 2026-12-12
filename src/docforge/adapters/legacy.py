@@ -84,6 +84,8 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             abstract_font_size=args.abstract_font_size,
             caption_font_size=args.caption_font_size,
             reference_font_size=args.reference_font_size,
+            figure_sizes=getattr(args, "_figure_sizes", None),
+            clean_core_comments=getattr(args, "_clean_core_comments", False),
             numbering_prefix=args.numbering_prefix,
             bibliography_scope=args.bibliography_scope,
             citation_numbering=args.citation_numbering,
@@ -151,6 +153,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         east_asia_font=args.east_asia_font,
         standalone_style=getattr(args, "standalone_style", "legacy"),
         table_grouping=getattr(args, "table_grouping", "auto"),
+        figure_sizes=getattr(args, "_figure_sizes", None),
     )
     from ..publish import publish_file, staging_path
 
@@ -187,9 +190,7 @@ def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
     validate_output_path(args.output)
     if args.output.exists() and not args.force:
         raise FileExistsError(f"Output exists; pass --force to overwrite: {args.output}")
-    source = args.main if args.target == "main" else args.si
-    if source is None:
-        raise ValueError("--target si requires --si")
+    source = tex2docx_rendered_source(args.main, args.si, args.target)
 
     def build(path: Path) -> None:
         convert_files(
@@ -200,6 +201,7 @@ def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             target=args.target,
             citation_prefix="S" if args.target == "si" else "",
             float_prefix="S" if args.target == "si" else "",
+            figure_sizes=getattr(args, "_figure_sizes", None),
         )
 
     build_validated_docx(
@@ -211,6 +213,77 @@ def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
     )
     _echo(echo, args.output)
     return 0
+
+
+def md2docx_citation_findings(document) -> tuple:
+    """Citations that Markdown to DOCX without a template cannot resolve.
+
+    The no-template ``md2docx`` renderer has no bibliography input, so it
+    prints every citation token verbatim. Each distinct token is one
+    ``citation.unresolved`` loss.
+    """
+
+    from .inlines import citation_source, iter_citations
+    from .protocol import finding
+
+    tokens: dict[str, None] = {}
+    for block in document.walk():
+        for node in iter_citations(block.inlines):
+            tokens.setdefault(citation_source(node), None)
+    return tuple(
+        finding(
+            "warning", "citation.unresolved",
+            f"{token} is written as literal text because Markdown to DOCX without a template "
+            "applies no bibliography",
+            category="loss",
+            token=token,
+        )
+        for token in tokens
+    )
+
+
+def tex2docx_rendered_source(main: Path, si: Path | None, target: str) -> Path:
+    """The TeX file ``tex2docx`` renders: ``main``, or ``si`` for ``target="si"``."""
+
+    source = main if target == "main" else si
+    if source is None:
+        raise ValueError("--target si requires --si")
+    return Path(source)
+
+
+def tex2docx_citation_findings(document, bib: Path | None) -> tuple:
+    """Citation keys that ``tex2docx`` numbers but cannot list.
+
+    ``document`` is the semantic read of the rendered file (see
+    :func:`tex2docx_rendered_source`). ``tex2docx`` numbers every cited key.
+    A key missing from ``bib`` (every key when no bibliography is given) gets
+    a number with no reference entry. Each such key is one
+    ``citation.unresolved`` loss.
+
+    This holds for a supplement as well. ``run_tex2docx`` passes no inherited
+    main-text numbers, so ``\\mainref`` in the supplement is numbered in the
+    supplement's own ``S`` domain like ``\\cite`` and is listed only when its
+    key is in ``bib``. Whether the main text cites the key does not matter.
+    """
+
+    from ..tex.bib import parse_bib
+    from .protocol import finding
+
+    entries = parse_bib(Path(bib)) if bib is not None else {}
+    missing: dict[str, None] = {}
+    for reference in document.references:
+        if reference.kind == "citation" and reference.key not in entries:
+            missing.setdefault(reference.key, None)
+    reason = "is not in the bibliography" if bib is not None else "has no bibliography (pass bib)"
+    return tuple(
+        finding(
+            "warning", "citation.unresolved",
+            f"citation key {key} {reason}; tex2docx prints its number without a reference entry",
+            category="loss",
+            key=key,
+        )
+        for key in missing
+    )
 
 
 def _echo(enabled: bool, line: object) -> None:
@@ -288,5 +361,6 @@ def tex2docx_namespace(
 
 
 __all__ = [
-    "md2docx_namespace", "run_md2docx", "run_tex2docx", "tex2docx_namespace",
+    "md2docx_citation_findings", "md2docx_namespace", "run_md2docx", "run_tex2docx",
+    "tex2docx_citation_findings", "tex2docx_namespace", "tex2docx_rendered_source",
 ]

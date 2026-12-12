@@ -18,7 +18,7 @@ import os
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from ..contracts import ConfigLayer, InputPin, ResolvedConfig, Snapshot, digest_file, digest_json, resolve_config, validate_id
 from ..pipeline.models import DocumentSpec, PipelineSpec, StageSpec, confined_path
@@ -28,6 +28,11 @@ from .profile import CompileProfile, CompileSettings
 from .request import BuildRequest
 from .source import DocumentSource, PlanningError
 from .spec import FileBackedSpec, SpecOrigin
+
+
+if TYPE_CHECKING:
+    from ..figures import FigureProvider
+    from ..workspace.service import WorkspacePlan
 
 
 STAGE_KIND = "docforge.compile"
@@ -99,6 +104,7 @@ class BuildPlan:
     pipeline: PipelineSpec
     _planned_pipeline: PipelineSpec = field(repr=False, compare=False)
     spec_origin: SpecOrigin | None = None
+    scientific: WorkspacePlan | None = None
 
     def build(self, stage_id: str) -> PlannedBuild:
         """Return the build run by stage *stage_id*; raise ``KeyError`` naming it otherwise."""
@@ -117,6 +123,7 @@ class BuildPlan:
             "targets": list(self.targets),
             "builds": [item.to_dict() for item in self.builds],
             "snapshot": self.snapshot.to_dict(),
+            **({"scientific": self.scientific.to_dict()} if self.scientific is not None else {}),
             "stages": [
                 {"id": stage.id, "kind": stage.kind, "depends_on": list(stage.depends_on)}
                 for stage in self.pipeline.stages
@@ -379,7 +386,10 @@ def _stage(item: PlannedBuild, snapshot: Snapshot) -> StageSpec:
     )
 
 
-def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *, workspace: Path | str) -> BuildPlan:
+def plan_build(
+    spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *, workspace: Path | str,
+    figure_providers: Mapping[str, FigureProvider] | None = None,
+) -> BuildPlan:
     """Plan *request* against *spec* for the project at *workspace*.
 
     Raises ``PlanningError`` (a ``ValueError``) naming the target, key or
@@ -401,6 +411,10 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
     if not root.is_dir():
         raise PlanningError(f"workspace is not a directory: {workspace}")
     documents = _documents(spec)
+    if "scientific" in spec.policy:
+        from ..workspace.backends import register_workspace_backends
+
+        register_workspace_backends()
     settings = CompileSettings.from_policy(spec.policy.get("compile"), documents=documents)
     _check_declared_values(settings)
     profile = settings.profile(request.profile)
@@ -446,7 +460,7 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
         )
         for output_format in formats:
             backend = backend_for(source.format, output_format)
-            if backend is None:
+            if backend is None or ("scientific" not in spec.policy and backend.name in {"scientific-html", "scientific-pdf"}):
                 raise PlanningError(
                     f"target {target!r}: no registered backend builds {output_format!r} from a {source.format} source "
                     f"(registered: {', '.join(item.name for item in registered_backends())})"
@@ -510,12 +524,19 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
     builds = _assign_citations(builds, documents)
     unique = {(pin.role, pin.id): pin for item in builds for pin in item.pins}
     spec_pins = (spec_pin, spec_origin.pin(root)) if spec_origin else (spec_pin,)
-    snapshot = Snapshot((*unique.values(), *spec_pins))
+    scientific = None
+    if "scientific" in spec.policy:
+        from ..workspace.service import prepare_workspace
+
+        scientific = prepare_workspace(root, spec, tuple(builds), request, figure_providers=figure_providers)
+    snapshot = Snapshot((*unique.values(), *spec_pins, *(scientific.pins if scientific is not None else ())))
     release = replace(spec.release, warnings_as_errors=spec.release.warnings_as_errors or request.strict)
     pipeline = replace(spec, stages=(*spec.stages, *(_stage(item, snapshot) for item in builds)), release=release)
+    if scientific is not None:
+        pipeline = scientific.configure_pipeline(pipeline, tuple(builds))
     return BuildPlan(
         request=request, targets=order, builds=tuple(builds), snapshot=snapshot, pipeline=pipeline,
-        _planned_pipeline=deepcopy(pipeline), spec_origin=spec_origin,
+        _planned_pipeline=deepcopy(pipeline), spec_origin=spec_origin, scientific=scientific,
     )
 
 

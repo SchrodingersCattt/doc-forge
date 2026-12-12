@@ -17,18 +17,23 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Mapping
 
-from ..contracts import digest_file, validate_id
+from ..contracts import digest_file, portable_path, validate_id
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
-from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path
+from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path, new_run_id
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
 from .backends import BackendResult, BuildContext, get_backend
-from .inputs import implicit_files, materialized_inputs
+from .inputs import declared_input_files, implicit_files, materialized_inputs
 from .planner import STAGE_KIND, BuildPlan, PlannedBuild, _resource_files, plan_build
+from .profile import CompileSettings
 from .request import BuildRequest
-from .source import PlanningError
+from .source import SOURCE_FORMATS, DocumentSource, PlanningError
 from .spec import read_spec_file
+
+
+if TYPE_CHECKING:
+    from ..figures import FigureProvider
 
 
 SPEC_FILE_NAMES = ("docforge.pipeline.json", "docforge.pipeline.yaml", "docforge.pipeline.yml")
@@ -202,7 +207,14 @@ class CompileStage:
     def run(self, context: StageContext) -> StageResult:
         build = self.plan.build(context.stage.id)
         root = context.source_root
+        scientific = self.plan.scientific
+        if scientific is not None and any(item.severity == "error" for item in scientific.diagnostics):
+            return StageResult(status="fail", diagnostics=(Diagnostic(
+                "error", "workspace.release_blocked", "scientific checks failed before document rendering",
+            ),))
         changed = [*_check_spec(root, self.plan), *_changed_inputs(root, build)]
+        if scientific is not None:
+            changed.extend(scientific.verify(root))
         if changed:
             return StageResult(status="fail", diagnostics=tuple(changed))
         changed = _check_resource_sets(root, build)
@@ -233,7 +245,16 @@ class CompileStage:
             with materialized_inputs(root, build.pins) as render_root:
                 # Validate the copied source itself before the legacy reader can open dependencies.
                 implicit_files(render_root, build.backend, build.source, build.config.value)
-                render_context = replace(build_context, workspace=render_root, stage=replace(context, source_root=render_root))
+                projection = None
+                if scientific is not None:
+                    projection = scientific.materialize(build.target, render_root)
+                    if projection.digest != self.plan.snapshot.get("scientific-projection", build.target).digest:
+                        raise PlanningError("scientific projection changed after planning")
+                    implicit_files(render_root, build.backend, build.source, build.config.value)
+                render_context = replace(
+                    build_context, workspace=render_root, stage=replace(context, source_root=render_root),
+                    projection=projection,
+                )
                 result = backend.build(render_context)
         except Exception as exc:  # noqa: BLE001 - reported as a diagnostic naming the target
             return StageResult(status="fail", diagnostics=(Diagnostic(
@@ -259,6 +280,7 @@ class CompileStage:
                 "capabilities": result.capabilities.to_dict(),
                 "limitations": list(backend.limitations),
                 "backend_provenance": dict(result.provenance),
+                **({"scientific": scientific.stage_provenance(build.target)} if scientific is not None else {}),
             },
         }
         return StageResult(
@@ -282,6 +304,8 @@ def _registry(plan: BuildPlan, consumer: Registry | None) -> Registry:
     if STAGE_KIND in registry.stages:
         raise ValueError(f"the consumer registry already registers stage kind {STAGE_KIND!r}; it is reserved for compile")
     registry.register_stage(STAGE_KIND, CompileStage(plan))
+    if plan.scientific is not None:
+        plan.scientific.register_validation(registry)
     return registry
 
 
@@ -310,7 +334,10 @@ def run_plan(
     pipeline = deepcopy(plan.pipeline)
     if pipeline != plan._planned_pipeline:
         raise PlanningError("the executable pipeline declaration changed after planning; create a new plan")
-    runner = PipelineRunner(_registry(plan, registry))
+    if plan.scientific is not None:
+        run_id = run_id or new_run_id()
+        _check_scientific_output(plan, Path(workspace), output_dir, run_id)
+    runner = PipelineRunner(_registry(plan, registry), toolchain=plan.scientific.toolchain if plan.scientific else None)
     result = runner.run(
         pipeline,
         Path(workspace),
@@ -321,6 +348,62 @@ def run_plan(
     return BuildResult(plan=plan, pipeline=result)
 
 
+def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path | str | None, run_id: str) -> None:
+    """Protect inputs from the runner's whole-directory replacement operations."""
+    from ..workspace.inputs import declared_scientific_paths
+    from ..workspace.policy import ScientificPolicy
+
+    scientific = plan.scientific
+    assert scientific is not None
+    workspace = workspace.resolve()
+    target = Path(output_dir or workspace / "dist").resolve()
+    replaced = [target.parent / f".docforge-failed-{run_id}"]
+    if plan.request.publish:
+        replaced.extend((target, target.with_name(target.name + ".previous")))
+
+    files = {pin.path for pin in plan.snapshot.pins if pin.path}
+    directories = {pin.path for pin in scientific.files if pin.directory}
+    files.update(pin.path for pin in scientific.files if not pin.directory)
+    files.update(scientific.protected_paths)
+    files.update(declared_scientific_paths(workspace, ScientificPolicy.from_spec(plan.pipeline)))
+    settings = CompileSettings.from_policy(
+        plan.pipeline.policy.get("compile"), documents=(document.id for document in plan.pipeline.documents),
+    )
+    profiles = (settings.common, *settings.profiles.values())
+    for document in plan.pipeline.documents:
+        if document.source.get("format") not in SOURCE_FORMATS:
+            continue
+        source = DocumentSource.from_mapping(document.id, document.source)
+        files.update(path for _, path in source.files())
+        files.update(path for path in (source.si, source.bib) if path)
+        directories.update(source.resources)
+        backend = "markdown-docx" if source.format == "markdown" else "tex-docx"
+        options = [
+            values for profile in profiles
+            for values in (profile.backends.get(backend, {}), profile.targets.get(document.id, {}).get(backend, {}))
+        ]
+        files.update(declared_input_files(workspace, source, options))
+    files.update(portable_path(str(item.parameters["source"])) for item in plan.pipeline.stages
+                 if item.kind == "copy-artifact" and "source" in item.parameters)
+
+    protected = [(workspace / path, path, False) for path in sorted(files)]
+    protected.extend((workspace / path, path, True) for path in sorted(directories))
+    if plan.spec_origin is not None:
+        origin = plan.spec_origin.path
+        protected.append((origin, origin.name, False))
+    destinations = [(folder.name, {folder, folder.resolve()}) for folder in replaced]
+    for path, label, tree in protected:
+        locations = {path}
+        try:
+            locations.add(path.resolve())
+        except (OSError, RuntimeError):
+            pass  # The lexical path still protects the declaration if it cannot be resolved.
+        for location in locations:
+            for name, candidates in destinations:
+                if any(location.is_relative_to(folder) or (tree and folder.is_relative_to(location)) for folder in candidates):
+                    raise PlanningError(f"scientific publication directory {name!r} overlaps input {label!r}")
+
+
 def compile_targets(
     workspace: Path | str,
     spec: PipelineSpec | Any,
@@ -329,6 +412,7 @@ def compile_targets(
     output_dir: Path | str | None = None,
     registry: Registry | None = None,
     run_id: str | None = None,
+    figure_providers: Mapping[str, FigureProvider] | None = None,
 ) -> BuildResult:
     """Plan *request* against *spec* and run it; see ``plan_build`` and ``run_plan``.
 
@@ -337,7 +421,7 @@ def compile_targets(
     the previous publication in ``output_dir`` is then left as it was.
     """
 
-    plan = plan_build(spec, request, workspace=workspace)
+    plan = plan_build(spec, request, workspace=workspace, figure_providers=figure_providers)
     return run_plan(plan, workspace, output_dir=output_dir, registry=registry, run_id=run_id)
 
 

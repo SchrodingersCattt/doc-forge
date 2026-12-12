@@ -39,6 +39,7 @@ from .table_notes import (
     extract_note_label,
 )
 from ..tex.tokenize import tokenize_tex
+from ..word_graphics import FigureSizes, fit_figure_size
 
 __all__ = [
     "Block",
@@ -1063,7 +1064,9 @@ def add_quote(doc: DocumentType, text: str) -> None:
         run.italic = True
 
 
-def add_image(doc: DocumentType, path: str, caption: str, *, alt: str | None = None) -> None:
+def add_image(
+    doc: DocumentType, path: str, caption: str, *, alt: str | None = None, size: tuple[int, int] | None = None,
+) -> None:
     """Insert an image and an optional visible caption.
 
     ``alt`` is the authored accessibility text. When it is omitted, the
@@ -1078,7 +1081,14 @@ def add_image(doc: DocumentType, path: str, caption: str, *, alt: str | None = N
     figure.alignment = WD_ALIGN_PARAGRAPH.CENTER
     figure.paragraph_format.keep_with_next = True
     set_paragraph_spacing(figure, before=5, after=2, line=1.0)
-    figure.add_run().add_picture(str(image_path), width=Cm(14.5))
+    width, height = Cm(14.5), None
+    if size is not None:
+        section = doc.sections[-1]
+        width, height = fit_figure_size(
+            size, width=section.page_width - section.left_margin - section.right_margin,
+            height=section.page_height - section.top_margin - section.bottom_margin,
+        )
+    figure.add_run().add_picture(str(image_path), width=width, height=height)
     authored_alt = caption if alt is None else alt
     _set_drawing_description(figure._p, _drawing_description(authored_alt, caption))
     if caption:
@@ -1303,6 +1313,7 @@ def add_block(
     keep_with_next: bool = False,
     table_grouping: str = "auto",
     visible_caption: str | None = None,
+    figure_size: tuple[int, int] | None = None,
 ) -> None:
     if block.kind == "heading":
         add_heading(doc, block.text, block.level)
@@ -1345,7 +1356,7 @@ def add_block(
         # following caption pass that string, including an empty string when
         # the alt must not be printed.
         caption = block.text if visible_caption is None else visible_caption
-        add_image(doc, block.path, caption, alt=block.text)
+        add_image(doc, block.path, caption, alt=block.text, size=figure_size)
     elif block.kind == "separator":
         add_separator(doc)
     else:
@@ -1609,6 +1620,7 @@ def render_blocks_to_doc(
     east_asia_font: str | None = None,
     standalone_style: str = "legacy",
     table_grouping: str = "auto",
+    figure_sizes: FigureSizes | None = None,
 ) -> DocumentType:
     """Render parsed blocks into a fresh styled document (standalone usage)."""
     if standalone_style not in {"legacy", "manuscript"}:
@@ -1664,6 +1676,7 @@ def render_blocks_to_doc(
             ),
             table_grouping=table_grouping,
             visible_caption=visible_caption,
+            figure_size=figure_sizes.get(Path(block.path)) if figure_sizes and block.kind == "image" else None,
         )
         if standalone_style == "manuscript" and block.kind == "heading" and doc.paragraphs:
             paragraph = doc.paragraphs[-1]
@@ -1765,40 +1778,6 @@ def set_cell_run_font_only(cell, font_name: str) -> None:
             fonts.attrib.pop(qn(f"w:{attribute}"), None)
 
 
-def find_abstract_value_cell(doc: DocumentType, label: str):
-    """Return the retained template cell paired with an abstract row label."""
-    for table in doc.tables:
-        row = next(
-            (item for item in table.rows if normalize_text(item.cells[0].text) == normalize_text(label)),
-            None,
-        )
-        if row is not None:
-            return row.cells[1]
-    raise ValueError(f"Could not locate abstract field in template: {label}")
-
-
-def verify_english_abstract_font(doc: DocumentType) -> None:
-    """Require explicit Times New Roman in every textual English-abstract run."""
-    cell = find_abstract_value_cell(doc, "英文摘要")
-    textual_runs = [
-        run
-        for run in cell._tc.iter(qn("w:r"))
-        if any((node.text or "") for tag in ("w:t", "w:delText") for node in run.iter(qn(tag)))
-    ]
-    if not textual_runs:
-        raise RuntimeError("English abstract contains no text runs")
-    expected = "Times New Roman"
-    for run in textual_runs:
-        properties = run.find(qn("w:rPr"))
-        fonts = properties.find(qn("w:rFonts")) if properties is not None else None
-        values = {
-            attribute: fonts.get(qn(f"w:{attribute}")) if fonts is not None else None
-            for attribute in ("ascii", "hAnsi", "eastAsia", "cs")
-        }
-        if any(value != expected for value in values.values()):
-            raise RuntimeError(f"English abstract run has incorrect font slots: {values}")
-
-
 def find_body_index(body, text: str) -> int:
     target = normalize_text(text)
     for index, child in enumerate(body.iterchildren()):
@@ -1883,14 +1862,27 @@ def replace_report_and_resume(
     template: DocumentType,
     generated: DocumentType,
     *,
-    start_marker: str = "报告正文",
-    end_markers: tuple[str, ...] = ("依托单位推荐意见", "依托单位：中山大学", "附件信息"),
+    start_marker: str,
+    end_markers: tuple[str, ...],
 ) -> None:
     """Splice generated body blocks between marker paragraphs in the template.
 
-    The default markers keep the historical zero-argument call working.
-    Pass ``start_marker`` and ``end_markers`` for any other template.
+    The template body from the paragraph whose text equals ``start_marker``
+    up to, but not including, the first later paragraph matching one of
+    ``end_markers`` is replaced by the generated body. Both markers are
+    required: the template's section labels belong to the caller.
     """
+    if not start_marker.strip():
+        raise ValueError("start_marker must be a non-empty paragraph text")
+    if isinstance(end_markers, str):
+        raise TypeError("end_markers must be a sequence of paragraph texts, not a string")
+    end_markers = tuple(end_markers)
+    if not end_markers:
+        raise ValueError("end_markers must contain at least one paragraph text")
+    # An empty marker would match ordinary blank paragraphs and truncate the
+    # template at the first one, so every marker must be non-empty.
+    if not all(isinstance(marker, str) and marker.strip() for marker in end_markers):
+        raise ValueError("every end_markers entry must be a non-empty paragraph text")
     body = template._element.body
     start = find_body_index(body, start_marker)
     end = find_body_index_after(body, start, end_markers)
@@ -1904,6 +1896,7 @@ def replace_report_and_resume(
             continue
         clone = copy.deepcopy(child)
         remap_image_relationships(clone, generated, template)
+        remap_hyperlink_relationships(clone, generated, template)
         remap_heading_style_ids(clone, template)
         body.insert(insert_index, clone)
         insert_index += 1
@@ -2089,41 +2082,3 @@ def verify_clean_review_state(path: Path) -> None:
                     retained_nodes.append((name, local))
         if retained_nodes:
             raise RuntimeError(f"Clean DOCX retained review nodes: {retained_nodes[:20]}")
-
-
-def verify_retained_metadata(
-    doc: DocumentType,
-    metadata: dict[str, str],
-    chinese: str,
-    english: str,
-    title: str,
-) -> None:
-    """Fail generation if retained basic-information or abstract fields were lost."""
-    retained_text = "\n".join(
-        cell.text
-        for table in doc.tables
-        for row in table.rows
-        for cell in row.cells
-    )
-    required = {
-        "项目名称": title,
-        "姓名": metadata.get("姓名", ""),
-        "性别": metadata.get("性别", ""),
-        "出生年月": metadata.get("出生年月", ""),
-        "民族": metadata.get("民族", ""),
-        "国别/地区": metadata.get("国别/地区", ""),
-        "博士入学年份": metadata.get("博士入学年份", ""),
-        "博士类别": metadata.get("博士类别", ""),
-        "博士年级": metadata.get("博士年级", ""),
-        "专业": metadata.get("专业", ""),
-        "英文名称": metadata.get("英文名称", ""),
-        "申请代码1": metadata.get("申请代码1", ""),
-        "研究方向": metadata.get("研究方向", ""),
-        "中文关键词": metadata.get("中文关键词", ""),
-        "英文关键词": metadata.get("英文关键词", ""),
-        "中文摘要": chinese,
-        "英文摘要": english,
-    }
-    missing = [label for label, value in required.items() if not value or value not in retained_text]
-    if missing:
-        raise RuntimeError(f"Generated DOCX lost retained metadata fields: {', '.join(missing)}")

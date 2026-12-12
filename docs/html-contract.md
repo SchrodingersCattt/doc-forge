@@ -158,12 +158,20 @@ given source, but they change when blocks are inserted before them.
 | `data-df-occurrence` | a handle that names its occurrence | `OccurrenceId` text, unique in the page, of this document |
 | `data-df-state` | every handle | `current`, `stale`, `unknown` or `unavailable` |
 | `data-df-document` | `#df-document` | the document id |
-| `data-df-source` | block elements with provenance | source file name, plus `#anchor` when there is one; never a directory or absolute path |
+| `data-df-source` | blocks with a known source filename or anchor | source basename, with `#anchor` when present, or an anchor alone |
 | `data-df-kind` | `.df-unrepresented` | the semantic kind that had no HTML form |
 
 Every handle has `tabindex="0"`. An inline handle (and a table-cell or
 fragment handle) also has `role="button"` and an `aria-label` that includes
 the state in words.
+
+In a scientific TeX document expanded from includes, a binding occurrence
+whose complete declaration comes from a single authored range records the
+`source` basename, `source_file_revision` SHA-256 digest, and one-based `line`
+in its metadata. Its `source_revision` still identifies the document and all
+included files. Bindings assembled from more than one range omit the authored
+locator. Blocks retain their IDs and any source anchors. A block without a
+known authored filename omits that part of `data-df-source`.
 
 ### Classes
 

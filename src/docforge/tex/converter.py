@@ -1,6 +1,6 @@
 """Project-agnostic TeX to DOCX conversion and validation."""
 from __future__ import annotations
-import os, re, tempfile, zipfile
+import os, re, tempfile, warnings, zipfile
 from contextvars import ContextVar
 from io import BytesIO
 from dataclasses import dataclass, field
@@ -13,10 +13,13 @@ from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn, nsdecls
 from docx.oxml import OxmlElement, parse_xml
 from ..docxdiff import Package
+from ..latex_syntax import CITATION_COMMANDS, CITATION_RE, parse_column_alignments as _parse_column_alignments
+from ..latex_syntax import substitute_tex_inputs
 from ..docxdiff.redline import W as DIFF_W, NS as DIFF_NS, _accepted_revision_view, _blocks, visible_text
 from ..math import latex_to_omml
 from ..output import validate_output_path
 from ..tables import is_grouping_column as _is_auto_merge_column
+from ..word_graphics import FigureSizes, fit_figure_size
 from .bib import CitationResolver, parse_bib, _compress_labels
 from .tokenize import Span, TableCell, tokenize_tex, spans_to_plain, plain_tex, unpaired_quote_errors
 FONT_BODY="Times New Roman"
@@ -363,6 +366,8 @@ def _apply_span(run, span: Span, font_size=None, font_name=FONT_BODY):
         run.font.superscript = True
     if span.subscript:
         run.font.subscript = True
+    if span.underline:
+        run.underline = True
     if span.color:
         run.font.color.rgb = RGBColor(
             int(span.color[0:2], 16),
@@ -496,11 +501,14 @@ def add_rich_text(paragraph, tex: str, resolver: CitationResolver | None = None,
         return _context().label_kinds.get(key)
 
     def append_tex(chunk: str):
+        dropped: list[str] = []
         spans = tokenize_tex(
             chunk,
             resolve_ref=resolve_label,
             resolve_ref_kind=resolve_label_kind,
+            unknown_commands=dropped,
         )
+        _note_unrendered_commands(dropped)
         for sp in spans:
             run = paragraph.add_run()
             _apply_span(run, sp, font_size=font_size, font_name=font_name)
@@ -510,19 +518,47 @@ def add_rich_text(paragraph, tex: str, resolver: CitationResolver | None = None,
         return
 
     pos = 0
-    for m in re.finditer(r"\\(cite|mainref)\{([^}]+)\}", tex):
+    for m in CITATION_RE.finditer(tex):
         append_tex(tex[pos:m.start()])
         _append_citation(
             paragraph,
-            m.group(2),
+            m.group("keys"),
             resolver,
             font_size=font_size,
             font_name=font_name,
-            use_inherited=m.group(1) == "mainref",
+            use_inherited=CITATION_COMMANDS[m.group("command")].inherited,
             force_superscript=citations_superscript,
         )
         pos = m.end()
     append_tex(tex[pos:])
+
+
+def _note_unrendered_commands(commands: list[str]) -> None:
+    """Record commands the tokenizer dropped, keeping only their argument text.
+
+    Inside a conversion they are collected on the active context and reported
+    once per command when the conversion finishes. A direct helper call with
+    no active conversion warns immediately.
+    """
+
+    if not commands:
+        return
+    context = _ACTIVE_CONTEXT.get()
+    if context is None:
+        _warn_unrendered_commands(commands)
+        return
+    for command in commands:
+        context.unrendered_commands.setdefault(command, None)
+
+
+def _warn_unrendered_commands(commands) -> None:
+    for command in dict.fromkeys(commands):
+        warnings.warn(
+            f"tex.unrendered_command: tex2docx does not render \\{command}; "
+            "the command is dropped and any argument is kept as plain text",
+            UserWarning,
+            stacklevel=2,
+        )
 
 
 def _set_justify(p):
@@ -700,6 +736,9 @@ class ConversionContext:
     alg_counter: int=0
     bookmark_counter: int=0
     tracker: ParaTracker = field(default_factory=ParaTracker)
+    figure_sizes: FigureSizes = field(default_factory=dict)
+    # Commands the tokenizer dropped to plain text, in order of first use.
+    unrendered_commands: dict[str, None] = field(default_factory=dict)
 
 _ACTIVE_CONTEXT: ContextVar[ConversionContext | None] = ContextVar("docforge_tex_context", default=None)
 
@@ -822,7 +861,9 @@ def add_body_paragraph(doc: Document, text: str, resolver: CitationResolver,
         p.paragraph_format.first_line_indent = Cm(0)
 
     if bold_prefix_tex:
-        spans = tokenize_tex(bold_prefix_tex)
+        dropped: list[str] = []
+        spans = tokenize_tex(bold_prefix_tex, unknown_commands=dropped)
+        _note_unrendered_commands(dropped)
         for sp in spans:
             sp.bold = True
             run = p.add_run(sp.text)
@@ -1147,7 +1188,14 @@ def add_figure(doc: Document, fig_path: str | list[str], caption_tex: str,
         img = _find_figure(one_path)
         if img:
             run = p.add_run()
-            run.add_picture(_picture_source(img), width=Inches(width_inches))
+            width, height = Inches(width_inches), None
+            if (size := context.figure_sizes.get(img.resolve())) is not None:
+                section = doc.sections[-1]
+                width, height = fit_figure_size(
+                    size, width=section.page_width - section.left_margin - section.right_margin,
+                    height=section.page_height - section.top_margin - section.bottom_margin,
+                )
+            run.add_picture(_picture_source(img), width=width, height=height)
             if idx < len(items) - 1 and items[idx + 1][0] == "image":
                 run.add_break()
         else:
@@ -1313,46 +1361,11 @@ def _parse_table_cells(line: str) -> list[TableCell]:
     return cells
 
 
-_COLUMN_ALIGNMENTS = {"l": "left", "c": "center", "r": "right"}
 _ALIGNMENT_TO_WD = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
     "center": WD_ALIGN_PARAGRAPH.CENTER,
     "right": WD_ALIGN_PARAGRAPH.RIGHT,
 }
-
-
-def _parse_column_alignments(spec: str) -> tuple[str, ...]:
-    """Extract ``l`` / ``c`` / ``r`` from a tabular preamble; ignore other tokens."""
-
-    alignments: list[str] = []
-    index = 0
-    while index < len(spec):
-        char = spec[index]
-        if char in _COLUMN_ALIGNMENTS:
-            alignments.append(_COLUMN_ALIGNMENTS[char])
-            index += 1
-            continue
-        if char == "|" or char.isspace():
-            index += 1
-            continue
-        if char in "pmb@!*><":
-            index += 1
-            while index < len(spec) and spec[index].isspace():
-                index += 1
-            if index < len(spec) and spec[index] in "{[":
-                opener = spec[index]
-                closer = "}" if opener == "{" else "]"
-                depth = 1
-                index += 1
-                while index < len(spec) and depth:
-                    if spec[index] == opener:
-                        depth += 1
-                    elif spec[index] == closer:
-                        depth -= 1
-                    index += 1
-            continue
-        index += 1
-    return tuple(alignments)
 
 
 _STACKED_CELL_RE = re.compile(r"\\(?:shortstack|makecell)\*?(?:\[[^\]]*\])?\{")
@@ -2051,18 +2064,17 @@ def _expand_inputs(text: str, base_dir: Path, seen: set[Path] | None = None) -> 
     if seen is None:
         seen = set()
 
-    def repl(m: re.Match) -> str:
-        name = m.group(2).strip()
-        if not name.endswith(".tex"):
-            name += ".tex"
+    def repl(name: str, command: str) -> str:
+        if not name:
+            return command
         path = (base_dir / name).resolve()
         if path in seen or not path.exists():
-            return m.group(0)
+            return command
         seen.add(path)
         nested = path.read_text(encoding="utf-8")
         return _expand_inputs(nested, path.parent, seen)
 
-    return re.sub(r"\\(input|include)\{([^}]+)\}", repl, text)
+    return substitute_tex_inputs(text, repl)
 
 
 def _expand_supplementary_counters(text: str) -> str:
@@ -2134,8 +2146,10 @@ def _register_trailing_citations(resolver: CitationResolver, lines: list[str]) -
     so citations further down must be numbered first or they are left out.
     """
     trailing = _strip_latex_comments("\n".join(lines))
-    for match in re.finditer(r"\\(cite|mainref)\{([^}]+)\}", trailing):
-        resolver.labels_for(match.group(2), use_inherited=match.group(1) == "mainref")
+    for match in CITATION_RE.finditer(trailing):
+        resolver.labels_for(
+            match.group("keys"), use_inherited=CITATION_COMMANDS[match.group("command")].inherited,
+        )
 
 
 def _convert_tex(tex_path: Path, out_path: Path, bib: dict[str, dict],
@@ -2676,12 +2690,15 @@ def build_validated_docx(
 
 def convert_tex(tex_path: Path,out_path: Path,bib: dict[str,dict],aux_path: Path|None=None,
                 inherited_citations: dict[str,int]|None=None,citation_prefix: str="",
-                float_prefix: str="",main_authors=None,main_affils=None,*,figure_dir: Path|None=None)->Document:
+                float_prefix: str="",main_authors=None,main_affils=None,*,figure_dir: Path|None=None,
+                figure_sizes: FigureSizes | None = None)->Document:
     tex_path=Path(tex_path).resolve(); out_path=Path(out_path)
-    context=ConversionContext(Path(figure_dir).resolve() if figure_dir else tex_path.parent/"figures",tex_path.parent)
+    context=ConversionContext(Path(figure_dir).resolve() if figure_dir else tex_path.parent/"figures",tex_path.parent,
+                              figure_sizes=figure_sizes or {})
     token=_ACTIVE_CONTEXT.set(context)
     try:
         _convert_tex(tex_path,out_path,bib,aux_path,inherited_citations,citation_prefix,float_prefix,main_authors,main_affils)
+        _warn_unrendered_commands(context.unrendered_commands)
         return Document(str(out_path))
     finally:
         _ACTIVE_CONTEXT.reset(token)
@@ -2690,10 +2707,10 @@ def convert_tex(tex_path: Path,out_path: Path,bib: dict[str,dict],aux_path: Path
 def _citation_numbers(full_text: str,bib: dict[str,dict])->dict[str,int]:
     resolver=CitationResolver(bib)
     preamble=_extract_preamble(full_text)
-    for match in re.finditer(r"\\(?:cite|mainref)\{([^}]+)\}",preamble["abstract"]): resolver.resolve(match.group(1))
+    for match in CITATION_RE.finditer(preamble["abstract"]): resolver.resolve(match.group("keys"))
     body=_body_from_text(full_text)
     body=_strip_latex_comments(body)
-    for match in re.finditer(r"\\(?:cite|mainref)\{([^}]+)\}",body): resolver.resolve(match.group(1))
+    for match in CITATION_RE.finditer(body): resolver.resolve(match.group("keys"))
     return resolver.citation_numbers()
 
 
@@ -2715,7 +2732,7 @@ def latex_to_docx(main_text: str,si_text: str|None=None,bib: dict[str,dict]|None
 
 def convert_files(main_path: Path,si_path: Path|None=None,bib_path: Path|None=None,*,output: Path|None=None,
                   target: str="main",inherited_citations: dict[str,int]|None=None,
-                  citation_prefix: str="",float_prefix: str="")->Document:
+                  citation_prefix: str="",float_prefix: str="",figure_sizes: FigureSizes | None = None)->Document:
     main_path=Path(main_path).resolve(); si_path=Path(si_path).resolve() if si_path else None
     if target not in {"main","si"}: raise ValueError("target must be 'main' or 'si'")
     source=main_path if target=="main" else si_path
@@ -2727,7 +2744,7 @@ def convert_files(main_path: Path,si_path: Path|None=None,bib_path: Path|None=No
         return convert_tex(source,out,bibliography,aux_path=si_path if target=="main" else main_path,
             inherited_citations=inherited_citations,citation_prefix=citation_prefix,
             float_prefix=float_prefix or ("S" if target=="si" else ""),figure_dir=main_path.parent/"figures",
-            main_authors=preamble["authors"],main_affils=preamble["affils"])
+            main_authors=preamble["authors"],main_affils=preamble["affils"],figure_sizes=figure_sizes)
 
 
 

@@ -400,6 +400,80 @@ def test_convert_markdown_with_style_reports_rebuild(tmp_path: Path) -> None:
     assert result.validation.ok
 
 
+# -- loss policy before staging ---------------------------------------------
+
+
+def _unresolved_citation_cases(tmp_path: Path):
+    from docforge.api import convert, read, write
+
+    sources = tmp_path / "src"
+    sources.mkdir()
+    markdown = sources / "cites.md"
+    markdown.write_text("# Title\n\nText cites \\cite{k1}.\n", encoding="utf-8")
+    tex = sources / "cites.tex"
+    tex.write_text("\\begin{document}\n\\section*{Intro}\nText cites \\cite{Missing}.\n\\end{document}\n", encoding="utf-8")
+    si = sources / "si.tex"
+    si.write_text("\\begin{document}\n\\section*{SI}\nText cites \\cite{Missing}.\n\\end{document}\n", encoding="utf-8")
+    document = read(markdown).document
+    return {
+        "md-rebuild": lambda out, **kw: convert(markdown, out, force=True, **kw),
+        "md-rebuild-style": lambda out, **kw: convert(markdown, out, style=_PROFILE, force=True, **kw),
+        "tex-rebuild": lambda out, **kw: convert(tex, out, force=True, **kw),
+        "tex-si": lambda out, **kw: convert(tex, out, si=si, target="si", force=True, **kw),
+        "semantic": lambda out, **kw: write(document, out, force=True, **kw),
+        "semantic-style": lambda out, **kw: write(document, out, style=_PROFILE, force=True, **kw),
+    }
+
+
+_CITATION_CASES = ["md-rebuild", "md-rebuild-style", "tex-rebuild", "tex-si", "semantic", "semantic-style"]
+
+
+@pytest.mark.parametrize("case", _CITATION_CASES)
+def test_loss_policy_error_refuses_before_staging_and_keeps_previous_output(
+    tmp_path: Path, monkeypatch, case: str,
+) -> None:
+    from docforge.adapters.protocol import ConversionError
+    from docforge.api import convert
+
+    run = _unresolved_citation_cases(tmp_path)[case]
+    clean = tmp_path / "src" / "clean.md"
+    clean.write_text("Clean body.\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    output = out_dir / "out.docx"
+    convert(clean, output)
+    previous = output.read_bytes()
+    audited: list[Path] = []
+    monkeypatch.setattr("docforge.adapters.docx.audit_docx", lambda path: audited.append(path))
+    with pytest.raises(ConversionError) as caught:
+        run(output, loss_policy="error")
+    assert caught.value.code == "LOSS_POLICY"
+    assert "citation.unresolved" in {item.code for item in caught.value.diagnostics}
+    # The policy gate runs before anything is rendered, staged, or audited.
+    assert audited == []
+    assert output.read_bytes() == previous
+    assert sorted(path.name for path in out_dir.iterdir()) == ["out.docx"]
+
+
+@pytest.mark.parametrize("case", _CITATION_CASES)
+def test_loss_policy_warn_publishes_audited_rebuild_with_citation_losses(tmp_path: Path, case: str) -> None:
+    import warnings
+
+    run = _unresolved_citation_cases(tmp_path)[case]
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    output = out_dir / "out.docx"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = run(output, loss_policy="warn")
+    assert result.execution_mode == "REBUILD"
+    assert result.validation.status != "fail"
+    assert "citation.unresolved" in {item.code for item in result.loss_report.diagnostics}
+    if case.endswith("-style"):
+        assert any(item.code.startswith("style.") for item in result.loss_report.diagnostics)
+    assert sorted(path.name for path in out_dir.iterdir()) == ["out.docx"]
+
+
 def test_text_export_check_is_real(tmp_path: Path) -> None:
     from docforge.api import _check_text_export
 

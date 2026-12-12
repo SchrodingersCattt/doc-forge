@@ -6,11 +6,13 @@ import json
 import subprocess
 import sys
 from dataclasses import replace
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+from docx import Document
 from lxml import etree, html
 from PIL import Image, ImageDraw
 
@@ -23,16 +25,25 @@ from docforge.contracts import Actor, Binding, Capability, CapabilityReport, Rec
 from docforge.data import DataArtifact, DataError, DataRegistry, DataResolver, UsageRecord, candidate_lock, import_artifact, impact, read_lock
 from docforge.data import read_registry, recorded_run, write_lock, write_registry
 from docforge.docxmd.verify import _soffice
-from docforge.figures import FigureProvider, FigureSpec, PanelSpec, ProviderRender, inspect_figure, render_figure
+from docforge.figures import FigureProvider, FigureSpec, PanelSpec, ProviderRender, inspect_figure, load_figure, render_figure
 from docforge.figures import resolve_figure, write_figure
 from docforge.html import check_html_contract, render_document
-from docforge.obligations import FileEvidenceResolver, ReceiptStore, load_policy, run_checks
+from docforge.obligations import run_checks
 from docforge.semantic import BlockNode, SemanticDocument, text_node
+from docforge.workspace import load_workspace_audit
 
 FIXTURES = Path(__file__).parent / "fixtures" / "scientific"
 MEAN = "data:results#row[sample=mean]/value"
 FIG_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+WORD = {"w": WORD_NS}
+MM_PER_INCH = 25.4
+MM_PER_POINT = MM_PER_INCH / 72
+EMU_PER_MM = 36_000
+# At 150 dpi a half-pixel rounds by at most 0.085 mm. Allow 0.1 mm
+# for that, the PNG resolution metadata, and native PDF coordinate rounding.
+FIGURE_SIZE_TOLERANCE_MM = 0.1
+WORD_FIGURE_SIZE_TOLERANCE_MM = 0.01
 
 
 def _json(root: Path, name: str, value: object) -> Path:
@@ -80,11 +91,11 @@ runpy.run_path(script, run_name='__main__')
     )
 
 
-def _coverage(root: Path) -> tuple[Path, Path]:
+def _write_coverage_policy(root: Path) -> None:
     (root / "dispositions.csv").write_text(
         "sample,reason\nrep-d,excluded by protocol\nrep-e,instrument failure\n", encoding="utf-8",
     )
-    policy = _json(root, "audit.json", {
+    _json(root, "audit.json", {
         "schema": "docforge.audit.policy.v1", "id": "benchmark", "version": "1",
         "obligations": [{"id": "replicate-coverage", "target": "data:summary", "requires": [
             {"coverage": {
@@ -96,7 +107,7 @@ def _coverage(root: Path) -> tuple[Path, Path]:
             {"check": {"kind": "unique-keys", "inputs": {"rows": "data:successful"}, "parameters": {"key": "sample"}}},
         ]}],
     })
-    artifact_map = _json(root, "audit-artifacts.json", {
+    _json(root, "audit-artifacts.json", {
         "schema": "docforge.audit.artifacts.v1",
         "artifacts": {
             "data:summary": {"path": "summary.json"},
@@ -104,8 +115,6 @@ def _coverage(root: Path) -> tuple[Path, Path]:
             "data:dispositions": {"path": "dispositions.csv", "key": "sample"},
         },
     })
-    run_checks(load_policy(policy), FileEvidenceResolver.from_file(root, artifact_map), store=ReceiptStore(root))
-    return policy, artifact_map
 
 
 def _benchmark(root: Path, formats: tuple[str, ...] = ("docx", "html")) -> None:
@@ -114,7 +123,7 @@ def _benchmark(root: Path, formats: tuple[str, ...] = ("docx", "html")) -> None:
     import_artifact(root, id="replicates", path="replicates.csv", format="table", key=("sample",), units={"response": "s"})
     _run_replicate_analysis(root)
     _accept(root)
-    _coverage(root)
+    _write_coverage_policy(root)
     targets = {}
     documents = []
     for name, source, figure_id in (
@@ -142,6 +151,8 @@ def _benchmark(root: Path, formats: tuple[str, ...] = ("docx", "html")) -> None:
             "scientific": {"targets": targets, "audit": {"policy": "audit.json", "artifacts": "audit-artifacts.json"}},
         },
     })
+    audit = load_workspace_audit(root)
+    run_checks(audit.policy, audit.resolver, store=audit.store)
 
 
 def _release(root: Path, *, strict: bool = False, formats: tuple[str, ...] | None = None):
@@ -170,12 +181,23 @@ def _document(root: Path, name: str):
     return tree, json.loads(tree.get_element_by_id("df-metadata").text)
 
 
-def _docx_artifacts(root: Path, name: str):
-    with ZipFile(root / "dist" / f"{name}.docx") as archive:
+def _docx_artifacts(path: Path):
+    with ZipFile(path) as archive:
         root = etree.fromstring(archive.read("word/document.xml"))
-        paragraphs = ["".join(node.itertext()) for node in root.findall(f".//{{{WORD_NS}}}p")]
-        media = [digest_bytes(archive.read(member)) for member in archive.namelist() if member.startswith("word/media/")]
+        paragraphs = ["".join(node.xpath(".//w:t/text()", namespaces=WORD))
+                      for node in root.xpath("/w:document/w:body/w:p", namespaces=WORD)]
+        media = [archive.read(member) for member in archive.namelist() if member.startswith("word/media/")]
     return root, paragraphs, media
+
+
+def _assert_bound_word_table(document: etree._Element) -> None:
+    tables = document.xpath("/w:document/w:body/w:tbl", namespaces=WORD)
+    assert len(tables) == 1, "expected one native Word table in the benchmark"
+    rows = [
+        ["".join(cell.xpath(".//w:t/text()", namespaces=WORD)) for cell in row.xpath("w:tc", namespaces=WORD)]
+        for row in tables[0].xpath("w:tr", namespaces=WORD)
+    ]
+    assert rows == [["Statistic", "Estimate"], ["Mean", "12.61 s"]]
 
 
 def test_scientific_benchmark_links_prose_cells_figures_and_supplement(tmp_path: Path, capsys) -> None:
@@ -185,15 +207,14 @@ def test_scientific_benchmark_links_prose_cells_figures_and_supplement(tmp_path:
     expected = _data(root).resolve(MEAN)
     exact = str(expected.quantity.value)
     row = str(ResourceRef("data", "results", version=expected.version, selector="row[sample=mean]"))
-    result = _release(root)
+    result = _release(root, strict=True)
     assert result.success, result.pipeline.report
 
-    assert main(["compile", "--workspace", str(root), "--plan"]) == 0
+    assert main(["compile", "--workspace", str(root), "--strict", "--plan"]) == 0
     assert json.loads(capsys.readouterr().out)["snapshot"]["digest"] == result.plan.snapshot.digest
     manifest = json.loads((root / "dist" / "manifest.json").read_text(encoding="utf-8"))
     stages = [stage["provenance"]["compile"] for stage in manifest["stages"].values()]
     assert {stage["snapshot"] for stage in stages} == {result.plan.snapshot.digest}
-    assert any(item.code == "capability.degraded" and "table.headers" in item.message for item in result.pipeline.diagnostics)
     usages = []
     for target, figure_id in (("main", "response"), ("supplement", "supplement")):
         tree, metadata = _document(root, target)
@@ -203,15 +224,22 @@ def test_scientific_benchmark_links_prose_cells_figures_and_supplement(tmp_path:
         assert metadata["resources"][row]["record"]["value"] == exact
         assert tree.xpath('//*[contains(@class,"df-mark")][@data-df-ref=$ref]', ref=row)
         assert "synthetic-unshared-reading" not in etree.tostring(tree, encoding="unicode")
-        figure = resolve_figure(FigureSpec.from_dict(json.loads((root / "figures" / f"{figure_id}.json").read_text())), workspace=root)
+        figure = resolve_figure(load_figure(root / "figures" / f"{figure_id}.json"), workspace=root)
         usages.append(figure.usage)
         report = read_bound_source(root / f"{target}.md", document_id=target, resolver=_data(root))
         usages.extend(UsageRecord.from_dict(item) for item in report.usage)
-        xml, paragraphs, media = _docx_artifacts(root, target)
-        assert any("12.61" in paragraph for paragraph in paragraphs)
-        assert render_figure(figure).digest in media and xml.findall(f".//{{{FIG_NS}}}extent")
+        xml, paragraphs, media = _docx_artifacts(root / "dist" / f"{target}.docx")
+        assert any("12.61 s" in paragraph for paragraph in paragraphs)
+        assert [digest_bytes(payload) for payload in media] == [render_figure(figure).digest]
+        extents = xml.findall(f".//{{{FIG_NS}}}extent")
+        assert len(extents) == 1
+        embedded_size = tuple(int(extents[0].attrib[axis]) / EMU_PER_MM for axis in ("cx", "cy"))
+        assert embedded_size == pytest.approx((92, 56), abs=WORD_FIGURE_SIZE_TOLERANCE_MM)
         if target == "main":
-            assert tree.xpath("//td//*[@data-df-occurrence='occurrence:main/table']")
+            table, = tree.xpath("//table[.//*[@data-df-occurrence='occurrence:main/table']]")
+            assert table.xpath("thead/tr/th/text()") == ["Statistic", "Estimate"]
+            assert table.xpath("tbody/tr[td[1]='Mean']/td[2]//*[@data-df-occurrence='occurrence:main/table']/text()") == ["12.61 s"]
+            _assert_bound_word_table(xml)
             uncertainty = metadata["resources"][str(_data(root).resolve("data:summary#/estimate").ref)]
             assert uncertainty["value"]["uncertainty"] == "0.006"
     reverse = impact(root, read_registry(root), str(expected.ref), usages)
@@ -220,6 +248,88 @@ def test_scientific_benchmark_links_prose_cells_figures_and_supplement(tmp_path:
     assert any(item.startswith("figure:response/curve@") for item in consumers)
     assert any(item.startswith("figure:supplement/curve@") for item in consumers)
     assert all((root / path).read_bytes() == data for path, data in original.items())
+
+
+def test_scientific_citation_handoff_matches_legacy_main_and_supplement(tmp_path: Path) -> None:
+    root = tmp_path / "benchmark"
+    _benchmark(root)
+    template = Document()
+    template.add_paragraph("Sample body")
+    template.save(root / "template.docx")
+    (root / "meta.md").write_text("# TITLE\n\nReplicate benchmark\n", encoding="utf-8")
+    _json(root, "refs.json", {
+        "protocol": "Protocol reference. Synthetic Journal. 2019.",
+        "shared": "Shared reference. Synthetic Journal. 2020.",
+        "supplement-only": "Supplement reference. Synthetic Journal. 2021.",
+    })
+    options = {
+        "template": "template.docx", "metadata": "meta.md", "bibliography": "refs.json",
+        "citation_format": "bracketed",
+    }
+    spec = json.loads((root / "docforge.pipeline.json").read_bytes())
+    spec["policy"]["compile"]["targets"] = {
+        "main": {"markdown-docx": options},
+        "supplement": {"markdown-docx": {**options, "numbering_prefix": "S"}},
+    }
+    _json(root, "docforge.pipeline.json", spec)
+    for target, citations in (
+        ("main", "Protocol \\citep{protocol}.\n\nShared method \\citep{shared}."),
+        ("supplement", "New method \\citep{supplement-only}.\n\nShared method \\mainref{shared}."),
+    ):
+        with (root / f"{target}.md").open("a", encoding="utf-8") as source:
+            source.write(f"\n\n{citations}\n")
+
+    result = compile_targets(root, load_spec(root), BuildRequest(targets=("supplement",)), run_id="citations")
+    assert result.success, result.pipeline.report
+    expected_maps = {
+        "main": {"protocol": 1, "shared": 2},
+        "supplement": {"shared": 2, "supplement-only": "S1"},
+    }
+    expected_citations = {
+        "main": {"Protocol [1].", "Shared method [2]."},
+        "supplement": {"New method [S1].", "Shared method [2]."},
+    }
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "docforge-figures").mkdir()
+    for target, figure_id in (("main", "response"), ("supplement", "supplement")):
+        figure = resolve_figure(load_figure(root / "figures" / f"{figure_id}.json"), workspace=root)
+        write_figure(render_figure(figure), legacy / "docforge-figures" / f"{figure_id}.png")
+        source = legacy / f"{target}.md"
+        source.write_bytes((root / source.name).read_bytes())
+        bound = read_bound_source(source, document_id=target, resolver=_data(root))
+        assert bound.ok, bound.diagnostics
+        source.write_bytes(bound.resolved_source.encode("utf-8"))
+        output = legacy / f"{target}.docx"
+        flags = ["--citation-base", str(legacy / "main.manifest.json"), "--numbering-prefix", "S"] if target == "supplement" else []
+        assert main([
+            "md2docx", str(source), "-o", str(output), "--sidecar-dir", str(legacy),
+            "--template", str(root / "template.docx"), "--metadata", str(root / "meta.md"),
+            "--bibliography", str(root / "refs.json"), "--citation-format", "bracketed", *flags,
+        ]) == 0
+
+        published = root / "dist"
+        map_path = published / f"{target}.citations.json"
+        citation_map = json.loads(map_path.read_bytes())["citation_map"]
+        direct_map = json.loads((legacy / f"{target}.manifest.json").read_bytes())["citation_map"]
+        assert citation_map == direct_map == expected_maps[target]
+        xml, paragraphs, compiled_media = _docx_artifacts(published / output.name)
+        direct_xml, direct_paragraphs, direct_media = _docx_artifacts(output)
+        assert paragraphs == direct_paragraphs
+        compiled_image, = compiled_media
+        direct_image, = direct_media
+        with Image.open(BytesIO(compiled_image)) as compiled, Image.open(BytesIO(direct_image)) as direct:
+            assert (compiled.mode, compiled.size, compiled.tobytes()) == (direct.mode, direct.size, direct.tobytes())
+        assert expected_citations[target] <= set(paragraphs)
+        if target == "main":
+            _assert_bound_word_table(xml)
+            _assert_bound_word_table(direct_xml)
+            assert any("Shared reference." in paragraph for paragraph in paragraphs)
+        else:
+            assert any("Supplement reference." in paragraph for paragraph in paragraphs)
+            assert all("Shared reference." not in paragraph for paragraph in paragraphs)
+        tree, _ = _document(root, target)
+        assert expected_citations[target] <= {p.text_content() for p in tree.xpath("//main//p")}
 
 
 def test_scientific_coverage_replay_and_bad_inputs_preserve_release(tmp_path: Path, capsys) -> None:
@@ -232,8 +342,16 @@ def test_scientific_coverage_replay_and_bad_inputs_preserve_release(tmp_path: Pa
 
     dispositions = root / "dispositions.csv"
     dispositions.write_text("sample,reason\nrep-d,excluded by protocol\n", encoding="utf-8")
-    run_checks(load_policy(root / "audit.json"), FileEvidenceResolver.from_file(root, root / "audit-artifacts.json"),
-               store=ReceiptStore(root))
+    assert main([
+        "obligations", "run", "--workspace", str(root), "--spec", str(root / "docforge.pipeline.json"), "--json",
+    ]) == 0
+    outcomes = json.loads(capsys.readouterr().out)
+    assert any(item["outcome"] == "fail" for item in outcomes)
+    assert main([
+        "obligations", "gate", "--workspace", str(root), "--spec", str(root / "docforge.pipeline.json"),
+        "--strict", "--json",
+    ]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "fail"
     rejected = _strict_docx(root)
     assert not rejected.success
     assert any(item.code == "audit.failed" and "docforge obligations plan" in item.message
@@ -392,9 +510,16 @@ def test_scientific_mixed_structure_renders_from_archived_materialized_state(tmp
 
     (root / "scene.json").unlink()
     plot_file.unlink()
-    write_figure(render_figure(figure), root / "standalone.png")
-    svg = render_figure(figure, format="svg")
-    assert len(etree.fromstring(svg.payload).xpath('//*[local-name()="image"]')) == 3
+    png_path = write_figure(render_figure(figure), root / "standalone.png").output
+    with Image.open(png_path) as png:
+        size_mm = tuple(pixels * MM_PER_INCH / dpi for pixels, dpi in zip(png.size, png.info["dpi"]))
+        assert size_mm == pytest.approx((110, 85), abs=FIGURE_SIZE_TOLERANCE_MM)
+    svg_path = write_figure(render_figure(figure, format="svg"), root / "standalone.svg").output
+    svg = etree.parse(str(svg_path)).getroot()
+    dimensions = [svg.attrib[name] for name in ("width", "height")]
+    assert all(value.endswith("mm") for value in dimensions)
+    assert [float(value[:-2]) for value in dimensions] == pytest.approx((110, 85), abs=FIGURE_SIZE_TOLERANCE_MM)
+    assert len(svg.xpath('//*[local-name()="image"]')) == 3
     assert check_html_contract(render_figure(figure, format="html").payload).ok
     for number in ("Figure 1", "Figure S1"):
         document = SemanticDocument(blocks=(BlockNode("f1", "figure", attrs={"df-ref": str(figure.ref)}, children=(
@@ -416,16 +541,38 @@ def test_scientific_native_pdf_preserves_content_caption_and_aspect(tmp_path: Pa
     result = _release(root)
     assert result.success, result.pipeline.report
     manifest = json.loads((root / "dist" / "manifest.json").read_text(encoding="utf-8"))
-    provenance = [entry["provenance"]["compile"] for entry in manifest["stages"].values()]
-    assert len(provenance) == 6 and {entry["snapshot"] for entry in provenance} == {result.plan.snapshot.digest}
-    for target, caption in (("main", "Replicate response"), ("supplement", "Supplementary response")):
+    provenance = {stage: entry["provenance"]["compile"] for stage, entry in manifest["stages"].items()}
+    assert len(provenance) == 6 and {entry["snapshot"] for entry in provenance.values()} == {result.plan.snapshot.digest}
+    for target, figure_id, caption in (
+        ("main", "response", "Replicate response"), ("supplement", "supplement", "Supplementary response"),
+    ):
+        figure = resolve_figure(load_figure(root / "figures" / f"{figure_id}.json"), workspace=root)
+        standalone = write_figure(render_figure(figure, format="pdf"), tmp_path / f"{figure_id}.pdf")
+        with fitz.open(standalone.output) as exported_figure:
+            assert len(exported_figure) == 1
+            page = exported_figure[0]
+            size_mm = (page.rect.width * MM_PER_POINT, page.rect.height * MM_PER_POINT)
+            assert size_mm == pytest.approx((92, 56), abs=FIGURE_SIZE_TOLERANCE_MM)
+        rendered = [provenance[f"compile.{target}.{kind}"] for kind in ("docx", "html", "pdf")]
+        png_digest = render_figure(figure).digest
+        for entry in rendered:
+            embedded, = entry["scientific"]["figures"]
+            assert embedded["ref"] == str(figure.ref)
+            assert embedded["png"] == png_digest
+        assert rendered[-1]["backend_provenance"]["source_docx_sha256"] == sha256(
+            (root / "dist" / f"{target}.docx").read_bytes()
+        ).hexdigest()
         with fitz.open(root / "dist" / f"{target}.pdf") as exported:
-            assert any("12.61" in page.get_text() for page in exported)
+            assert any("12.61 s" in page.get_text() for page in exported)
             pages_with_caption = [page for page in exported if page.search_for(caption)]
             assert len(pages_with_caption) == 1
             page = pages_with_caption[0]
             images = page.get_image_info()
-            assert images
+            assert len(images) == 1
             x0, y0, x1, y1 = images[0]["bbox"]
             assert 0 <= x0 < x1 <= page.rect.width and 0 <= y0 < y1 <= page.rect.height
-            assert (x1 - x0) / (y1 - y0) == pytest.approx(92 / 56, rel=0.015)
+            image_size = ((x1 - x0) * MM_PER_POINT, (y1 - y0) * MM_PER_POINT)
+            assert image_size == pytest.approx((92, 56), abs=FIGURE_SIZE_TOLERANCE_MM)
+            caption_box, = page.search_for(caption)
+            assert x0 <= caption_box.x0 < caption_box.x1 <= x1
+            assert 0 <= (caption_box.y0 - y1) * MM_PER_POINT <= 5

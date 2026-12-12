@@ -19,11 +19,15 @@ import dataclasses
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from ..contracts import CapabilityReport, Snapshot, validate_id
 from ..pipeline.models import ArtifactRef, Diagnostic, StageContext, confined_path
 from .source import SOURCE_FORMATS, DocumentSource
+
+
+if TYPE_CHECKING:
+    from ..workspace.service import DocumentProjection
 
 
 # No dot or underscore: pin ids are ``<target>.<backend>.<option>`` and must
@@ -58,6 +62,7 @@ class BuildContext:
     stage: StageContext
     citation_base: Path | None = None
     citations_output: Path | None = None
+    projection: DocumentProjection | None = None
 
     @property
     def artifact_id(self) -> str:

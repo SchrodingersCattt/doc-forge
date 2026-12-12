@@ -11,6 +11,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from ..latex_syntax import parse_column_alignments as _parse_column_alignments
 from ..pipeline.models import Diagnostic
 from ..semantic import BlockNode, DocumentMetadata, Provenance, Reference, SemanticDocument
 from .inlines import citation_keys, parse_latex_inlines
@@ -29,6 +30,9 @@ from .protocol import (
     finding,
     require_valid_document,
 )
+
+
+MULTIPLE_FIGURE_GRAPHICS = "latex.figure_multiple_graphics"
 
 
 _CAPABILITIES = FormatCapabilities(
@@ -66,9 +70,10 @@ class LatexReader:
         title = _command_arg(text, "title")
         body = _document_body(text)
         counter = _Counter()
+        title_text = _plain(title, diagnostics)
         blocks, references = _parse_body(body, source.name, counter, diagnostics)
         document = SemanticDocument(
-            metadata=DocumentMetadata(title=_plain(title)),
+            metadata=DocumentMetadata(title=title_text),
             blocks=tuple(blocks),
             references=tuple(references),
         )
@@ -112,8 +117,30 @@ class _Counter:
         return f"{prefix}{self.value}"
 
 
-def _plain(nodes_text: str) -> str:
-    return "".join(node.plain() for node in parse_latex_inlines(nodes_text)).strip()
+def _plain(nodes_text: str, diagnostics: list[Diagnostic] | None = None) -> str:
+    nodes = parse_latex_inlines(nodes_text) if diagnostics is None else _inlines(nodes_text, diagnostics)
+    return "".join(node.plain() for node in nodes).strip()
+
+
+def _inlines(raw: str, diagnostics: list[Diagnostic]):
+    """Parse inline TeX and report every command outside the supported subset.
+
+    Headings, list items, quotes, captions, and table cells go through here as
+    well as paragraphs. The legacy ``tex2docx`` renderer warns about a command
+    it drops wherever it appears, so the semantic read reports it in the same
+    places.
+    """
+
+    unknown: list[str] = []
+    inlines = parse_latex_inlines(raw, diagnostics=unknown)
+    for command in sorted(set(unknown)):
+        diagnostics.append(finding(
+            "warning", "latex.unsupported_command",
+            f"unsupported command \\{command} kept as text",
+            category="loss",
+            command=command,
+        ))
+    return inlines
 
 
 def _strip_comments(text: str) -> str:
@@ -162,15 +189,7 @@ def _parse_body(text: str, filename: str, counter: _Counter, diagnostics: list[D
         paragraph.clear()
         if not raw:
             return
-        unknown: list[str] = []
-        inlines = parse_latex_inlines(raw, diagnostics=unknown)
-        for command in sorted(set(unknown)):
-            diagnostics.append(finding(
-                "warning", "latex.unsupported_command",
-                f"unsupported command \\{command} kept as text",
-                category="loss",
-                command=command,
-            ))
+        inlines = _inlines(raw, diagnostics)
         block = BlockNode(counter.next("b"), "paragraph", inlines=inlines, provenance=Provenance(filename))
         blocks.append(block)
         _refs(inlines, references, counter)
@@ -215,8 +234,7 @@ def _parse_body(text: str, filename: str, counter: _Counter, diagnostics: list[D
             if command in _HEADINGS:
                 flush()
                 arg, index = _argument_after(text, index + 1 + len(command))
-                unknown: list[str] = []
-                inlines = parse_latex_inlines(arg, diagnostics=unknown)
+                inlines = _inlines(arg, diagnostics)
                 blocks.append(BlockNode(
                     counter.next("b"), "heading", inlines=inlines,
                     attrs=(("level", _HEADINGS[command]),),
@@ -267,47 +285,6 @@ def _argument_after(text: str, index: int) -> tuple[str, int]:
     if index < len(text) and text[index] == "{":
         return _balanced(text, index)
     return "", index
-
-
-_COLUMN_ALIGNMENTS = {"l": "left", "c": "center", "r": "right"}
-
-
-def _parse_column_alignments(spec: str) -> tuple[str, ...]:
-    """Extract ``l`` / ``c`` / ``r`` alignments from a tabular preamble.
-
-    Vertical rules and other non-alignment preamble tokens (``|``, ``p{}``,
-    ``m{}``, ``b{}``, ``@{}``, ``!{}``, ``*{}``, ``>{}``, ``<{}``) are ignored.
-    """
-
-    alignments: list[str] = []
-    index = 0
-    while index < len(spec):
-        char = spec[index]
-        if char in _COLUMN_ALIGNMENTS:
-            alignments.append(_COLUMN_ALIGNMENTS[char])
-            index += 1
-            continue
-        if char == "|" or char.isspace():
-            index += 1
-            continue
-        if char in "pmb@!*><":
-            index += 1
-            while index < len(spec) and spec[index].isspace():
-                index += 1
-            if index < len(spec) and spec[index] in "{[":
-                opener = spec[index]
-                closer = "}" if opener == "{" else "]"
-                depth = 1
-                index += 1
-                while index < len(spec) and depth:
-                    if spec[index] == opener:
-                        depth += 1
-                    elif spec[index] == closer:
-                        depth -= 1
-                    index += 1
-            continue
-        index += 1
-    return tuple(alignments)
 
 
 def _read_tabular_spec(text: str, index: int) -> tuple[tuple[str, ...], int]:
@@ -368,8 +345,7 @@ def _environment(
     if name in {"itemize", "enumerate"}:
         items = []
         for raw in re.split(r"\\item\b", body)[1:]:
-            unknown: list[str] = []
-            inlines = parse_latex_inlines(raw.strip(), diagnostics=unknown)
+            inlines = _inlines(raw.strip(), diagnostics)
             items.append(BlockNode(counter.next("b"), "list_item", inlines=inlines, provenance=provenance))
             _refs(inlines, references, counter)
         return [BlockNode(
@@ -378,8 +354,7 @@ def _environment(
             provenance=provenance,
         )]
     if name in {"quote", "quotation"}:
-        unknown = []
-        inlines = parse_latex_inlines(" ".join(body.split()), diagnostics=unknown)
+        inlines = _inlines(" ".join(body.split()), diagnostics)
         return [BlockNode(counter.next("b"), "quote", inlines=inlines, provenance=provenance)]
     if name in {"equation", "align"}:
         return [BlockNode(
@@ -390,7 +365,7 @@ def _environment(
     if name == "verbatim" or name == "lstlisting":
         return [BlockNode(counter.next("b"), "code", attrs=(("language", ""), ("code", body.strip("\n"))), provenance=provenance)]
     if name == "tabular":
-        return [_tabular(body, provenance, counter, alignments)]
+        return [_tabular(body, provenance, counter, alignments, diagnostics=diagnostics)]
     if name == "figure":
         _note_float_labels(body, diagnostics)
         return [_figure(body, provenance, counter, diagnostics)]
@@ -403,11 +378,11 @@ def _environment(
             inner = _environment_body(body, spec_end, "tabular")[0]
         else:
             inner = body
-        tabular = _tabular(inner, provenance, counter, table_alignments)
+        tabular = _tabular(inner, provenance, counter, table_alignments, diagnostics=diagnostics)
         caption = _command_arg(body, "caption")
         children = [tabular]
         if caption:
-            children.append(BlockNode(counter.next("b"), "caption", inlines=parse_latex_inlines(caption), attrs=(("kind", "table"),), provenance=provenance))
+            children.append(BlockNode(counter.next("b"), "caption", inlines=_inlines(caption, diagnostics), attrs=(("kind", "table"),), provenance=provenance))
         return children
     diagnostics.append(finding(
         "warning", "latex.unsupported_environment", f"unsupported environment {env}",
@@ -421,6 +396,8 @@ def _tabular(
     provenance: Provenance,
     counter: _Counter,
     alignments: tuple[str, ...] = (),
+    *,
+    diagnostics: list[Diagnostic] | None = None,
 ) -> BlockNode:
     rows = []
     for raw in body.split("\\\\"):
@@ -437,7 +414,11 @@ def _tabular(
                 BlockNode(
                     counter.next("b"),
                     "table_cell",
-                    inlines=parse_latex_inlines(cell.strip()),
+                    inlines=(
+                        parse_latex_inlines(cell.strip())
+                        if diagnostics is None
+                        else _inlines(cell.strip(), diagnostics)
+                    ),
                     attrs=attrs,
                     provenance=provenance,
                 )
@@ -460,9 +441,8 @@ def _note_float_labels(body: str, diagnostics: list[Diagnostic]) -> None:
 
 
 def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: list[Diagnostic]) -> BlockNode:
-    graphic = re.search(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", body)
-    path = graphic.group(1).strip() if graphic else ""
-    if not graphic:
+    graphics = re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", body)
+    if not graphics:
         diagnostics.append(finding(
             "warning", "latex.figure_missing_graphic", "figure has no includegraphics",
             category="loss",
@@ -470,12 +450,18 @@ def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: l
     caption = _command_arg(body, "caption")
     children = []
     if caption:
-        children.append(BlockNode(counter.next("b"), "caption", inlines=parse_latex_inlines(caption), provenance=provenance))
-    return BlockNode(
+        children.append(BlockNode(counter.next("b"), "caption", inlines=_inlines(caption, diagnostics), provenance=provenance))
+    figure = BlockNode(
         counter.next("b"), "figure", children=tuple(children),
-        attrs=(("path", path), ("resource", "")),
+        attrs=(("path", graphics[0].strip() if graphics else ""), ("resource", "")),
         provenance=provenance,
     )
+    if len(graphics) > 1:
+        diagnostics.append(finding(
+            "warning", MULTIPLE_FIGURE_GRAPHICS, "figure projection keeps only the first includegraphics",
+            category="loss", block=figure.id, graphics=len(graphics),
+        ))
+    return figure
 
 
 def _refs(nodes, references: list[Reference], counter: _Counter) -> None:
