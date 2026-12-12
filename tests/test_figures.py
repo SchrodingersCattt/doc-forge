@@ -11,8 +11,8 @@ from lxml import etree, html
 from PIL import Image
 
 from docforge.cli import main
-from docforge.contracts import Capability, CapabilityReport, ResourceRef, digest_bytes, read_receipt
-from docforge.data import DataArtifact, DataError, DataRegistry, candidate_lock, read_usage, write_lock, write_registry
+from docforge.contracts import Actor, Binding, Capability, CapabilityReport, Receipt, ResourceRef, digest_bytes, read_receipt, write_receipt
+from docforge.data import DataArtifact, DataError, DataRegistry, candidate_lock, read_registry, read_usage, write_lock, write_registry
 from docforge.figures import FigureProvider, FigureSpec, PanelSpec, ProviderRender, inspect_figure, render_figure, resolve_figure, write_figure
 from docforge.html import check_html_contract, render_document
 from docforge.publish import VerificationError
@@ -179,3 +179,68 @@ def test_rdkit_two_saved_scene_instances_export_offline(workspace: Path) -> None
     (workspace / "structure.mol").unlink()
     assert write_figure(render_figure(figure, format="png"), workspace / "rdkit.png").output.is_file()
     assert check_html_contract(render_figure(figure, format="html").payload).ok
+
+
+def test_failed_render_receipt_cannot_replace_published_figure(workspace: Path) -> None:
+    spec = _spec(PanelSpec("curve", "scatter", dataset="data:points", x="x", y="y"))
+    artifact = render_figure(resolve_figure(spec, workspace=workspace))
+    destination = workspace / "result.png"
+    published = write_figure(artifact, destination)
+    paths = (published.output, published.receipt, published.usage)
+    before = {path: path.read_bytes() for path in paths}
+    failed = replace(artifact, receipt=replace(artifact.receipt, status="fail"))
+    with pytest.raises(VerificationError, match="passing recorded render receipt"):
+        write_figure(failed, destination, force=True)
+    assert {path: path.read_bytes() for path in paths} == before
+
+
+@pytest.mark.parametrize(("upstream", "private"), [
+    ("figure:external#row[axis]", False),
+    ("data:archive#/records/2", False),
+    ("data:archive#/C:~1Users~1example~1observation.csv", True),
+])
+def test_upstream_selector_privacy_preserves_safe_references(workspace: Path, upstream: str, private: bool) -> None:
+    receipt = Receipt(
+        "data.import", "data:points", Actor("tool", "archive"), "imported", "not_applicable",
+        inputs=(Binding("input", upstream, digest_bytes(b"archived observation")),),
+        outputs=(Binding("output", "data:points", digest_bytes((workspace / "points.csv").read_bytes())),),
+    )
+    write_receipt(receipt, workspace, "points.receipt.json")
+    source = read_registry(workspace).get("points").with_changes(receipt="points.receipt.json")
+    registry = DataRegistry((source,))
+    write_registry(workspace, registry)
+    write_lock(workspace, candidate_lock(workspace, registry))
+    spec = _spec(PanelSpec("curve", "line", dataset="data:points", x="x", y="y"))
+    figure = resolve_figure(spec, workspace=workspace)
+    if private:
+        with pytest.raises(ValueError, match="upstream evidence selector contains a machine path") as rejected:
+            render_figure(figure, format="html")
+        assert "observation.csv" not in str(rejected.value)
+    else:
+        rendered = render_figure(figure, format="html")
+        assert check_html_contract(rendered.payload).ok and upstream.encode() in rendered.payload
+
+
+def test_scene_pin_ids_do_not_conflate_dotted_panel_and_input_ids(workspace: Path) -> None:
+    calls = []
+
+    def draw(context):
+        calls.append((context.panel_id, tuple(context.inputs)))
+        return ProviderRender(_png("green"), CapabilityReport("fixture"))
+
+    figure = resolve_figure(_spec(
+        PanelSpec("a.b", "scene", provider="fixture", inputs={"c": "scene.json"}),
+        PanelSpec("a", "scene", provider="fixture", inputs={"b.c": "scene.json"}),
+    ), workspace=workspace, providers={"fixture": FigureProvider("fixture", digest_bytes(b"fixture provider"), draw)})
+    assert calls == [("a.b", ("c",)), ("a", ("b.c",))]
+    assert len({pin.id for pin in figure.pins if pin.role == "scene-input"}) == 2
+    assert check_html_contract(render_figure(figure, format="html").payload).ok
+
+
+def test_narrow_axis_keeps_distinct_endpoint_labels(workspace: Path) -> None:
+    (workspace / "points.csv").write_text("sample,x,y,internal\na,1.00001,1,private\nb,1.00002,2,private\n", encoding="utf-8")
+    write_lock(workspace, candidate_lock(workspace, read_registry(workspace)))
+    figure = resolve_figure(_spec(PanelSpec("curve", "scatter", dataset="data:points", x="x", y="y")), workspace=workspace)
+    svg = etree.fromstring(render_figure(figure, format="svg").payload)
+    ticks = svg.xpath('//*[local-name()="text"]/text()')
+    assert "1.00001" in ticks and "1.00002" in ticks

@@ -15,9 +15,9 @@ from lxml import etree
 from PIL import Image
 
 from ..contracts import Actor, Binding, Capability, CapabilityReport, InputPin, Receipt, ResourceRef, Snapshot, digest_bytes, utc_timestamp
-from ..data import UsageSet
+from ..data import UsageSet, parse_pointer, parse_table_selector
 from ..html import check_html_contract, render_resource_page
-from ..html.metadata import absolute_path_problems, build_metadata
+from ..html.metadata import absolute_path_problems, build_metadata, is_path_text
 from ..publish import VerificationError, publish_files, staged_output
 from .draw import SVG_NS, html_fragment, raster_tree, svg_tree
 from .resolve import ResolvedFigure, _pixels
@@ -31,6 +31,23 @@ _MEDIA = {"html": "text/html", "png": "image/png", "svg": "image/svg+xml", "pdf"
 class FigureInspection:
     fragment: str
     inspection: dict[str, Any]
+
+
+def _public_upstream(refs: tuple[str, ...], panel_id: str) -> list[str]:
+    """Check decoded data selector fields before exposing lineage from a receipt."""
+
+    for text in refs:
+        ref = ResourceRef.parse(text)
+        selector = ref.selector
+        fields = (selector,)
+        if ref.kind == "data" and selector.startswith("/"):
+            fields = parse_pointer(selector)
+        elif ref.kind == "data" and selector.startswith(("row[", "column/")):
+            selected = parse_table_selector(selector)
+            fields = (selected.column, *(field for condition in selected.conditions for field in condition))
+        if any(is_path_text(field) for field in fields):
+            raise ValueError(f"panel {panel_id}: upstream evidence selector contains a machine path")
+    return list(refs)
 
 
 def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
@@ -55,7 +72,7 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
                 "rows": len(panel.points), "upstream": [str(point.ref) for point in panel.points],
             }
             resources[source_ref] = {"state": "current", "version": source_version, "evidence": panel.evidence,
-                                     "operation": panel.operation, "upstream": list(panel.upstream)}
+                                     "operation": panel.operation, "upstream": _public_upstream(panel.upstream, panel.spec.id)}
             for point in panel.points:
                 record = resources.setdefault(str(point.ref), {
                     "state": "current", "version": point.ref.version, "record": {},
@@ -165,6 +182,9 @@ class FigureWriteResult:
 
 
 def _verify(artifact: FigureArtifact, payload: bytes) -> None:
+    receipt = artifact.receipt
+    if (receipt.kind, receipt.evidence, receipt.status) != ("figure.render", "recorded", "pass"):
+        raise VerificationError("figure export requires a passing recorded render receipt")
     expected = Binding("figure-export", str(artifact.ref), artifact.digest)
     if digest_bytes(payload) != artifact.digest or artifact.receipt.subject != str(artifact.ref) or artifact.receipt.outputs != (expected,):
         raise VerificationError("figure bytes and output receipt do not agree")

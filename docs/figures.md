@@ -51,6 +51,7 @@ decimal text in inspection so browser parsing preserves their precision.
 Line plots connect rows in file order and provide a selectable point for
 each plotted row. Each native series has its own handle within the panel
 and lists all its plotted records. Both publication and HTML use the same coordinate mapping.
+The axis increases label precision when its endpoints would otherwise display alike.
 
 ## Saved declaration
 
@@ -101,6 +102,8 @@ For document embedding, give its semantic figure block
 of the same figure retain the same panel and row references and get separate
 DOM ids. The document continues to supply its own caption.
 
+Decoded data selectors in published lineage must be free of recognized
+machine paths. Other resource selectors retain their opaque grammar.
 Native marks and the table select the exact plotted records. Scene and asset
 panels expose panel-level inspection. Zoom and live scene interaction are
 reported as unsupported. The HTML adapts to the page while publication
@@ -144,7 +147,8 @@ grid. Embedded assets and scene captures remain raster in all formats.
 `render_figure` returns the rendered bytes, SHA-256 digest, a
 `docforge.receipt.v1` render record, and capability statements. Its receipt
 binds the actual input and output digests, physical settings and losses.
-`write_figure` verifies the staged bytes before publishing them alongside
+`write_figure` requires a passing recorded render receipt and verifies the staged bytes
+before publishing them alongside
 `<output>.receipt.json` and `<output>.usage.json`. The
 `docforge.usage.v1` sidecar records the exact pinned row references used by
 each panel for reverse impact inspection. Original data and scene files

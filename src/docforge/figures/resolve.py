@@ -217,7 +217,8 @@ def resolve_figure(
                 inputs[name] = _read(root, filepath, f"panel {panel.id} input {name}")
                 digest = digest_bytes(inputs[name])
                 source = ResourceRef("figure", spec.id, part=f"{panel.id}/{name}", version=digest)
-                pins.append(InputPin("scene-input", f"{panel.id}.{name}", digest))
+                identity = digest_json([panel.id, name]).partition(":")[2]
+                pins.append(InputPin("scene-input", f"input-{identity}", digest))
                 bindings.append(Binding("scene-input", str(source), digest))
             pins.append(InputPin("scene-provider", panel.id, provider.version))
             capture = provider.render(ProviderContext(

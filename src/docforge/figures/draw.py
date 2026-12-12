@@ -97,8 +97,15 @@ def _plot_ticks(panel: ResolvedPanel, plot: Box) -> tuple[tuple[str, float, floa
         (ys, lambda f: (plot.x - 15, area.y + area.height * (1 - f))),
     ):
         lower, upper = min(values), max(values)
-        bounds = ((lower, 0.5),) if lower == upper else ((lower, 0.0), (upper, 1.0))
-        ticks.extend((format(value, ".5g"), *line(fraction)) for value, fraction in bounds)
+        if lower == upper:
+            ticks.append((format(lower, ".5g"), *line(0.5)))
+            continue
+        labels = [format(value, ".5g") for value in (lower, upper)]
+        if labels[0] == labels[1]:
+            span = upper - lower
+            precision = max(6, max(lower.adjusted(), upper.adjusted()) - span.adjusted() + 2)
+            labels = [format(value, f".{precision}g") for value in (lower, upper)]
+        ticks.extend((label, *line(fraction)) for label, fraction in zip(labels, (0.0, 1.0)))
     return tuple(ticks)
 
 
