@@ -15,7 +15,7 @@ from lxml import etree
 from PIL import Image
 
 from ..contracts import Actor, Binding, Capability, CapabilityReport, InputPin, Receipt, ResourceRef, Snapshot, digest_bytes, utc_timestamp
-from ..data import UsageSet, parse_pointer, parse_table_selector
+from ..data import DataError, UsageSet, parse_pointer, parse_table_selector
 from ..html import check_html_contract, render_resource_page
 from ..html.metadata import absolute_path_problems, build_metadata, is_path_text
 from ..publish import VerificationError, publish_files, staged_output
@@ -40,11 +40,16 @@ def _public_upstream(refs: tuple[str, ...], panel_id: str) -> list[str]:
         ref = ResourceRef.parse(text)
         selector = ref.selector
         fields = (selector,)
-        if ref.kind == "data" and selector.startswith("/"):
-            fields = parse_pointer(selector)
-        elif ref.kind == "data" and selector.startswith(("row[", "column/")):
-            selected = parse_table_selector(selector)
-            fields = (selected.column, *(field for condition in selected.conditions for field in condition))
+        try:
+            if ref.kind == "data" and selector.startswith("/"):
+                fields = parse_pointer(selector)
+            elif ref.kind == "data" and selector.startswith(("row[", "column/")):
+                selected = parse_table_selector(selector)
+                fields = (selected.column, *(field for condition in selected.conditions for field in condition))
+        except DataError:
+            # Imported receipts can carry externally defined selectors.
+            # Check their raw text even when a local selector grammar does not match.
+            pass
         if any(is_path_text(field) for field in fields):
             raise ValueError(f"panel {panel_id}: upstream evidence selector contains a machine path")
     return list(refs)

@@ -197,6 +197,8 @@ def test_failed_render_receipt_cannot_replace_published_figure(workspace: Path) 
 @pytest.mark.parametrize(("upstream", "private"), [
     ("figure:external#row[axis]", False),
     ("data:archive#/records/2", False),
+    ("data:archive#row[axis]", False),
+    ("data:archive#row[axis=C:/Users/example/observation.csv", True),
     ("data:archive#/C:~1Users~1example~1observation.csv", True),
 ])
 def test_upstream_selector_privacy_preserves_safe_references(workspace: Path, upstream: str, private: bool) -> None:

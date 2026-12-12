@@ -102,8 +102,8 @@ For document embedding, give its semantic figure block
 of the same figure retain the same panel and row references and get separate
 DOM ids. The document continues to supply its own caption.
 
-Decoded data selectors in published lineage must be free of recognized
-machine paths. Other resource selectors retain their opaque grammar.
+Published lineage checks recognized selectors after decoding their fields.
+It checks externally defined selectors for machine paths in their original text.
 Native marks and the table select the exact plotted records. Scene and asset
 panels expose panel-level inspection. Zoom and live scene interaction are
 reported as unsupported. The HTML adapts to the page while publication
