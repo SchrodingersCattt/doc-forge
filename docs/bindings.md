@@ -97,9 +97,7 @@ assert check_html_contract(page.html).ok
 ```
 
 `read_bound_source(source, *, document_id, resolver, strict=True, required=(), exemptions=(), authorize=None)`
-returns a `BindingResult`. Resolved Markdown uses an inline literal for a
-categorical value's list marker or thematic-break prefix. This keeps that
-value in its authored paragraph on native readback.
+returns a `BindingResult`.
 Use `document` for the projected tree, `inspection` for HTML metadata,
 `source_revision` for the digest of the original bytes, and `resolved_source`
 for staged native Markdown or LaTeX text. Each resolved occurrence has its
@@ -129,6 +127,25 @@ scope, source revision and attribution. Authentication belongs to the
 review process. A present invalid marker still needs correction.
 
 ## CLI and staged output
+
+Staged Markdown is written for the native `docforge.api.read` adapter.
+It uses inline code spans where needed to protect literal punctuation,
+boundary spaces, and a categorical value's first token at the start of a
+line. For example, `Table: model notes` and `- recorded remark` stay in their
+authored paragraph, and a pipe in a value stays in its table cell. Native
+readback checks the document structure and visible text against the binding
+projection. The protective spans may render in a monospace font in staged
+Markdown. The projected tree displays values as text with inspection handles.
+Other Markdown readers may handle literal spans and table syntax differently.
+
+Markdown reports `binding.markdown_literal` when exact readback fails.
+For example, the reader normalizes em dashes before inline parsing. Multiple
+literal backticks have no supported encoding, and a closing bracket inside a
+bound link label can conflict with the authored link syntax. Use ordinary
+prose or a table cell when surrounding syntax conflicts. Strict binding
+blocks publication for these values. Draft binding shows a placeholder
+when it can preserve the source structure. Staged TeX uses its own escaping
+and follows the native compiler guidance above.
 
 ```sh
 docforge bind main.tex --workspace . --document-id main --required mean-text \

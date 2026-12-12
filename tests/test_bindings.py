@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from lxml import html as tree
 
+from docforge.api import read
 from docforge.bindings import read_bound_source, review_exemption, write_binding_outputs
 from docforge.cli import main
 from docforge.contracts import Actor, digest_bytes
@@ -38,20 +39,98 @@ def _resolver(root: Path, mode: str = "pinned") -> DataResolver:
     return DataResolver(root, read_registry(root), read_lock(root), mode=mode)
 
 
-@pytest.mark.parametrize("label", ["- recorded remark", "1. regular note", "---", "+ note"])
-def test_native_markdown_readback_preserves_literal_block_prefix(tmp_path, label):
-    from docforge.api import read
-
+@pytest.mark.parametrize(("prefix", "label", "suffix"), [
+    ("", "- recorded remark", ""), ("", "1. regular note", ""), ("", "---", ""), ("", "+ note", ""),
+    ("", "Table: model notes", ""), ("", "Table", ": split across the binding"), ("", "Table 2. sample", ""),
+    ("", "Keywords: category", ""), ("", "Table note: retained", ""), ("", "Table widths: malformed", ""),
+    ("", "# heading-like label", ""), ("", "> quote-like label", ""), ("", "[1] reference-like label", ""),
+    ("", "![label](relative.png)", ""), ("", "! comment-like label", ""), ("", "| label |", ""),
+    ("", "literal ` sign", ""), ("Table ", "note: retained", ""), ("Key", "words: category", ""),
+    ("A result (x) (", "Figure 2", ")"),
+])
+def test_native_markdown_readback_preserves_literal_block_prefix(tmp_path, prefix, label, suffix):
     with recorded_run(tmp_path, id="capture") as run:
         run.write_json("category", "category.json", {"label": label})
     write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
     source = tmp_path / "main.md"
-    source.write_text("{{df label data:category#/label}}\n", encoding="utf-8")
+    source.write_text(prefix + "{{df label data:category#/label}}" + suffix + "\n", encoding="utf-8")
     result = read_bound_source(source, document_id="main", resolver=_resolver(tmp_path))
-    assert result.ok
+    assert result.ok, result.diagnostics
     staged = tmp_path / "resolved.md"
-    staged.write_text(result.resolved_source, encoding="utf-8")
-    assert [(b.kind, b.plain()) for b in read(staged).document.blocks] == [("paragraph", label)]
+    write_binding_outputs(result, source=source, output=staged)
+    for document in (result.document, read(staged).document):
+        assert [(b.kind, b.attrs, b.plain()) for b in document.blocks] == [("paragraph", (), prefix + label + suffix)]
+
+
+def test_markdown_literal_text_in_prose_and_table_cells(tmp_path):
+    labels = [
+        r"<b> & \input{ignored} | 50%", "A & B < C > D # E", "&ndash; &#8211; &amp;", "<!-- literal -->",
+        "[link](relative.md)", "**bold** *emphasis* _under_ ~~strike~~", "$x$ and $$y$$", r"Macros \cite{key} \textbf{value}",
+        "C-C (x) (Figure 2)", "  padded label  ", "  ", "尾端 ≤ 5 μm", "A | B", "ending slash \\",
+    ]
+    with recorded_run(tmp_path, id="capture") as run:
+        run.write_json("category", "category.json", labels)
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    source = tmp_path / "main.markdown"
+    body = "\r\n\r\n".join(
+        f"Before {{{{df prose-{index} data:category#/{index}}}}} after."
+        for index in range(len(labels))
+    )
+    rows = "\r\n".join(f"|{{{{df cell-{index} data:category#/{index}}}}}| Keep |" for index in range(len(labels)))
+    authoring = f"{body}\r\n\r\n| Label | Control |\r\n| :--- | --- |\r\n{rows}\r\n"
+    payload = authoring.encode("utf-8-sig")
+    source.write_bytes(payload)
+
+    result = read_bound_source(source, document_id="main", resolver=_resolver(tmp_path))
+    assert result.ok, result.diagnostics
+    assert [occ.display for occ in result.occurrences] == labels * 2
+    staged = tmp_path / "resolved.markdown"
+    write_binding_outputs(result, source=source, output=staged)
+    assert source.read_bytes() == payload
+    assert staged.read_bytes().startswith(b"\xef\xbb\xbfBefore ")
+    assert staged.read_bytes().count(b"\r\n") == payload.count(b"\r\n")
+
+    for document in (result.document, read(staged).document):
+        assert [block.kind for block in document.blocks] == ["paragraph"] * len(labels) + ["table"]
+        assert [block.plain() for block in document.blocks[:-1]] == [f"Before {label} after." for label in labels]
+        assert document.references == () and document.resources == ()
+        assert [[cell.plain() for cell in row.children] for row in document.blocks[-1].children] == (
+            [["Label", "Control"]] + [[label, "Keep"] for label in labels]
+        )
+
+
+def test_markdown_unrepresentable_values_fail_strict_and_redact_in_draft(tmp_path):
+    with recorded_run(tmp_path, id="capture") as run:
+        run.write_json("category", "category.json", {
+            "other": "good value", "ticks": "use `name`", "dash": "literal — dash", "nested": "show ] this",
+        })
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    source = tmp_path / "main.md"
+    source.write_text(
+        "{{df other data:category#/other}}\n\n{{df tick data:category#/ticks}}\n\n"
+        "{{df dash data:category#/dash}}\n\n[{{df nested data:category#/nested}}](relative.md)\n",
+        encoding="utf-8",
+    )
+    resolver = _resolver(tmp_path)
+    strict = read_bound_source(source, document_id="main", resolver=resolver, required=["nested"])
+    assert not strict.ok
+    assert {item.code for item in strict.diagnostics} == {"binding.markdown_literal", "binding.required"}
+    assert [item["consumer"] for item in strict.usage] == ["occurrence:main/other"]
+    staged = tmp_path / "resolved.md"
+    staged.write_text("Existing output.\n", encoding="utf-8")
+    with pytest.raises(VerificationError, match="binding result has errors"):
+        write_binding_outputs(strict, source=source, output=staged, force=True)
+    assert staged.read_text(encoding="utf-8") == "Existing output.\n"
+
+    draft = read_bound_source(source, document_id="main", resolver=resolver, strict=False)
+    assert draft.ok and len(draft.diagnostics) == 3
+    assert set(draft.inspection["occurrences"]) == {"occurrence:main/other"}
+    assert len(draft.inspection["resources"]) == 1
+    assert all(value not in draft.resolved_source for value in ("use", "literal", "show"))
+    write_binding_outputs(draft, source=source, output=staged, force=True)
+    blocks = read(staged).document.blocks
+    assert [item.plain() for item in blocks] == ["good value"] + ["unavailable"] * 3
+    assert blocks[-1].inlines[0].kind == "link"
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import warnings
 from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -19,6 +20,7 @@ from ..contracts import (
 from ..data import DataError, DataResolver, ResolvedDatum, UsageRecord, parse_pointer, quantity_parts
 from ..pipeline.models import Diagnostic, confined_path
 from ..semantic import BlockNode, InlineNode, SemanticDocument
+from ._markdown import literal as markdown_literal, readback_signature
 from ._markers import Marker, markdown_markers, tex_markers
 
 
@@ -35,8 +37,9 @@ _TEX_ESCAPE = {
     "±": r"\ensuremath{\pm}", "−": r"\ensuremath{-}", "×": r"\ensuremath{\times}",
     "μ": r"\ensuremath{\mu}", "µ": r"\ensuremath{\mu}", "·": r"\ensuremath{\cdot}",
 }
-_MARKDOWN_ESCAPE = frozenset("\\[]{}*_<>#!|&~" + chr(96) + "$")
 _REVIEWERS = ("human", "agent")
+_UNAVAILABLE = "[unavailable]"
+_STAGE_ERROR = "binding.markdown_literal"
 
 
 @dataclass(frozen=True)
@@ -135,17 +138,14 @@ def _approved_exemptions(
     return approved, diagnostics
 
 
-def _redact_inline(value: str, pattern: re.Pattern[str]) -> str:
-    return pattern.sub("[unavailable]", value)
-
-
-def _check_markdown_assets(source: Path, text: str, workspace: Path) -> None:
+def _check_markdown_assets(source: Path, text: str, workspace: Path) -> tuple[str, ...]:
     """Confine the local images the legacy semantic source reader opens."""
     from ..markdown.launcher import IMAGE_RE, clean_markdown
 
     root = workspace if source.parent.is_relative_to(workspace) else source.parent
     directory = source.parent.relative_to(root)
     in_fence = False
+    assets = []
     for line in clean_markdown(text, strip_comments=True).splitlines():
         stripped = line.strip()
         if stripped.startswith(chr(96) * 3):
@@ -161,6 +161,8 @@ def _check_markdown_assets(source: Path, text: str, workspace: Path) -> None:
             confined_path(root, directory / path)
         except ValueError:
             raise ValueError("a Markdown figure image is outside the authorized workspace or uses a link") from None
+        assets.append(path)
+    return tuple(assets)
 
 
 def _parse_projection(source: Path, staged_text: str) -> tuple[SemanticDocument, tuple[Diagnostic, ...]]:
@@ -197,6 +199,7 @@ def _slot_counts(document: SemanticDocument, pattern: re.Pattern[str]) -> Counte
 
 def _rewrite_document(
     document: SemanticDocument, source: Path, pattern: re.Pattern[str], resolved: list[BoundOccurrence | None],
+    *, placeholder: str = _UNAVAILABLE,
 ) -> SemanticDocument:
     def inlines(node: InlineNode) -> tuple[InlineNode, ...]:
         if node.kind == "text" and pattern.search(node.text):
@@ -207,7 +210,7 @@ def _rewrite_document(
                     pieces.append(replace(node, text=node.text[cursor:match.start()], id=""))
                 occurrence = resolved[int(match[1])]
                 if occurrence is None or occurrence.ref is None:
-                    pieces.append(InlineNode("text", occurrence.display if occurrence else "[unavailable]"))
+                    pieces.append(InlineNode("text", occurrence.display if occurrence else placeholder))
                 else:
                     pieces.append(InlineNode("span", occurrence.display, attrs={
                         DF_REF: str(occurrence.ref),
@@ -219,20 +222,20 @@ def _rewrite_document(
                 pieces.append(replace(node, text=node.text[cursor:], id=""))
             return tuple(pieces)
         children = tuple(child for item in node.children for child in inlines(item))
-        attrs = tuple((key, _redact_inline(value, pattern)) for key, value in node.attrs)
-        return (replace(node, children=children, text=_redact_inline(node.text, pattern), attrs=attrs),)
+        attrs = tuple((key, pattern.sub(placeholder, value)) for key, value in node.attrs)
+        return (replace(node, children=children, text=pattern.sub(placeholder, node.text), attrs=attrs),)
 
     def block(node: BlockNode) -> BlockNode:
         provenance = replace(node.provenance, source=source.name) if node.provenance else None
         return replace(
             node, children=tuple(block(child) for child in node.children),
             inlines=tuple(child for item in node.inlines for child in inlines(item)), provenance=provenance,
-            attrs=tuple((key, _redact_inline(value, pattern)) for key, value in node.attrs),
+            attrs=tuple((key, pattern.sub(placeholder, value)) for key, value in node.attrs),
         )
 
     return replace(
         document, blocks=tuple(block(item) for item in document.blocks),
-        metadata=replace(document.metadata, title=_redact_inline(document.metadata.title, pattern)),
+        metadata=replace(document.metadata, title=pattern.sub(placeholder, document.metadata.title)),
     )
 
 
@@ -246,18 +249,76 @@ def _replace_markers(text: str, markers: list[Marker], replacements: Iterable[st
     return "".join(parts)
 
 
-def _escape_source(value: str, fmt: str) -> str:
-    if fmt == "latex":
-        return "{" + "".join(_TEX_ESCAPE.get(char, char) for char in value) + "}"
-    # The native Markdown reader recognizes block prefixes before inline
-    # escapes. A literal span keeps a categorical marker in its paragraph.
-    prefix = re.match(r"^(\s*)([-+*](?=\s)|\d+[.)](?=\s)|(?:[-*_][ ]*){3,}$)", value)
-    literal = ""
-    if prefix:
-        marker = prefix[2].rstrip()
-        value = value[prefix.start(2) + len(marker):]
-        literal = prefix[1] + "`" + marker + "`"
-    return literal + "".join(f"&#{ord(char)};" if char in _MARKDOWN_ESCAPE else char for char in value)
+def _stage_markdown(
+    path: Path, text: str, markers: list[Marker], document: SemanticDocument, pattern: re.Pattern[str],
+    resolved: list[BoundOccurrence | None], evidence: Mapping[int, tuple[dict[str, Any], str | None]],
+    workspace: Path, assets: tuple[str, ...],
+) -> tuple[str, list[BoundOccurrence | None], str, bool]:
+    protected_starts: set[int] = set()
+
+    def render(values: list[BoundOccurrence | None], placeholder: str) -> str:
+        replacements = []
+        for index, (marker, item) in enumerate(zip(markers, values)):
+            line_start = text.rfind("\n", 0, marker.start) + 1
+            line_end = text.find("\n", marker.end)
+            record, _ = evidence.get(index, ({}, None))
+            replacements.append(markdown_literal(
+                item.display if item is not None else placeholder,
+                before=text[line_start:marker.start], after=text[marker.end:line_end if line_end >= 0 else len(text)],
+                categorical=record.get("kind") == "text" and item is not None and item.ref is not None,
+                protect_start=index in protected_starts,
+            ))
+        return _replace_markers(text, markers, replacements)
+
+    def verified(staged: str, values: list[BoundOccurrence | None], placeholder: str) -> bool:
+        try:
+            # Substitution must never cause the reader to open a new asset.
+            if _check_markdown_assets(path, staged, workspace) != assets:
+                return False
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                readback, _ = _parse_projection(path, staged)
+        except ValueError:
+            # The native parser may include source text or paths in errors.
+            return False
+        projected = _rewrite_document(document, path, pattern, values, placeholder=placeholder)
+        return readback_signature(readback) == readback_signature(projected)
+
+    placeholder = _UNAVAILABLE
+    staged = render(resolved, placeholder)
+    if not markers or verified(staged, resolved, placeholder):
+        return staged, resolved, placeholder, True
+
+    # Isolate a conflicting occurrence so other values can still be staged.
+    # A bracketed placeholder may itself conflict with an authored link label.
+    accepted = [
+        replace(item, ref=None, state="unavailable", display=placeholder, code=_STAGE_ERROR)
+        if item is not None and index in evidence else item
+        for index, item in enumerate(resolved)
+    ]
+    staged = render(accepted, placeholder)
+    if not verified(staged, accepted, placeholder):
+        placeholder = "unavailable"
+        accepted = [replace(item, display=item.state) if item is not None else None for item in accepted]
+        staged = render(accepted, placeholder)
+        if not verified(staged, accepted, placeholder):
+            return staged, accepted, placeholder, False
+    for index in evidence:
+        fallback = accepted[index]
+        accepted[index] = resolved[index]
+        candidate = render(accepted, placeholder)
+        if verified(candidate, accepted, placeholder):
+            staged = candidate
+            continue
+        # A prefix such as "Table " can be authored before the binding.
+        protected_starts.add(index)
+        protected = render(accepted, placeholder)
+        if protected != candidate and verified(protected, accepted, placeholder):
+            staged = protected
+            continue
+        protected_starts.remove(index)
+        accepted[index] = fallback
+    return staged, accepted, placeholder, True
 
 
 def _private_ref(ref: ResourceRef) -> bool:
@@ -361,8 +422,7 @@ def read_bound_source(
         prefix += "X"
     pattern = re.compile(prefix + r"([0-9]+)Z")
     staged = _replace_markers(text, markers, (f"{prefix}{index}Z" for index in range(len(markers))))
-    if fmt == "markdown":
-        _check_markdown_assets(path, staged, resolver.workspace)
+    assets = _check_markdown_assets(path, staged, resolver.workspace) if fmt == "markdown" else ()
     document, source_diagnostics = _parse_projection(path, staged)
     diagnostics.extend(source_diagnostics)
     counts = _slot_counts(document, pattern)
@@ -370,6 +430,7 @@ def read_bound_source(
     references: dict[str, Any] = {}
     occurrence_metadata: dict[str, Any] = {}
     usage: list[dict[str, Any]] = []
+    evidence: dict[int, tuple[dict[str, Any], str | None]] = {}
 
     identities: list[OccurrenceId | None] = []
     for marker in markers:
@@ -378,8 +439,6 @@ def read_bound_source(
         except ValueError:
             identities.append(None)
     repeated = Counter(occurrence for occurrence in identities if occurrence is not None)
-    satisfied: set[OccurrenceId] = set()
-
     newlines = [match.start() for match in re.finditer("\n", text)]
     for index, (marker, occurrence) in enumerate(zip(markers, identities)):
         line = bisect_right(newlines, marker.start) + 1
@@ -441,6 +500,13 @@ def read_bound_source(
         except (ValueError, ArithmeticError):
             problem("binding.format", "use a scalar value and supported quantity formatting options", ref=ref)
             continue
+        if fmt == "markdown":
+            if "—" in display:
+                problem(_STAGE_ERROR, "the native Markdown reader normalizes em dashes; use a value supported by the reader")
+                continue
+            if display.count("`") > 1:
+                problem(_STAGE_ERROR, "the native Markdown reader has no reliable literal encoding for multiple backticks")
+                continue
         state = datum.dom_state
         code = ""
         if state != "current":
@@ -448,15 +514,43 @@ def read_bound_source(
             diagnostics.append(Diagnostic(
                 severity, code, f"this occurrence uses {state} evidence", details=details,
             ))
-        else:
-            satisfied.add(occurrence)
         resolved[index] = BoundOccurrence(occurrence, datum.ref, state, display, line, code)
-        references[str(datum.ref)] = record
-        occurrence_metadata[str(occurrence)] = {
-            "ref": str(datum.ref), "state": state, "display": display, "display_unit": unit,
-            "source_revision": revision, "line": line,
+        evidence[index] = record, unit
+
+    placeholder = _UNAVAILABLE
+    if fmt == "markdown":
+        rendered_source, resolved, placeholder, verified = _stage_markdown(
+            path, text, markers, document, pattern, resolved, evidence, resolver.workspace, assets,
+        )
+        if not verified:
+            diagnostics.append(Diagnostic(
+                "error", _STAGE_ERROR, "move the affected bindings into ordinary Markdown prose or table cells",
+            ))
+    else:
+        rendered_source = _replace_markers(text, markers, (
+            "{" + "".join(_TEX_ESCAPE.get(char, char) for char in (item.display if item else placeholder)) + "}"
+            for item in resolved
+        ))
+
+    satisfied: set[OccurrenceId] = set()
+    for index, (record, unit) in evidence.items():
+        item = resolved[index]
+        assert item is not None
+        if item.ref is None:
+            diagnostics.append(Diagnostic(
+                severity, _STAGE_ERROR,
+                "this value changes native Markdown parsing at this location; move the binding to ordinary prose or a table cell",
+                details={"line": item.line, "occurrence": str(item.occurrence)},
+            ))
+            continue
+        if item.state == "current":
+            satisfied.add(item.occurrence)
+        references[str(item.ref)] = record
+        occurrence_metadata[str(item.occurrence)] = {
+            "ref": str(item.ref), "state": item.state, "display": item.display, "display_unit": unit,
+            "source_revision": revision, "line": item.line,
         }
-        usage.append(UsageRecord(str(occurrence), (str(datum.ref),)).to_dict())
+        usage.append(UsageRecord(str(item.occurrence), (str(item.ref),)).to_dict())
 
     attempted = set(repeated)
     for occurrence in sorted(required_ids - satisfied, key=str):
@@ -466,13 +560,10 @@ def read_bound_source(
             severity, "binding.required", f"required occurrence {occurrence} has no current binding",
             details={"occurrence": str(occurrence)},
         ))
-    rendered_source = _replace_markers(text, markers, (
-        _escape_source(item.display if item is not None else "[unavailable]", fmt) for item in resolved
-    ))
     if payload.startswith(b"\xef\xbb\xbf"):
         rendered_source = "\ufeff" + rendered_source
     return BindingResult(
-        _rewrite_document(document, path, pattern, resolved),
+        _rewrite_document(document, path, pattern, resolved, placeholder=placeholder),
         {"resources": references, "occurrences": occurrence_metadata},
         tuple(usage), tuple(item for item in resolved if item is not None),
         tuple(diagnostics), revision, rendered_source, fmt,
