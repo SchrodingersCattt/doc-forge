@@ -1,0 +1,332 @@
+"""Running compile plans on PipelineRunner, the ``docforge compile`` command and legacy equivalence."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from docx import Document
+
+from docforge.cli import main
+from docforge.compile import (
+    BuildRequest,
+    PlanningError,
+    compile_targets,
+    load_spec,
+    plan_build,
+    run_plan,
+)
+from docforge.contracts import absolute_path_locations
+from docforge.pipeline import Registry, ValidationReport
+
+BODY = """# Results
+
+A paragraph with **bold**, *italic* and `code` text.
+
+## Details
+
+- first item
+- second item
+
+| Name | Value |
+| --- | --- |
+| alpha | 1.5 |
+| beta | 2.0 |
+
+Closing paragraph.
+"""
+
+TEMPLATE_OPTIONS = {"template": "template.docx", "metadata": "meta.md", "bibliography": "refs.json"}
+
+
+def _spec() -> dict:
+    return {
+        "schema": "docforge.pipeline.v1",
+        "documents": [
+            {"id": "note", "source": {"format": "markdown", "inputs": ["text/body.md"]}, "outputs": ["docx"]},
+            {"id": "main", "source": {"format": "markdown", "inputs": ["text/main.md"]}, "outputs": ["docx"]},
+            {
+                "id": "si", "source": {"format": "markdown", "inputs": ["text/si.md"]}, "outputs": ["docx"],
+                "depends_on": ["main"],
+            },
+        ],
+        "policy": {"compile": {
+            "targets": {
+                "main": {"markdown-docx": dict(TEMPLATE_OPTIONS)},
+                "si": {"markdown-docx": {**TEMPLATE_OPTIONS, "numbering_prefix": "S"}},
+            },
+            "profiles": {"draft": {"backends": {"markdown-docx": {"title": "Draft title"}}}},
+        }},
+    }
+
+
+def _workspace(root: Path) -> Path:
+    (root / "text").mkdir(parents=True)
+    (root / "text" / "body.md").write_text(BODY, encoding="utf-8")
+    (root / "text" / "main.md").write_text("# Introduction\n\nMain \\citep{shared}.\n", encoding="utf-8")
+    (root / "text" / "si.md").write_text("# Supplement\n\nSupplement \\citep{shared,extra}.\n", encoding="utf-8")
+    (root / "refs.json").write_text(
+        json.dumps({"shared": "Shared. Synthetic Journal. 2020.", "extra": "Extra. Synthetic Journal. 2021."}),
+        encoding="utf-8",
+    )
+    (root / "meta.md").write_text("# TITLE\n\nSynthetic title\n", encoding="utf-8")
+    template = Document()
+    template.add_paragraph("Sample body")
+    template.save(root / "template.docx")
+    (root / "docforge.pipeline.json").write_text(json.dumps(_spec()), encoding="utf-8")
+    return root
+
+
+def _part(path: Path, name: str = "word/document.xml") -> bytes:
+    with zipfile.ZipFile(path) as package:
+        return package.read(name)
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _manifest(directory: Path) -> dict:
+    return json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _compile_provenance(manifest: dict) -> dict[str, dict]:
+    return {
+        stage: result["provenance"]["compile"]
+        for stage, result in manifest["stages"].items()
+        if "compile" in result["provenance"]
+    }
+
+
+def test_standalone_markdown_matches_legacy_md2docx(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    options = {"title": "Synthetic note", "numbering_prefix": "S", "font_family": "Arial", "heading_before": 6}
+    result = compile_targets(root, _spec(), BuildRequest(targets=("note",), overrides=options), output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    legacy = tmp_path / "legacy.docx"
+    code = main([
+        "md2docx", str(root / "text" / "body.md"), "-o", str(legacy), "--title", "Synthetic note",
+        "--numbering-prefix", "S", "--font", "Arial", "--heading-before", "6",
+    ])
+    assert code == 0
+    # Compared byte for byte: nothing in this part differs between two runs.
+    assert _part(tmp_path / "out" / "note.docx") == _part(legacy)
+
+
+def test_template_backed_build_matches_legacy_and_hands_off_citations(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    result = compile_targets(root, _spec(), BuildRequest(targets=("si",)), output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    out = tmp_path / "out"
+    assert {item.id for item in result.pipeline.artifacts} == {"main.docx", "main.citations", "si.docx", "si.citations"}
+    si_text = "\n".join(paragraph.text for paragraph in Document(out / "si.docx").paragraphs)
+    assert "[1,S1]" in si_text
+    assert "S1.\tExtra." in si_text and "Shared." not in si_text
+    citations = json.loads((out / "main.citations.json").read_text(encoding="utf-8"))
+    assert citations["citation_map"] == {"shared": 1}
+    assert absolute_path_locations(citations) == ()
+    # No assembly sidecar directory leaks into the publication.
+    assert not (out / "_manifests").exists()
+
+    legacy = tmp_path / "legacy" / "main.docx"
+    code = main([
+        "md2docx", str(root / "text" / "main.md"), "-o", str(legacy), "--template", str(root / "template.docx"),
+        "--metadata", str(root / "meta.md"), "--bibliography", str(root / "refs.json"),
+    ])
+    assert code == 0
+    assert _part(out / "main.docx") == _part(legacy)
+
+
+def test_manifest_records_resolved_config_and_one_snapshot(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    request = BuildRequest(targets=("note", "si"), profile="draft")
+    result = compile_targets(root, _spec(), request, output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    manifest = _manifest(tmp_path / "out")
+    assert absolute_path_locations(manifest) == ()
+    provenance = _compile_provenance(manifest)
+    assert set(provenance) == {"compile.note.docx", "compile.main.docx", "compile.si.docx"}
+    assert {item["snapshot"] for item in provenance.values()} == {result.plan.snapshot.digest}
+    for build in result.plan.builds:
+        recorded = provenance[build.stage_id]
+        assert recorded["config"] == build.config.to_manifest()
+        assert recorded["config"]["values"]["title"] == "Draft title"
+        assert recorded["config"]["origins"]["title"] == "project"
+        assert recorded["pins"] == [pin.to_dict() for pin in build.pins]
+    assert provenance["compile.si.docx"]["citations_from"] == "main"
+    assert provenance["compile.si.docx"]["config"]["values"]["numbering_prefix"] == "S"
+
+
+def test_python_and_cli_requests_resolve_identically(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _workspace(tmp_path / "ws")
+    request = BuildRequest(targets=("note", "si"), profile="draft", overrides={"keep_comments": True, "title": "42"})
+    python = compile_targets(root, load_spec(root), request, output_dir=tmp_path / "py", run_id="python")
+    assert python.success, python.pipeline.report
+
+    argv = [
+        "compile", "note", "si", "--workspace", str(root), "--profile", "draft",
+        "--set", "keep_comments=true", "--set", 'title="42"',
+    ]
+    assert main([*argv, "--plan"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == python.plan.to_dict()
+
+    assert main([*argv, "--output-dir", str(tmp_path / "cli"), "--run-id", "cli"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["success"] is True and summary["snapshot"] == python.plan.snapshot.digest
+
+    from_python = _compile_provenance(_manifest(tmp_path / "py"))
+    from_cli = _compile_provenance(_manifest(tmp_path / "cli"))
+    assert {key: (value["config"], value["snapshot"]) for key, value in from_python.items()} == {
+        key: (value["config"], value["snapshot"]) for key, value in from_cli.items()
+    }
+
+
+def test_set_value_without_json_is_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _workspace(tmp_path / "ws")
+    assert main(["compile", "note", "--workspace", str(root), "--set", "title=plain text", "--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["builds"][0]["config"]["values"]["title"] == "plain text"
+    assert plan["builds"][0]["config"]["origins"]["title"] == "override"
+
+
+def test_failed_required_gate_leaves_previous_publication_byte_identical(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    out = tmp_path / "out"
+    first = compile_targets(root, _spec(), BuildRequest(targets=("note",)), output_dir=out)
+    assert first.success and first.pipeline.publication_status == "published"
+    published = _tree(out)
+
+    (root / "text" / "body.md").write_text(BODY + "\nA new paragraph.\n", encoding="utf-8")
+    spec = _spec()
+    spec["gates"] = [{"id": "review", "kind": "review-signed-off", "required": True}]
+    registry = Registry()
+    registry.register_gate("review-signed-off", lambda context: ValidationReport("fail", ({
+        "severity": "error", "code": "review.missing", "message": "no sign-off recorded",
+    },)))
+    second = compile_targets(root, spec, BuildRequest(targets=("note",)), output_dir=out, registry=registry)
+    assert not second.success
+    assert second.pipeline.publication_status == "failed"
+    assert [item.code for item in second.pipeline.diagnostics] == ["review.missing"]
+    assert _tree(out) == published
+    assert not (tmp_path / "out.previous").exists()
+    # The registry passed in is not modified.
+    assert set(registry.stages) == set()
+
+
+def test_input_changed_between_plan_and_run_fails_the_stage(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    plan = plan_build(_spec(), BuildRequest(targets=("note",)), workspace=root)
+    (root / "text" / "body.md").write_text(BODY + "\nEdited after planning.\n", encoding="utf-8")
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert not result.success
+    stage = result.pipeline.stage_results["compile.note.docx"]
+    assert stage.status == "fail"
+    (diagnostic,) = stage.diagnostics
+    assert diagnostic.code == "compile.input_changed"
+    assert "text/body.md" in diagnostic.message
+    assert not (tmp_path / "out").exists()
+
+
+def test_input_removed_between_plan_and_run_fails_the_stage(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    plan = plan_build(_spec(), BuildRequest(targets=("main",)), workspace=root)
+    (root / "refs.json").unlink()
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    codes = [item.code for item in result.pipeline.stage_results["compile.main.docx"].diagnostics]
+    assert codes == ["compile.input_missing"]
+
+
+def test_degraded_capability_is_a_warning_and_fails_under_strict(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    lenient = compile_targets(
+        root, _spec(), BuildRequest(targets=("note",), overrides={"skip_images": True}), output_dir=tmp_path / "a",
+    )
+    assert lenient.success
+    assert [item.code for item in lenient.pipeline.diagnostics] == ["capability.degraded"]
+    strict = compile_targets(
+        root, _spec(), BuildRequest(targets=("note",), overrides={"skip_images": True}, strict=True),
+        output_dir=tmp_path / "b",
+    )
+    assert not strict.success
+    assert not (tmp_path / "b").exists()
+
+
+def test_backend_failure_names_the_target(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    (root / "template.docx").write_bytes(b"this is not a DOCX package")
+    result = compile_targets(root, _spec(), BuildRequest(targets=("main",)), output_dir=tmp_path / "out")
+    (diagnostic,) = result.pipeline.stage_results["compile.main.docx"].diagnostics
+    assert diagnostic.code == "compile.backend_failed"
+    assert "target main: backend markdown-docx failed" in diagnostic.message
+
+
+def test_latex_target_builds_with_companions(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    (root / "tex").mkdir(parents=True)
+    (root / "tex" / "main.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nText \\cite{a}. See Section~\\ref{sec:more}.\n"
+        "\\bibliography{refs}\n\\end{document}\n", encoding="utf-8",
+    )
+    (root / "tex" / "si.tex").write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\section{More}\\label{sec:more}\nText.\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (root / "tex" / "refs.bib").write_text("@article{a, title={A title}, author={Doe, J.}, year={2020}}\n", encoding="utf-8")
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{
+            "id": "paper", "outputs": ["docx"],
+            "source": {"format": "latex", "main": "tex/main.tex", "si": "tex/si.tex", "bib": "tex/refs.bib"},
+        }],
+    }
+    result = compile_targets(root, spec, BuildRequest(), output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    text = "\n".join(paragraph.text for paragraph in Document(tmp_path / "out" / "paper.docx").paragraphs)
+    assert "See Section S1" in text
+    config = result.plan.builds[0].config.to_manifest()
+    assert config["values"]["si"] == "tex/si.tex" and config["origins"]["si"] == "target"
+    assert {pin.path for pin in result.plan.snapshot.pins if pin.path} == {"tex/main.tex", "tex/si.tex", "tex/refs.bib"}
+
+
+def test_cli_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = _workspace(tmp_path / "ws")
+    assert main(["compile", "missing", "--workspace", str(root)]) == 2
+    assert "unknown target(s) missing" in capsys.readouterr().err
+    assert main(["compile", "note", "--workspace", str(root), "--set", "novalue"]) == 2
+    (root / "template.docx").write_bytes(b"this is not a DOCX package")
+    assert main(["compile", "main", "--workspace", str(root), "--output-dir", str(tmp_path / "out")]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["success"] is False
+    assert "compile.backend_failed" in captured.err
+
+
+def test_no_publish_stages_the_build(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    result = compile_targets(root, _spec(), BuildRequest(targets=("note",), publish=False), output_dir=tmp_path / "out")
+    assert result.success and result.pipeline.publication_status == "staged"
+    assert not (tmp_path / "out").exists()
+
+
+def test_load_spec_finds_exactly_one_spec(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    assert load_spec(root).documents[0].id == "note"
+    (root / "docforge.pipeline.yaml").write_text("schema: docforge.pipeline.v1\n", encoding="utf-8")
+    with pytest.raises(PlanningError, match="more than one pipeline spec"):
+        load_spec(root)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(PlanningError, match="no pipeline spec"):
+        load_spec(empty)
+    assert load_spec(empty, root / "docforge.pipeline.json").documents[1].id == "main"
+
+
+def test_compile_stage_kind_is_reserved(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    registry = Registry().register_stage("docforge.compile", lambda context: None)
+    with pytest.raises(ValueError, match="reserved for compile"):
+        compile_targets(root, _spec(), BuildRequest(targets=("note",)), output_dir=tmp_path / "out", registry=registry)
+    with pytest.raises(ValueError, match="run id"):
+        compile_targets(root, _spec(), BuildRequest(targets=("note",)), output_dir=tmp_path / "out", run_id="../x")

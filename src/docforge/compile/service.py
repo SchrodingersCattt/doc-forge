@@ -1,0 +1,254 @@
+"""Run a compile plan on the existing ``PipelineRunner``.
+
+``compile_targets`` is the one entry point the command line and Python
+callers share: it plans the request, registers the stage kind the plan's
+stages use, and hands the generated ``PipelineSpec`` to ``PipelineRunner``.
+Staging, verification, the manifest, publication and keeping the previous
+release when the build fails are the runner's existing behavior.
+
+Each compile stage checks its pinned inputs against the bytes on disk before
+and after it renders, so a file that changed between planning and the build
+(or during the build) fails the stage instead of being published under a
+snapshot it does not match.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..contracts import digest_file, validate_id
+from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, confined_path
+from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
+from .backends import BuildContext, get_backend
+from .planner import STAGE_KIND, BuildPlan, PlannedBuild, plan_build
+from .request import BuildRequest
+from .source import PlanningError
+
+
+SPEC_FILE_NAMES = ("docforge.pipeline.json", "docforge.pipeline.yaml", "docforge.pipeline.yml")
+
+
+@dataclass(frozen=True)
+class BuildResult:
+    """The plan that was run and the runner's result."""
+
+    plan: BuildPlan
+    pipeline: PipelineResult
+
+    @property
+    def success(self) -> bool:
+        return self.pipeline.success
+
+    @property
+    def manifest(self) -> Path | None:
+        """The ``manifest.json`` of the publication, the staged build or the failure receipt."""
+
+        return self.pipeline.manifest
+
+    def to_dict(self) -> dict[str, Any]:
+        """A summary as JSON data: no absolute path, and the plan in full."""
+
+        return {
+            "success": self.pipeline.success,
+            "publication_status": self.pipeline.publication_status,
+            "run_id": self.pipeline.run_id,
+            "snapshot": self.plan.snapshot.digest,
+            "artifacts": [item.to_dict() for item in self.pipeline.artifacts],
+            "diagnostics": [item.to_dict() for item in self.pipeline.diagnostics],
+            "plan": self.plan.to_dict(),
+        }
+
+
+def load_spec(workspace: Path | str, path: Path | str | None = None) -> PipelineSpec:
+    """Read the pipeline spec of *workspace*.
+
+    With *path*, that file is read (a relative path is relative to the
+    current directory, as on the command line).  Without it, the workspace
+    root must contain exactly one of ``docforge.pipeline.json``,
+    ``docforge.pipeline.yaml`` and ``docforge.pipeline.yml``.  YAML needs the
+    optional PyYAML dependency.
+    """
+
+    if path is not None:
+        return PipelineSpec.from_file(Path(path))
+    root = Path(workspace)
+    if not root.is_dir():
+        raise PlanningError(f"workspace is not a directory: {root.name or root}")
+    found = [name for name in SPEC_FILE_NAMES if (root / name).is_file()]
+    if not found:
+        raise PlanningError(f"no pipeline spec in the workspace root; expected one of: {', '.join(SPEC_FILE_NAMES)}")
+    if len(found) > 1:
+        raise PlanningError(f"more than one pipeline spec in the workspace root: {', '.join(found)}; keep one")
+    return PipelineSpec.from_file(root / found[0])
+
+
+def _changed_inputs(root: Path, build: PlannedBuild) -> list[Diagnostic]:
+    """Compare every file pin of *build* with the file now on disk."""
+
+    diagnostics: list[Diagnostic] = []
+    for pin in build.pins:
+        if not pin.path:
+            continue  # the resolved-config pin has no file
+        details = {"target": build.target, "pin": pin.id, "path": pin.path}
+        try:
+            current = digest_file(confined_path(root, pin.path, allow_missing=False))
+        except FileNotFoundError:
+            diagnostics.append(Diagnostic(
+                "error", "compile.input_missing",
+                f"target {build.target}: input {pin.path} was pinned at planning time and no longer exists",
+                details=details,
+            ))
+            continue
+        except (OSError, ValueError) as exc:
+            diagnostics.append(Diagnostic(
+                "error", "compile.input_invalid", f"target {build.target}: input {pin.path} cannot be read: {exc}",
+                details=details,
+            ))
+            continue
+        if current != pin.digest:
+            diagnostics.append(Diagnostic(
+                "error", "compile.input_changed",
+                f"target {build.target}: input {pin.path} changed after the build was planned",
+                details={**details, "planned": pin.digest, "found": current},
+            ))
+    return diagnostics
+
+
+class CompileStage:
+    """The stage implementation of kind ``docforge.compile`` for one plan."""
+
+    def __init__(self, plan: BuildPlan) -> None:
+        self.plan = plan
+        self.name = STAGE_KIND
+        self.consumes = ()
+        self.produces = ()
+
+    def run(self, context: StageContext) -> StageResult:
+        build = self.plan.build(context.stage.id)
+        root = context.source_root
+        changed = _changed_inputs(root, build)
+        if changed:
+            return StageResult(status="fail", diagnostics=tuple(changed))
+        backend = get_backend(build.backend)
+        citation_base = None
+        if build.citations_from is not None:
+            ref = context.inputs[f"{build.citations_from}.citations"]
+            citation_base = context.output_path(ref.path)
+        build_context = BuildContext(
+            target=build.target,
+            backend=build.backend,
+            output_format=build.output_format,
+            source=build.source,
+            config=build.config.value,
+            workspace=root,
+            output=context.output_path(build.output),
+            output_name=build.output,
+            snapshot=self.plan.snapshot,
+            strict=self.plan.request.strict,
+            stage=context,
+            citation_base=citation_base,
+            citations_output=context.output_path(f"{build.target}.citations.json") if build.writes_citations else None,
+        )
+        try:
+            result = backend.build(build_context)
+        except Exception as exc:  # noqa: BLE001 - reported as a diagnostic naming the target
+            return StageResult(status="fail", diagnostics=(Diagnostic(
+                "error", "compile.backend_failed",
+                f"target {build.target}: backend {build.backend} failed: {type(exc).__name__}: {exc}",
+                details={"target": build.target, "backend": build.backend},
+            ),))
+        # A file that changed while the backend read it would make the output
+        # disagree with the snapshot it is published under.
+        changed = _changed_inputs(root, build)
+        if changed:
+            return StageResult(status="fail", diagnostics=tuple(changed))
+        provenance = {
+            "compile": {
+                "target": build.target,
+                "backend": build.backend,
+                "format": build.output_format,
+                "snapshot": self.plan.snapshot.digest,
+                "config": build.config.to_manifest(),
+                "pins": [pin.to_dict() for pin in build.pins],
+                "citations_from": build.citations_from,
+                "capabilities": result.capabilities.to_dict(),
+                "limitations": list(backend.limitations),
+                "backend_provenance": dict(result.provenance),
+            },
+        }
+        return StageResult(
+            artifacts=result.artifacts,
+            diagnostics=(*result.diagnostics, *result.capabilities.to_diagnostics()),
+            provenance=provenance,
+        )
+
+
+def _registry(plan: BuildPlan, consumer: Registry | None) -> Registry:
+    registry = Registry()
+    if consumer is not None:
+        if not isinstance(consumer, Registry):
+            raise TypeError(f"registry must be a docforge.pipeline.Registry, got {type(consumer).__name__}")
+        registry.stages.update(consumer.stages)
+        registry.gates.update(consumer.gates)
+        registry.validators.update(consumer.validators)
+    if STAGE_KIND in registry.stages:
+        raise ValueError(f"the consumer registry already registers stage kind {STAGE_KIND!r}; it is reserved for compile")
+    registry.register_stage(STAGE_KIND, CompileStage(plan))
+    return registry
+
+
+def run_plan(
+    plan: BuildPlan,
+    workspace: Path | str,
+    *,
+    output_dir: Path | str | None = None,
+    registry: Registry | None = None,
+    run_id: str | None = None,
+) -> BuildResult:
+    """Run *plan* with ``PipelineRunner`` and return the result.
+
+    *workspace* must be the directory the plan was made for; every pinned
+    input is checked against it again.  *registry* holds the consumer's own
+    stages, gates and validators and is not modified.  ``output_dir``
+    defaults to ``<workspace>/dist`` as for ``docforge pipeline``.
+    """
+
+    if not isinstance(plan, BuildPlan):
+        raise TypeError(f"run_plan expects a BuildPlan, got {type(plan).__name__}")
+    if run_id is not None:
+        # The run id becomes part of directory names beside the publication.
+        validate_id(run_id, label="run id")
+    runner = PipelineRunner(_registry(plan, registry))
+    result = runner.run(
+        plan.pipeline,
+        Path(workspace),
+        output_dir=None if output_dir is None else Path(output_dir),
+        publish=plan.request.publish,
+        run_id=run_id,
+    )
+    return BuildResult(plan=plan, pipeline=result)
+
+
+def compile_targets(
+    workspace: Path | str,
+    spec: PipelineSpec | Any,
+    request: BuildRequest,
+    *,
+    output_dir: Path | str | None = None,
+    registry: Registry | None = None,
+    run_id: str | None = None,
+) -> BuildResult:
+    """Plan *request* against *spec* and run it; see ``plan_build`` and ``run_plan``.
+
+    A request that cannot be planned raises ``PlanningError`` before anything
+    is written.  A build that fails returns a result with ``success`` false;
+    the previous publication in ``output_dir`` is then left as it was.
+    """
+
+    plan = plan_build(spec, request, workspace=workspace)
+    return run_plan(plan, workspace, output_dir=output_dir, registry=registry, run_id=run_id)
+
+
+__all__ = ["SPEC_FILE_NAMES", "BuildResult", "CompileStage", "compile_targets", "load_spec", "run_plan"]
