@@ -417,6 +417,10 @@ the same project is built from another directory or machine, and its
 manifest does not show the path; keep configured paths workspace-relative.
 A path stored in a plain `str` field is not recognized as a path: it is
 recorded verbatim, absolute or not, so declare path options with a path type.
+The schema checker rejects unions that mix a path type with `str`; use
+`Path` or `Path | None` for a path option. It also rejects `TypedDict` and
+protocols without runtime instance checks, naming the field before applying
+any configuration layer.
 The resolver does not read profile files or parse command lines, and it does
 not replace `StyleProfile` or `PipelineSpec`.
 
