@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import warnings
 from dataclasses import dataclass, replace
 
 from docx.enum.text import WD_BREAK
@@ -37,6 +38,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 
+from ..latex_syntax import CITATION_RE, unsupported_citation_commands
 from .ooxml import format_tokens, format_value, parse_tokens, split_words
 
 PRECEDENCE = {
@@ -563,11 +565,54 @@ def _append_atom(paragraph, atom: Atom, *, bold_default: bool, size: float) -> N
         raise ValueError(f"unsupported inline atom {atom.kind!r}")
 
 
+def _warn_literal_citations(items) -> None:
+    """Warn when a citation is about to be written as literal text.
+
+    :func:`render` has no bibliography. A caller that numbers citations (the
+    template path) replaces supported citation tokens before it calls
+    :func:`render`, so a token that reaches this point is printed verbatim.
+    That happens on the legacy no-template ``md2docx`` path, and for
+    citation-like commands no path supports (``\\citet``). Code spans are
+    literal by intent and are not checked.
+    """
+
+    unresolved: dict[str, None] = {}
+    unsupported: dict[str, None] = {}
+    for item in items:
+        if isinstance(item, Atom):
+            if item.kind == "cite":
+                unresolved.setdefault("\\citep{" + (item.get("keys") or "") + "}", None)
+            continue
+        if any(mark and mark[0] == "code" for mark in item.marks):
+            continue
+        for match in CITATION_RE.finditer(item.text):
+            unresolved.setdefault(match.group(0), None)
+        for command in unsupported_citation_commands(item.text):
+            unsupported.setdefault(command, None)
+    for token in unresolved:
+        warnings.warn(
+            f"citation.unresolved: {token} is written as literal text because this "
+            "Markdown path applies no bibliography",
+            UserWarning,
+            stacklevel=4,
+        )
+    for command in unsupported:
+        warnings.warn(
+            f"citation.unsupported_command: \\{command} is not a supported citation command "
+            "and is written as literal text; use \\cite, \\citep, or \\mainref with a braced key list",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def render(paragraph, markdown: str, *, bold_default: bool = False, size: float = 11.0, math_renderer=None) -> None:
     """Write canonical inline Markdown to a python-docx paragraph.
 
     All formatting and non-text atoms come from :func:`parse`; a caller may
     supply ``math_renderer`` for the separate native-OMML representation.
+    A citation token that is still present is written verbatim and reported
+    with a ``UserWarning`` (``citation.unresolved`` or
+    ``citation.unsupported_command``).
     """
     position = 0
 
@@ -588,6 +633,7 @@ def render(paragraph, markdown: str, *, bold_default: bool = False, size: float 
             items = parse(tail)
         except ValueError as exc:
             raise ValueError(f"invalid inline Markdown: {exc}") from exc
+        _warn_literal_citations(items)
         for item in items:
             if isinstance(item, Text):
                 text = item.text

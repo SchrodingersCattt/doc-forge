@@ -18,7 +18,11 @@ Blocks: paragraph, heading, list, list item, table, table row, table cell, figur
 
 Inlines: text, emph, strong, code, link, math, break, subscript, superscript, underline, strike, span, citation, opaque.
 
+A `citation` inline carries `keys` and `command` (`cite`, `citep`, or `mainref`, from `docforge.latex_syntax.CITATION_COMMANDS`). `command` is the source spelling that writers emit again, and it fixes the numbering domain: `mainref` uses inherited companion-document numbers, the others use the document's own. A missing `command` means `cite`; an unknown one fails validation. The attribute is additive, so the schema stays `docforge.semantic.v1`. See [the round-trip contract](../roundtrip-contract.md#citation-command-attribute).
+
 Unsupported source constructs become diagnostics. A diagnostic is a loss when its severity is `error` or its category is `loss`. `loss_policy=error` and `fidelity=preserve` refuse to publish a loss before replacing an output. Informational warnings do not block publication. Semantic conversion defaults to `warn`.
+
+A legacy renderer that cannot carry part of the tree is also a loss source. When `convert` or `write` targets DOCX through `md2docx` or `tex2docx`, citations that renderer cannot resolve are `citation.unresolved` losses on the returned report, next to the reader's diagnostics. A `UserWarning` may add to that report but never replaces it.
 
 DOCX projection walks `w:body` in order, including nested tables and drawings. Body blocks carry a `word/document.xml:child:N` anchor so a later source patch can find them. `restyle` publishes only after the staged package passes `audit`. `StyleProfile.template` copies the named styles and their `basedOn` chain from that DOCX, then role overrides apply. A new style is attached only through `RoleSpec.select`; otherwise the role is unused. Preserve-mode content edits use `SOURCE_PATCH` for simple body paragraphs and headings, and refuse anything else.
 

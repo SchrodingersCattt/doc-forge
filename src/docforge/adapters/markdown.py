@@ -26,7 +26,13 @@ from ..semantic import (
     SemanticDocument,
     text_node,
 )
-from .inlines import citation_keys, parse_markdown_inlines, write_latex_inlines, write_markdown_inlines
+from .inlines import (
+    citation_keys,
+    parse_markdown_inlines,
+    unsupported_citation_text,
+    write_latex_inlines,
+    write_markdown_inlines,
+)
 from .protocol import (
     AuditFailedError,
     ConversionError,
@@ -99,6 +105,7 @@ class MarkdownReader:
             for child in node.walk():
                 _collect_citations(child.inlines, references, counter)
             index += 1
+        diagnostics.extend(_unsupported_citation_findings(nodes))
         document = SemanticDocument(
             metadata=DocumentMetadata(),
             blocks=tuple(nodes),
@@ -245,6 +252,12 @@ def render_latex(document: SemanticDocument, *, origin: Path | None = None) -> s
         preamble.append("\\usepackage{amsmath}")
     if "\\href{" in rendered_body:
         preamble.append("\\usepackage{hyperref}")
+    # The writer keeps the citation command. ``\citep`` (natbib) and
+    # ``\mainref`` (a companion-document macro) fall back to ``\cite`` when
+    # the class has not defined them, so the export still compiles.
+    for command in ("citep", "mainref"):
+        if "\\" + command + "{" in rendered_body:
+            preamble.append("\\providecommand{\\" + command + "}[1]{\\cite{#1}}")
     return "\n".join([*preamble, "\\begin{document}", "", rendered_body, "\\end{document}", ""])
 
 
@@ -596,6 +609,31 @@ def _collect_citations(nodes: tuple[InlineNode, ...], references: list[Reference
         if any(item.kind == "citation" and item.key == key for item in references):
             continue
         references.append(Reference(counter.reference(), "citation", key))
+
+
+def _unsupported_citation_findings(nodes: list[BlockNode]) -> list[Diagnostic]:
+    """Report citation-like commands the semantic tree keeps only as text.
+
+    ``\\citet`` or ``\\citep[p.~5]{k}`` has no ``citation`` node, so every
+    writer would print it literally. That is a loss on every path, like
+    ``latex.unsupported_command`` on the LaTeX reader.
+    """
+
+    found: dict[str, None] = {}
+    for node in nodes:
+        for block in node.walk():
+            for command in unsupported_citation_text(block.inlines):
+                found.setdefault(command, None)
+    return [
+        finding(
+            "warning", "citation.unsupported_command",
+            f"unsupported citation command \\{command} kept as literal text; "
+            "use \\cite, \\citep, or \\mainref with a braced key list",
+            category="loss",
+            command=command,
+        )
+        for command in found
+    ]
 
 
 def _one_block(block, source: Path, counter: _Counter, diagnostics: list[Diagnostic]) -> tuple[BlockNode, list[ResourceDescriptor]]:

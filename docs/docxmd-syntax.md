@@ -60,8 +60,16 @@ A template-backed image caption can preserve a source figure number and add a
 document sequence number. Place `Figure S8 | R. Caption text.` below the
 image. The first figure renders as `Figure S8 | R1. Caption text.`. An
 authored suffix such as `R9` keeps its letter prefix and takes its number
-from the figure's position in the document. The full label appears in
-`figures[].label` in the assembly manifest.
+from a document-order sequence for that letter prefix. Figure, Scheme, and
+Chart captions share that sequence, so `Scheme 1 | R.` followed by
+`Figure S8 | R.` renders `Scheme 1 | R1` and `Figure S8 | R2`. A dual caption
+still advances its own kind's ordinary sequence: after `Figure S8 | R1` and
+`Figure 4 | R2`, a plain `Figure` caption is numbered `Figure 3`. The full
+label appears in `figures[].label` in the assembly manifest, and
+`figures[].number` records the shared suffix number shown in that label (2
+for `Figure S8 | R2`), not the kind sequence number. The numbering prefix
+does not apply to dual labels. Because `number` repeats across sequences, key
+figure records on `figures[].index`; `figures[].kind` names the caption kind.
 
 For source-package edits, `roundtrip` keeps `source-bundle/baseline.md`,
 `full.md`, and `block-map.json` after the first export. Edit `full.md` and run
