@@ -43,7 +43,7 @@ def graph_with(relation_type: str = "inference") -> ArgumentGraph:
     )
 
 
-VERSIONS = {"data:series.signal": V1, "figure:fit": F1}
+VERSIONS = {"data:series.signal": V1, "figure:fit/panel-a": F1}
 
 
 def reviewed(tmp_path: Path, relation_type: str = "inference", versions=VERSIONS) -> ArgumentGraph:
@@ -73,7 +73,7 @@ def test_recorded_review_is_current_and_attributed(tmp_path: Path) -> None:
     # The downstream review binds the claim it rests on.
     active = read_receipt(tmp_path, "reviews/active.json")
     assert [item.role for item in active.inputs] == ["supports", "premise"]
-    assert active.inputs[0].digest == F1  # the figure version answers for its panel
+    assert active.inputs[0].digest == F1  # version observed for this specific panel
 
     report = check_arguments(graph, evidence_versions=VERSIONS, receipts_root=tmp_path)
     assert report.status == "pass", [item.message for item in report.diagnostics]
@@ -83,7 +83,7 @@ def test_recorded_review_is_current_and_attributed(tmp_path: Path) -> None:
 
 def test_review_goes_stale_after_an_evidence_version_change(tmp_path: Path) -> None:
     graph = reviewed(tmp_path)
-    changed = {"data:series.signal": V2, "figure:fit": F1}
+    changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
     state = review_of(graph, tmp_path, "rise", changed).review
     assert state.state == "stale" and "data:series.signal" in state.reason
     report = check_arguments(graph, evidence_versions=changed, receipts_root=tmp_path)
@@ -222,7 +222,7 @@ def test_record_review_refusals(tmp_path: Path) -> None:
 
 def test_upstream_stale_evidence_flags_the_dependent_claim(tmp_path: Path) -> None:
     graph = reviewed(tmp_path)
-    changed = {"data:series.signal": V2, "figure:fit": F1}
+    changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
     active = review_of(graph, tmp_path, "active", changed)
     # Its own evidence is current, but the claim it rests on is not.
     assert [item.state for item in active.evidence] == ["current"]
@@ -247,14 +247,14 @@ def test_upstream_review_not_current_flags_the_dependent_claim(tmp_path: Path) -
 
 def test_contrast_does_not_carry_staleness(tmp_path: Path) -> None:
     graph = reviewed(tmp_path, relation_type="contrast")
-    changed = {"data:series.signal": V2, "figure:fit": F1}
+    changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
     active = review_of(graph, tmp_path, "active", changed)
     assert active.upstream == () and active.review.state == "current" and not active.reassess
 
 
 def test_reassessed_upstream_claim_makes_the_downstream_review_stale(tmp_path: Path) -> None:
     graph = reviewed(tmp_path)
-    changed = {"data:series.signal": V2, "figure:fit": F1}
+    changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
     # The upstream claim is reviewed again against the new data and is settled ...
     graph = record_review(
         graph, "rise", actor=REVIEWER, verdict="accepted", evidence_versions=changed,
@@ -289,7 +289,7 @@ def test_staleness_follows_chains_and_cited_claims(tmp_path: Path) -> None:
         root=tmp_path, relative_path="reviews/mech.json",
     )
     assert review_of(graph, tmp_path, "mech").review.state == "current"
-    changed = {"data:series.signal": V2, "figure:fit": F1}
+    changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
     states = assess_claims(graph, evidence_versions=changed, receipts_root=tmp_path)
     assert [states[name].upstream[0].claim for name in ("active", "mech", "note")] == ["rise", "active", "mech"]
     assert states["mech"].upstream[0].via == "" and states["mech"].upstream[0].type == "supports"

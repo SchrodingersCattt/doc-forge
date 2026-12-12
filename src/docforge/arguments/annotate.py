@@ -17,7 +17,7 @@ from typing import Any, Mapping
 
 from ..contracts import validate_id
 from ..semantic import BlockNode, InlineNode, SemanticDocument
-from .anchors import locate_connective, resolve_block
+from .anchors import ConnectiveCuts, locate_connective, reserve_connective, resolve_block
 from .model import ArgumentGraph
 from .validation import ClaimAssessment, assess_claims
 
@@ -142,7 +142,7 @@ def annotate_document(
         }
 
     # (block id, inline index) -> accepted cuts as (start, end, relation ids), kept sorted by start.
-    cuts: dict[tuple[str, int], list[tuple[int, int, list[str]]]] = {}
+    cuts: ConnectiveCuts = {}
     for relation in graph.relations:
         entry = {
             "id": relation.id,
@@ -172,21 +172,14 @@ def annotate_document(
             described["state"] = "ambiguous" if location.state == "ambiguous" else "unresolved"
             described["reason"] = location.detail
             continue
-        accepted = cuts.setdefault((resolution.block.id, location.inline), [])
-        same = [cut for cut in accepted if (cut[0], cut[1]) == (location.start, location.end)]
-        overlapping = [cut for cut in accepted if cut[0] < location.end and location.start < cut[1]]
-        if same:
-            same[0][2].append(relation.id)
-        elif overlapping:
+        other = reserve_connective(cuts, resolution.block.id, location, relation.id)
+        if other:
             described["state"] = "unresolved"
             described["reason"] = (
-                f"connective {anchor.connective!r} overlaps the connective of relation {overlapping[0][2][0]} "
+                f"connective {anchor.connective!r} overlaps the connective of relation {other} "
                 f"in block {resolution.block.id}; only the first is wrapped"
             )
             continue
-        else:
-            accepted.append((location.start, location.end, [relation.id]))
-            accepted.sort(key=lambda cut: cut[0])
         described["state"] = "resolved"
 
     def rebuild(block: BlockNode) -> BlockNode:

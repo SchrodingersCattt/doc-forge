@@ -13,8 +13,8 @@ import os
 from dataclasses import replace
 from typing import Mapping
 
-from ..contracts import Actor, Binding, Receipt, portable_path, utc_timestamp, write_receipt
-from .model import ArgumentGraph, ReviewRef, claim_content_digest
+from ..contracts import Actor, Binding, Receipt, digest_json, portable_path, utc_timestamp, write_receipt
+from .model import ArgumentGraph, ReviewRef, claim_content_digest, claim_premises
 from .validation import (
     REVIEW_KIND, REVIEWER_ACTOR_TYPES, VERDICT_STATUS, VERDICTS, current_versions, display_ref, lookup_version,
     premise_bindings,
@@ -87,7 +87,10 @@ def record_review(
         status=VERDICT_STATUS[verdict],
         inputs=tuple(Binding(entry.role, entry.ref, version) for entry, version in resolved)
         + tuple(Binding(role, ref, version) for role, ref, version in premise_bindings(graph, claim.id)),
-        parameters={"verdict": verdict, "note": note, "claim": claim_content_digest(claim)},
+        parameters={
+            "verdict": verdict, "note": note, "claim": claim_content_digest(claim),
+            "premises": digest_json(claim_premises(graph, claim.id)),
+        },
         limitations=REVIEW_LIMITATIONS,
         created_at=utc_timestamp(),
     )

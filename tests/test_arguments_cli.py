@@ -36,8 +36,8 @@ A single barrier explains the trend.\label{par:barrier}
 def workspace(tmp_path: Path) -> Path:
     (tmp_path / "main.md").write_text(MARKDOWN, encoding="utf-8")
     (tmp_path / "discussion.tex").write_text(TEX, encoding="utf-8")
-    (tmp_path / "versions.json").write_text(json.dumps({"data:series": V1}), encoding="utf-8")
-    (tmp_path / "changed.json").write_text(json.dumps({"data:series": V2}), encoding="utf-8")
+    (tmp_path / "versions.json").write_text(json.dumps({"data:series#/rows/3": V1}), encoding="utf-8")
+    (tmp_path / "changed.json").write_text(json.dumps({"data:series#/rows/3": V2}), encoding="utf-8")
     graph = ArgumentGraph(
         (
             Claim(
@@ -56,7 +56,7 @@ def workspace(tmp_path: Path) -> Path:
         ),
     )
     graph = record_review(graph, "rise", actor=Actor("human", "reviewer-a"), verdict="accepted",
-                          evidence_versions={"data:series": V1}, root=tmp_path, relative_path="reviews/rise.json")
+                          evidence_versions={"data:series#/rows/3": V1}, root=tmp_path, relative_path="reviews/rise.json")
     graph = record_review(graph, "barrier", actor=Actor("human", "reviewer-a"), verdict="accepted",
                           evidence_versions={}, root=tmp_path, relative_path="reviews/barrier.json")
     write_graph(graph, tmp_path)

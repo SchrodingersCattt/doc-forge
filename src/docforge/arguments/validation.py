@@ -14,11 +14,11 @@ import os
 from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
-from ..contracts import Digest, Receipt, ResourceRef, parse_digest, read_receipt, validate_id
+from ..contracts import Digest, Receipt, ResourceRef, digest_json, parse_digest, read_receipt, validate_id
 from ..pipeline.models import Diagnostic, ValidationReport
 from ..semantic import SemanticDocument
-from .anchors import locate_connective, resolve_block
-from .model import ArgumentGraph, Claim, Evidence, claim_content_digest, claim_version
+from .anchors import ConnectiveCuts, locate_connective, reserve_connective, resolve_block
+from .model import ArgumentGraph, Claim, Evidence, claim_content_digest, claim_premises, claim_version
 
 
 REVIEW_KIND = "argument.review"
@@ -73,23 +73,13 @@ def current_versions(graph: ArgumentGraph, evidence_versions: Mapping[str, str] 
 def lookup_version(versions: Mapping[str, Digest], ref_text: str) -> tuple[Digest, str]:
     """Return ``(version, key)`` for *ref_text*, or ``("", "")`` when no version is known.
 
-    The exact reference is tried first, then the reference without its
-    selector, then each enclosing part up to the whole artifact.  A version
-    of the whole therefore answers for a piece of it when the piece has no
-    entry of its own, which errs on the side of reporting a change.
+    A selector or panel must be identified explicitly by the resolver.
     """
 
     ref = ResourceRef.parse(ref_text)
-    keys = [str(ref)]
-    bare = ref.without_selector()
-    keys.append(str(bare))
-    segments = bare.part.split("/") if bare.part else []
-    while segments:
-        segments.pop()
-        keys.append(str(ResourceRef(bare.kind, bare.id, part="/".join(segments))))
-    for key in dict.fromkeys(keys):
-        if key in versions:
-            return versions[key], key
+    key = str(ref)
+    if key in versions:
+        return versions[key], key
     return "", ""
 
 
@@ -177,7 +167,7 @@ class ClaimAssessment:
     def reassess(self) -> bool:
         """True when evidence changed after it was assessed or a claim this one rests on is not settled."""
 
-        return bool(self.upstream) or any(item.state == "stale" for item in self.evidence)
+        return self.review.state == "stale" or bool(self.upstream) or any(item.state == "stale" for item in self.evidence)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -277,6 +267,7 @@ def _receipt_problem(receipt: Receipt, claim: Claim) -> str:
 
 
 def _review_state(
+    graph: ArgumentGraph,
     claim: Claim,
     evidence: tuple[EvidenceState, ...],
     premises: list[tuple[str, str, Digest]],
@@ -305,6 +296,8 @@ def _review_state(
 
     if receipt.parameters.get("claim") != claim_content_digest(claim):
         return result("stale", "the claim's statement, kind, scope, assumptions or limitations changed after the review")
+    if receipt.parameters.get("premises", digest_json([])) != digest_json(claim_premises(graph, claim.id)):
+        return result("stale", "the relation types, conditions or assumptions changed after the review")
     bound = sorted((item.role, item.ref, item.digest) for item in receipt.inputs)
     recorded = sorted((item.role, item.ref, item.assessed) for item in evidence)
     if sorted(item for item in bound if item[0] != PREMISE_ROLE) != recorded:
@@ -341,7 +334,7 @@ def assess_claims(
     assessments: dict[str, ClaimAssessment] = {}
     for claim in graph.claims:
         evidence = tuple(_evidence_state(entry, versions) for entry in claim.evidence)
-        review = _review_state(claim, evidence, premise_bindings(graph, claim.id), receipts_root)
+        review = _review_state(graph, claim, evidence, premise_bindings(graph, claim.id), receipts_root)
         assessments[claim.id] = ClaimAssessment(claim.id, evidence, review)
     return _propagate(graph, assessments)
 
@@ -484,6 +477,7 @@ def check_arguments(
     for document_id in documents or {}:
         validate_id(document_id, label="document id")
     findings = _Findings(strict)
+    document_cuts: dict[str, ConnectiveCuts] = {}
     for claim in graph.claims:
         for anchor in claim.anchors:
             _check_block(findings, f"claim {claim.id}", anchor, documents, claim=claim.id)
@@ -500,6 +494,12 @@ def check_arguments(
             findings.error(f"argument.connective.{location.state}", f"relation {relation.id}: {location.detail}", **details)
         elif location.state == "formatted":
             findings.soft("argument.connective.formatted", f"relation {relation.id}: {location.detail}", **details)
+        else:
+            other = reserve_connective(document_cuts.setdefault(anchor.document, {}), block.id, location, relation.id)
+            if other:
+                findings.error(
+                    "argument.connective.unresolved", f"relation {relation.id} overlaps relation {other}", **details,
+                )
 
     assessments = assess_claims(graph, evidence_versions=evidence_versions, receipts_root=receipts_root)
     evidence_counts = {state: 0 for state in EVIDENCE_STATES}
