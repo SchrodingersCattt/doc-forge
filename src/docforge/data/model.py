@@ -28,6 +28,16 @@ CONVENTIONAL_ROLES = ("observation", "analysis", "plot-data", "asset")
 _FIELDS = frozenset({"id", "path", "format", "key", "role", "description", "units", "receipt"})
 
 
+def version_schema(facts: Mapping[str, Any]) -> str:
+    """The ``schema`` argument of ``version_id`` for an artifact with these declared *facts*.
+
+    The lock stores the facts and recomputes the version from them, so this
+    is the single place the two agree on.
+    """
+
+    return f"{DATA_SCHEMA}:{canonical_json(dict(facts))}"
+
+
 def _relative_path(value: object, *, label: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string, got {type(value).__name__}")
@@ -133,7 +143,7 @@ class DataArtifact:
     def version_schema(self) -> str:
         """The ``schema`` argument of ``version_id`` for this artifact."""
 
-        return f"{DATA_SCHEMA}:{canonical_json(self.facts())}"
+        return version_schema(self.facts())
 
     def with_changes(self, **changes: Any) -> "DataArtifact":
         """A copy with some fields replaced (and validated again)."""
@@ -171,4 +181,4 @@ class DataArtifact:
         )
 
 
-__all__ = ["CONVENTIONAL_ROLES", "DATA_SCHEMA", "DataArtifact"]
+__all__ = ["CONVENTIONAL_ROLES", "DATA_SCHEMA", "DataArtifact", "version_schema"]
