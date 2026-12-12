@@ -147,6 +147,8 @@ read the raw byte digest of any mapped artifact. JSON selection distinguishes
 an absent member from a present `null`. The resolver caches each mapped
 artifact. Create a new resolver or call `fresh()` to see changes. `AuditGate`
 calls `fresh()` on a resolver that supplies it before each validation.
+Resolvers made with `from_file` reload the artifact map during that step.
+If the map is removed or cannot be read, the gate reports unavailable evidence.
 
 Another resolver (for example one backed by a data lock) only has to provide
 the four methods with these error rules.
@@ -208,10 +210,12 @@ replayed producer receipt has a versioned tool actor. An imported
 `pass`, name the view artifact as their subject and output, declare
 `parameters["grain"]`, and bind the policy's declared inputs and the view
 output using the resolver's evidence versions. Input and output role labels
-in the source receipt are chosen by the producer or inspector.
+in the source receipt are chosen by the producer or inspector. Every source
+input listed in that receipt must be resolvable at its recorded version,
+including inputs beyond the policy's required list.
 
 The gate compares these bindings and grain with the policy and current
-versions. If the observations change, regenerate or inspect the view and
+versions. If any recorded source input changes, regenerate or inspect the view and
 capture new evidence. Rerunning checks leaves the previous view receipt
 stale.
 

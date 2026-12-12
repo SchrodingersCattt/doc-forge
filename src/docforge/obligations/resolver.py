@@ -204,6 +204,8 @@ class FileEvidenceResolver:
         self._entries = {entry.ref: entry for entry in (_entry(name, value) for name, value in artifacts.items())}
         self._digests: dict[str, Digest] = {}
         self._parsed: dict[str, Any] = {}
+        self._map_path: Path | None = None
+        self._map_problem = ""
 
     @classmethod
     def from_file(cls, workspace: str | os.PathLike[str], path: str | os.PathLike[str]) -> "FileEvidenceResolver":
@@ -212,6 +214,7 @@ class FileEvidenceResolver:
         The file is ``{"schema": "docforge.audit.artifacts.v1", "artifacts": {...}}``.
         """
 
+        path = Path(path).absolute()
         document = read_structured(path, label="artifact map")
         if not isinstance(document, Mapping):
             raise ValueError("artifact map must be a mapping with 'schema' and 'artifacts'")
@@ -220,15 +223,25 @@ class FileEvidenceResolver:
             raise ValueError(f"artifact map has unknown key(s): {', '.join(unknown)}")
         if document.get("schema") != ARTIFACTS_SCHEMA:
             raise ValueError(f"unsupported artifact map schema: {document.get('schema')!r} (expected {ARTIFACTS_SCHEMA})")
-        return cls(workspace, document.get("artifacts", {}))
+        resolver = cls(workspace, document.get("artifacts", {}))
+        resolver._map_path = path
+        return resolver
 
     def fresh(self) -> "FileEvidenceResolver":
-        """A new resolver over the same workspace and artifact map, with nothing read yet.
+        """Open a fresh snapshot of the evidence and any file-backed artifact map.
 
-        ``AuditGate`` calls this before every evaluation so files changed
-        since the last one are read again.
+        If a previously loaded map cannot be read, the new snapshot reports
+        evidence as unavailable and retains the map location for later retries.
         """
 
+        if self._map_path is not None:
+            try:
+                return self.from_file(self.workspace, self._map_path)
+            except (OSError, ValueError, RuntimeError):
+                clone = FileEvidenceResolver(self.workspace, {})
+                clone._map_path = self._map_path
+                clone._map_problem = f"artifact map {self._map_path.name!r} cannot be read or parsed"
+                return clone
         clone = FileEvidenceResolver(self.workspace, {})
         clone._entries = dict(self._entries)
         return clone
@@ -239,6 +252,8 @@ class FileEvidenceResolver:
         return tuple(self._entries[name] for name in sorted(self._entries))
 
     def _lookup(self, ref: ResourceRef) -> ArtifactEntry:
+        if self._map_problem:
+            raise EvidenceError(self._map_problem)
         name = artifact_name(ref)
         entry = self._entries.get(name)
         if entry is None:

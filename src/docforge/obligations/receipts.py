@@ -70,6 +70,10 @@ class WrongVersionError(ValueError):
     """The evidence that exists is not the version the policy pins."""
 
 
+class StaleViewInputError(ValueError):
+    """An additional source input of a recorded view changed."""
+
+
 @dataclass(frozen=True)
 class CurrentBindings:
     """The versions of a requirement's target, inputs and view artifact right now."""
@@ -203,7 +207,9 @@ def check_receipt(
     )
 
 
-def check_view_evidence(evidence: Receipt, requirement: ViewRequirement, current: CurrentBindings) -> None:
+def check_view_evidence(
+    evidence: Receipt, requirement: ViewRequirement, current: CurrentBindings, resolver: EvidenceResolver,
+) -> None:
     """Check an independent view receipt against the required grain and bindings."""
 
     if evidence.status != "pass" or evidence.kind in RECEIPT_KIND_BY_REQUIREMENT.values() or evidence.kind == EXCEPTION_KIND:
@@ -234,8 +240,13 @@ def check_view_evidence(evidence: Receipt, requirement: ViewRequirement, current
     if (output_ref, output_digest) not in {binding_key(binding) for binding in evidence.outputs}:
         raise ValueError("view evidence must bind the current view output")
     required = {binding_key(binding) for binding in current.inputs if binding.role != TARGET_ROLE}
-    if not required.issubset(binding_key(binding) for binding in evidence.inputs):
+    recorded = {binding_key(binding) for binding in evidence.inputs}
+    if not required.issubset(recorded):
         raise ValueError("view evidence must bind every declared input at its current version")
+    for text, digest in sorted(recorded - required):
+        ref = parse_ref(text)
+        if _digest(resolver, "view input", ref) != digest:
+            raise StaleViewInputError(f"view evidence was made for another version of input {resource_name(ref)}")
 
 
 def record_view(
@@ -255,7 +266,7 @@ def record_view(
     if not isinstance(evidence, Receipt):
         raise ValueError("view evidence must be a producer or inspection Receipt")
     current = current_bindings(obligation, requirement, resolver)
-    check_view_evidence(evidence, requirement, current)
+    check_view_evidence(evidence, requirement, current, resolver)
     return Receipt(
         kind=VIEW_KIND,
         subject=_subject(obligation, current),
