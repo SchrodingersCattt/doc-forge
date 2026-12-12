@@ -40,6 +40,7 @@ from .review import REVIEW_LIMITATIONS, record_review
 from .store import dumps_graph, load_evidence_versions, load_graph, read_sources, write_graph
 from .validation import (
     EVIDENCE_STATES,
+    PREMISE_ROLE,
     REVIEW_KIND,
     REVIEW_STATES,
     REVIEWER_ACTOR_TYPES,
@@ -48,22 +49,25 @@ from .validation import (
     ClaimAssessment,
     EvidenceState,
     ReviewState,
+    UpstreamIssue,
     assess_claims,
     check_arguments,
     current_versions,
     lookup_version,
+    premise_bindings,
+    premise_sources,
 )
 
 __all__ = [
     "ATTR_CLAIMS", "ATTR_REF", "ATTR_RELATIONS", "ATTR_STATE", "CLAIM_KINDS", "DEFAULT_GRAPH_NAME",
-    "DEPENDENCE_RELATION_TYPES", "EVIDENCE_REF_KINDS", "EVIDENCE_ROLES", "EVIDENCE_STATES", "RELATION_TYPES",
+    "DEPENDENCE_RELATION_TYPES", "EVIDENCE_REF_KINDS", "EVIDENCE_ROLES", "EVIDENCE_STATES", "PREMISE_ROLE", "RELATION_TYPES",
     "REVIEWER_ACTOR_TYPES", "REVIEW_KIND", "REVIEW_LIMITATIONS", "REVIEW_STATES", "SCHEMA",
     "SYMMETRIC_RELATION_TYPES", "TEXT_SOURCE_RELATION_TYPES", "VERDICTS", "VERDICT_STATUS",
     "AffectedClaim", "Anchor", "ArgumentGraph", "BlockResolution", "Claim", "ClaimAssessment",
     "ConnectiveLocation", "Evidence", "EvidenceState", "ImpactStep", "Relation", "RelationAnchor", "ReviewRef",
-    "ReviewState",
+    "ReviewState", "UpstreamIssue",
     "annotate_document", "assess_claims", "block_text", "check_arguments", "claim_content_digest", "claim_state",
     "claim_version", "claims_affected_by", "current_versions", "dumps_graph", "load_evidence_versions",
-    "load_graph", "locate_connective", "lookup_version", "read_sources", "record_review", "ref_affects",
+    "load_graph", "locate_connective", "lookup_version", "premise_bindings", "premise_sources", "read_sources", "record_review", "ref_affects",
     "resolve_block", "to_usage_records", "write_graph",
 ]
