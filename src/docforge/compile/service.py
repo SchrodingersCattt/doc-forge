@@ -19,13 +19,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from ..contracts import digest_file, validate_id
+from ..contracts import digest_file, portable_path, validate_id
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
 from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path, new_run_id
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
 from .backends import BackendResult, BuildContext, get_backend
-from .inputs import implicit_files, materialized_inputs
+from .inputs import declared_input_files, implicit_files, materialized_inputs
 from .planner import STAGE_KIND, BuildPlan, PlannedBuild, _resource_files, plan_build
+from .profile import CompileSettings
 from .request import BuildRequest
 from .source import SOURCE_FORMATS, DocumentSource, PlanningError
 from .spec import read_spec_file
@@ -361,6 +362,10 @@ def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path 
     directories = {pin.path for pin in scientific.files if pin.directory}
     files.update(pin.path for pin in scientific.files if not pin.directory)
     files.update(scientific.protected_paths)
+    settings = CompileSettings.from_policy(
+        plan.pipeline.policy.get("compile"), documents=(document.id for document in plan.pipeline.documents),
+    )
+    profiles = (settings.common, *settings.profiles.values())
     for document in plan.pipeline.documents:
         if document.source.get("format") not in SOURCE_FORMATS:
             continue
@@ -368,7 +373,13 @@ def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path 
         files.update(path for _, path in source.files())
         files.update(path for path in (source.si, source.bib) if path)
         directories.update(source.resources)
-    files.update(str(item.parameters["source"]) for item in plan.pipeline.stages
+        backend = "markdown-docx" if source.format == "markdown" else "tex-docx"
+        options = [
+            values for profile in profiles
+            for values in (profile.backends.get(backend, {}), profile.targets.get(document.id, {}).get(backend, {}))
+        ]
+        files.update(declared_input_files(workspace, source, options))
+    files.update(portable_path(str(item.parameters["source"])) for item in plan.pipeline.stages
                  if item.kind == "copy-artifact" and "source" in item.parameters)
 
     protected = [(workspace / path, path, False) for path in sorted(files)]
@@ -378,7 +389,12 @@ def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path 
         protected.append((origin, origin.name, False))
     destinations = [(folder.name, {folder, folder.resolve()}) for folder in replaced]
     for path, label, tree in protected:
-        for location in {path, path.resolve()}:
+        locations = {path}
+        try:
+            locations.add(path.resolve())
+        except (OSError, RuntimeError):
+            pass  # The lexical path still protects the declaration if it cannot be resolved.
+        for location in locations:
             for name, candidates in destinations:
                 if any(location.is_relative_to(folder) or (tree and folder.is_relative_to(location)) for folder in candidates):
                     raise PlanningError(f"scientific publication directory {name!r} overlaps input {label!r}")

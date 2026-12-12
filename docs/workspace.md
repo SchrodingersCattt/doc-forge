@@ -54,6 +54,10 @@ to display the locked mean. A figure appears where you write
 `![Observed points](docforge-figures/trend.png)`. The `docforge-figures/`
 paths are reserved for images generated in staging. TeX uses its native binding
 command and `\includegraphics{docforge-figures/trend.png}` inside a figure.
+Each TeX figure environment in a scientific release takes one graphic. To
+share a caption across panels, use one mixed-panel saved figure. To give each
+graphic a caption, use separate figure environments. A draft preview of a
+multi-graphic environment displays its first image and reports a warning.
 A scientific target uses one canonical source. For a TeX supplement, declare
 its primary TeX file as its own document source. The local CLI resolves saved
 plots and raster assets. Python callers may pass explicit scene providers with
@@ -106,13 +110,19 @@ for the accepted version. Compilation and preview never refresh those receipts.
 
 During scientific planning the service prepares document projections in private
 scratch space. The accepted lock, registry, source files and receipts remain
-read-only. Keep these inputs and other declared source resources outside the
-publication directory and its `.previous` backup. A publication directory may
-share a parent with project inputs. Each output reports the same snapshot digest along with its own
-capabilities and the figures, source revision and usage it shares with the
+read-only. Keep project inputs outside the publication directory and its
+`.previous` backup. The compiler also checks existing Markdown images, TeX
+includes, graphics and listings, and input paths named in Markdown and TeX
+backend profiles for documents outside the requested build. Use
+`source.resources` to declare additional inputs consumed by project-specific
+stages. A publication directory may share a parent with project inputs. Each
+output reports the same snapshot digest along with its own capabilities and
+the figures, source revision and usage it shares with the
 other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
-reads the exact resolved source bytes and figure PNGs in staging. Both HTML and
-DOCX can use ordinary authored Markdown raster images in the same build. A
+reads the exact resolved source bytes and figure PNGs in staging. HTML and
+DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
+follow the native converter's lookup in the source's `figures/` subdirectory
+and then by their relative path in the source directory. A
 scientific Word release clears core comments inherited from its template. Markdown pipe
 tables retain native Word cells and their first row supplies column headers in
 HTML. Saved figure dimensions are used in Word when they fit the available

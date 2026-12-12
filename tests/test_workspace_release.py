@@ -101,6 +101,127 @@ def test_publication_cannot_enter_a_declared_resource_tree_or_consume_an_unselec
         _compile(root, output_dir=root / "nested")
 
 
+@pytest.mark.parametrize("destination", ["dist", "dist.previous"])
+def test_main_release_preserves_unselected_markdown_image(project, destination: str) -> None:
+    root, spec = project
+    assert _compile(root).success
+    assert _compile(root).success
+    asset = f"{destination}/supplement-evidence.png"
+    Image.new("RGB", (16, 8), color="#2266aa").save(root / asset)
+    (root / "text").mkdir()
+    (root / "text/supplement.md").write_text(
+        f"# Supplement\n\n![Supplement evidence](../{asset})\n", encoding="utf-8",
+    )
+    spec["documents"][1]["source"]["inputs"] = ["text/supplement.md"]
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match="overlaps input.*supplement-evidence.png"):
+        _compile(root)
+
+    assert _files(root) == before
+    draft = preview(root, load_spec(root), ("supplement",))
+    assert draft.success, draft.pipeline.report
+    page = html.parse(str(draft.manifest.parent / "supplement.html"))
+    src, = page.xpath('//img[@alt="Supplement evidence"]/@src')
+    assert src.startswith("data:image/png;base64,")
+
+
+def test_implicit_input_protection_includes_previously_published_artifacts(project) -> None:
+    root, spec = project
+    Image.new("RGB", (16, 8), color="#2266aa").save(root / "evidence.png")
+    spec["stages"] = [{"id": "retain-evidence", "kind": "copy-artifact", "produces": ["evidence"], "parameters": {
+        "source": "evidence.png", "artifact_id": "evidence", "role": "evidence", "output": "supplement-evidence.png",
+    }}]
+    _json(root, "docforge.pipeline.json", spec)
+    result = _compile(root)
+    assert result.success, result.pipeline.report
+    assert "supplement-evidence.png" in (root / "dist/manifest.json").read_text(encoding="utf-8")
+
+    del spec["stages"]
+    (root / "supplement.md").write_text(
+        "# Supplement\n\n![Supplement evidence](dist/supplement-evidence.png)\n", encoding="utf-8",
+    )
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+    with pytest.raises(PlanningError, match="overlaps input 'dist/supplement-evidence.png'"):
+        _compile(root)
+    assert _files(root) == before
+
+
+@pytest.mark.parametrize(("command", "dependency"), [
+    (r"\input{dist/accepted}", "accepted.tex"),
+    (r"\includegraphics{dist/accepted.png}", "accepted.png"),
+    (r"\lstinputlisting{dist/accepted.txt}", "accepted.txt"),
+])
+def test_main_release_preserves_unselected_tex_dependencies(project, command: str, dependency: str) -> None:
+    root, spec = project
+    assert _compile(root).success
+    path = root / "dist" / dependency
+    if path.suffix == ".png":
+        Image.new("RGB", (16, 8), color="#2266aa").save(path)
+    else:
+        path.write_text("A fragment from the prior publication", encoding="utf-8")
+    (root / "fragment.tex").write_text(command, encoding="utf-8")
+    (root / "supplement.tex").write_text(r"\input{fragment}", encoding="utf-8")
+    spec["documents"][1]["source"] = {"format": "latex", "main": "supplement.tex"}
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match="overlaps input 'dist/accepted"):
+        _compile(root)
+
+    assert _files(root) == before
+
+
+def test_main_release_preserves_tex_companion_dependencies_declared_through_a_profile(project) -> None:
+    root, spec = project
+    assert _compile(root).success
+    (root / "dist/accepted.txt").write_text("A published table reused by the supplement", encoding="utf-8")
+    (root / "primary.tex").write_text(r"\section{Observations}", encoding="utf-8")
+    (root / "auxiliary.tex").write_text(r"\lstinputlisting{dist/accepted.txt}", encoding="utf-8")
+    spec["documents"][1]["source"] = {"format": "latex", "main": "primary.tex"}
+    spec["policy"]["compile"] = {"profiles": {"publication": {"targets": {
+        "supplement": {"tex-docx": {"si": "auxiliary.tex", "target": "si"}},
+    }}}}
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match="overlaps input 'dist/accepted.txt'"):
+        _compile(root)
+
+    assert _files(root) == before
+
+
+def test_main_release_ignores_missing_unused_sources_and_literal_image_examples(project) -> None:
+    root, spec = project
+    assert _compile(root).success
+    (root / "supplement.md").write_text(
+        "# Supplement\n\n```markdown\n![Literal image example](dist/main.html)\n```\n", encoding="utf-8",
+    )
+    spec["documents"][1]["source"]["inputs"].append("missing/other.md")
+    spec["policy"]["compile"] = {"targets": {"supplement": {"markdown-docx": {"template": "missing/base.docx"}}}}
+    _json(root, "docforge.pipeline.json", spec)
+    result = _compile(root)
+    assert result.success, result.pipeline.report
+
+
+def test_main_release_protects_an_unselected_template_declared_in_a_profile(project) -> None:
+    root, spec = project
+    assert _compile(root).success
+    Document().save(root / "dist/supplement-template.docx")
+    spec["policy"]["compile"] = {"profiles": {"publication": {"targets": {
+        "supplement": {"markdown-docx": {"template": "dist\\supplement-template.docx"}},
+    }}}}
+    _json(root, "docforge.pipeline.json", spec)
+    before = _files(root)
+
+    with pytest.raises(PlanningError, match="overlaps input 'dist/supplement-template.docx'"):
+        _compile(root)
+
+    assert _files(root) == before
+
+
 def test_publication_protects_spec_origin_outside_the_workspace(project) -> None:
     root, spec = project
     output = root.parent / "release"

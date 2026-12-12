@@ -17,7 +17,7 @@ from docforge.arguments import Anchor, ArgumentGraph, Claim, Evidence, block_anc
 from docforge.cli import main
 from docforge.compile import BuildRequest, compile_targets, load_spec
 from docforge.contracts import Actor, digest_bytes
-from docforge.data import DataResolver, candidate_lock, read_registry, recorded_run, write_lock
+from docforge.data import DataResolver, candidate_lock, read_lock, read_registry, recorded_run, write_lock
 from docforge.docxmd.verify import _soffice
 from docforge.figures import load_figure, resolve_figure
 from docforge.obligations import run_checks
@@ -195,6 +195,27 @@ def test_figure_inspection_only_publishes_authorized_lineage(workspace: Path) ->
     blocked = compile_targets(workspace, spec, BuildRequest(targets=("main",), formats=("html",), strict=True))
     assert not blocked.success and _files(workspace / "dist") == before
     assert any(item.code == "binding.unauthorized" for item in blocked.pipeline.diagnostics)
+
+
+def test_reviewed_markdown_row_keeps_its_source_identity_in_a_scientific_header(workspace: Path) -> None:
+    source = read(workspace / "main.md").document
+    row = next(block for block in source.walk() if block.kind == "table_row")
+    ref = "data:summary#/mean"
+    data = DataResolver(workspace, read_registry(workspace), read_lock(workspace))
+    graph = ArgumentGraph((Claim(
+        "table-label", "The table identifies the estimate.", "result",
+        anchors=(Anchor("main", block=row.id, block_digest=block_anchor_digest(row)),),
+        evidence=(Evidence(ref, "context"),),
+    ),))
+    reviewed = record_review(
+        graph, "table-label", actor=Actor("human", "reader"), verdict="accepted",
+        evidence_versions={ref: data.resolve(ref).version}, root=workspace, relative_path="row-review.json",
+    )
+    write_graph(reviewed, workspace, overwrite=True)
+    result = compile_targets(workspace, load_spec(workspace), BuildRequest(targets=("main",), formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    page = html_parser.fromstring((result.manifest.parent / "main.html").read_bytes())
+    assert page.xpath('//thead/tr[@data-df-ref="claim:table-label"]/th/text()') == ["Statistic", "Estimate"]
 
 
 def test_tex_docx_uses_saved_figure_size(workspace: Path) -> None:

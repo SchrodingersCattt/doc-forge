@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping
 from ..arguments import ArgumentGraph, annotate_document, check_arguments, load_graph, to_usage_records
 from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
-from ..compile.inputs import implicit_files, materialized_inputs
+from ..compile.inputs import implicit_files, materialized_inputs, tex_graphic_paths
 from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
 from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
@@ -257,7 +257,7 @@ def _raster_fragment(payload: bytes) -> str:
 
 def _annotate_figures(
     document: SemanticDocument, figures: Mapping[str, FigureProjection], policy: TargetPolicy,
-    declared_paths: Mapping[str, str], source: str,
+    declared_paths: Mapping[str, str], authored_paths: Mapping[str, str], source: str,
 ) -> tuple[SemanticDocument, dict[str, Any], dict[str, str | bytes], tuple[FigureProjection, ...]]:
     metadata: dict[str, Any] = {"resources": {}}
     fragments = {}
@@ -273,7 +273,9 @@ def _annotate_figures(
             authored_path = block.attr("path")
             if not authored_path:
                 return block
-            relative = portable_path(normpath((parent / PurePosixPath(authored_path.replace("\\", "/"))).as_posix()))
+            relative = authored_paths.get(authored_path)
+            if relative is None:
+                relative = portable_path(normpath((parent / PurePosixPath(authored_path.replace("\\", "/"))).as_posix()))
             return replace(block, attrs=tuple({**dict(block.attrs), "path": relative}.items()))
         id = path.stem
         if id not in figures:
@@ -309,9 +311,35 @@ def _source(build: PlannedBuild) -> str:
     return build.source.main
 
 
+def _read_authored_asset(inputs: WorkspaceInputs, target: str, index: int, path: str) -> Asset:
+    pin = inputs.add(f"source-asset.{target}.{index}", path)
+    payload = confined_path(inputs.root, path, allow_missing=False).read_bytes()
+    if digest_bytes(payload) != pin.digest:
+        raise ValueError(f"authored image {path!r} changed after its bytes were pinned")
+    return Asset(path, payload)
+
+
+def _tex_assets(
+    inputs: WorkspaceInputs, target: str, source: str, document: SemanticDocument,
+) -> tuple[dict[str, str], tuple[Asset, ...]]:
+    directory = (inputs.root / source).parent
+    authored_paths: dict[str, str] = {}
+    assets: dict[str, Asset] = {}
+    for block in document.walk():
+        name = block.attr("path")
+        if block.kind != "figure" or not name or PurePosixPath(name.replace("\\", "/")).parent.name == FIGURE_DIRECTORY:
+            continue
+        for graphic in tex_graphic_paths(inputs.root, directory, directory, name):
+            relative = graphic.relative_to(inputs.root).as_posix()
+            authored_paths[name] = relative
+            if relative not in assets:
+                assets[relative] = _read_authored_asset(inputs, target, len(assets), relative)
+    return authored_paths, tuple(assets.values())
+
+
 def _prepare_document(
     inputs: WorkspaceInputs, build: PlannedBuild, policy: TargetPolicy, resolver: DataResolver,
-    shared_figures: Mapping[str, FigureProjection],
+    shared_figures: Mapping[str, FigureProjection], *, draft: bool,
 ) -> tuple[DocumentProjection, tuple[Diagnostic, ...]]:
     from ..bindings import read_bound_source
 
@@ -333,11 +361,7 @@ def _prepare_document(
     if build.source.format == "markdown":
         config = build.config.value if isinstance(build.config.value, MarkdownDocxConfig) else MarkdownDocxConfig()
         for index, path in enumerate(implicit_files(inputs.root, "markdown-docx", build.source, replace(config, skip_images=False))):
-            pin = inputs.add(f"source-asset.{build.target}.{index}", path)
-            payload = confined_path(inputs.root, path, allow_missing=False).read_bytes()
-            if digest_bytes(payload) != pin.digest:
-                raise ValueError(f"authored image {path!r} changed after its bytes were pinned")
-            staged.append(Asset(path, payload))
+            staged.append(_read_authored_asset(inputs, build.target, index, path))
 
     def authorize(ref: ResourceRef) -> bool:
         allowed = policy.permits(ref)
@@ -370,10 +394,30 @@ def _prepare_document(
             if len(parsed_images) == len(semantic_images):
                 declared_paths.update(zip(semantic_images, parsed_images))
 
-    document, figure_metadata, fragments, used = _annotate_figures(result.document, figures, policy, declared_paths, source)
+    authored_paths = {}
+    diagnostics = result.diagnostics
+    if build.source.format == "latex":
+        from ..adapters.latex import MULTIPLE_FIGURE_GRAPHICS
+
+        authored_paths, assets = _tex_assets(inputs, build.target, source, result.document)
+        staged.extend(assets)
+        diagnostics = tuple(
+            replace(
+                item, severity="warning" if draft else "error",
+                message=(
+                    f"target {build.target}: this TeX figure contains {item.details['graphics']} graphics. "
+                    "Use one mixed-panel saved figure or put each graphic in a separate figure environment."
+                ),
+                details={**item.details, "target": build.target},
+            ) if item.code == MULTIPLE_FIGURE_GRAPHICS else item
+            for item in diagnostics
+        )
+    document, figure_metadata, fragments, used = _annotate_figures(
+        result.document, figures, policy, declared_paths, authored_paths, source,
+    )
     unavailable = {id + ".png" for id, item in figures.items() if item.payload is None}
     findings = tuple(
-        item for item in result.diagnostics
+        item for item in diagnostics
         if item.code != "resource.missing" or item.details.get("name") not in unavailable
     )
     metadata: dict[str, Any] = {}
@@ -457,7 +501,19 @@ def _target_arguments(graph: ArgumentGraph, documents: Collection[str]) -> Argum
     )
 
 
-def _public_projection(projection: DocumentProjection, policy: TargetPolicy) -> DocumentProjection:
+def _markdown_table_headers(document: SemanticDocument) -> SemanticDocument:
+    """Scope pipe-table header roles to the public rendering projection."""
+    def visit(block: BlockNode) -> BlockNode:
+        children = tuple(visit(child) for child in block.children)
+        if block.kind == "table" and children and children[0].kind == "table_row":
+            header = replace(children[0], attrs=tuple({**dict(children[0].attrs), "header": "true"}.items()))
+            children = (header, *children[1:])
+        return replace(block, children=children) if children != block.children else block
+
+    return replace(document, blocks=tuple(visit(block) for block in document.blocks))
+
+
+def _public_projection(projection: DocumentProjection, policy: TargetPolicy, *, markdown: bool) -> DocumentProjection:
     handles = {ref for ref in projection.inspection.get("resources", {}) if parse_ref(ref).kind in {"claim", "relation"}}
     handles.add(f"document:{projection.id}")
     for figure in projection.figures:
@@ -468,7 +524,10 @@ def _public_projection(projection: DocumentProjection, policy: TargetPolicy) -> 
             # their selectors. It does not grant dependencies of that dataset.
             handles.update(ref for entry in figure.usage for ref in entry["uses"])
     inspection = public_inspection(projection.inspection, policy=policy, document=projection.id, handles=handles)
-    return replace(projection, inspection=inspection)
+    # Anchor validation uses the source's semantic attrs. Header roles are
+    # applied afterward so the generated presentation does not change digests.
+    document = _markdown_table_headers(projection.document) if markdown else projection.document
+    return replace(projection, document=document, inspection=inspection)
 
 
 def _audit(
@@ -529,6 +588,7 @@ def prepare_workspace(
         inputs.protected_paths.update((*target.figures.values(), *target.exemptions))
     lock = load_lock(root, settings.lock)
     strict = spec.release.warnings_as_errors or request.strict
+    draft = not strict and not request.publish
     resolver = DataResolver(root, inputs.registry, lock, mode="pinned" if strict else "draft")
     projections = {}
     chosen = {item.target: item for item in builds}
@@ -558,20 +618,24 @@ def prepare_workspace(
             ))
     for target, item in chosen.items():
         projection, findings = _prepare_document(
-            inputs, item, settings.targets.get(target, TargetPolicy()), resolver, shared_figures,
+            inputs, item, settings.targets.get(target, TargetPolicy()), resolver, shared_figures, draft=draft,
         )
         projections[target] = projection
         diagnostics.extend(findings)
     if settings.arguments:
         diagnostics.extend(_arguments(inputs, projections, settings.arguments, resolver, strict, settings))
-    projections = {id: _public_projection(projection, settings.targets.get(id, TargetPolicy()))
-                   for id, projection in projections.items()}
+    projections = {
+        id: _public_projection(
+            projection, settings.targets.get(id, TargetPolicy()), markdown=chosen[id].source.format == "markdown",
+        )
+        for id, projection in projections.items()
+    }
     enforce_audit = strict or request.publish
     audit_data = DataResolver(root, inputs.registry, lock) if enforce_audit and not strict else resolver
     audit, findings = _audit(inputs, settings, audit_data, enforce_audit)
     diagnostics.extend(findings)
     diagnostics.extend(inputs.verify())
     return WorkspacePlan(
-        tuple(inputs.files.values()), projections, tuple(diagnostics), audit, not strict and not request.publish,
+        tuple(inputs.files.values()), projections, tuple(diagnostics), audit, draft,
         digest_json(spec.policy["scientific"]), _toolchain(builds), tuple(sorted(inputs.protected_paths)),
     )
