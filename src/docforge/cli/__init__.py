@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from ..output import FormatError
+from .commands import register_commands
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -357,6 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     slides_cmd.add_argument("-o", "--output", type=Path, required=True, help="Output PPTX path")
     slides_cmd.add_argument("--force", action="store_true", help="Overwrite an existing output file")
 
+    register_commands(sub)
     return parser
 
 
@@ -392,6 +394,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "gate" and args.gate_kind == "evidence":
         _check_evidence_args(parser, args)
     try:
+        handler = getattr(args, "handler", None)
+        if handler is not None:
+            return handler(args)
         if args.command == "md2docx":
             return _cmd_md2docx(args)
         if args.command == "convert":

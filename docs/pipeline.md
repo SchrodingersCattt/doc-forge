@@ -1,5 +1,9 @@
 # Auditable pipelines
 
+Each gate and validator receives its own declared `parameters` in
+`StageContext.parameters`. Two checks that share a registered kind may use
+different settings. A required check that fails keeps the previous publication.
+
 `docforge.pipeline` is the project-neutral orchestration layer.  It does not
 know a journal, a manuscript layout, or a consumer repository.  A consumer
 declares a `docforge.pipeline.v1` spec and registers the small stages, gates,
@@ -58,3 +62,10 @@ The registry is the stable extension point.  Existing Markdown, TeX, DOCX,
 source-package, figure, and domain checks can be wrapped as stages or
 validators without copying path, hash, manifest, or publication code into a
 consumer workflow.
+
+Use [unified compilation](compile.md) to derive document stages from the
+`documents` in a pipeline spec. The service preserves the declared stages
+and release checks. For locked data, saved figures, arguments and coverage
+policy, add `policy.scientific` as described in the
+[scientific workspace guide](workspace.md). The same runner publishes the
+resulting artifacts and manifest.

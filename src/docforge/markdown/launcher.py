@@ -39,6 +39,7 @@ from .table_notes import (
     extract_note_label,
 )
 from ..tex.tokenize import tokenize_tex
+from ..word_graphics import FigureSizes, fit_figure_size
 
 __all__ = [
     "Block",
@@ -1063,7 +1064,9 @@ def add_quote(doc: DocumentType, text: str) -> None:
         run.italic = True
 
 
-def add_image(doc: DocumentType, path: str, caption: str, *, alt: str | None = None) -> None:
+def add_image(
+    doc: DocumentType, path: str, caption: str, *, alt: str | None = None, size: tuple[int, int] | None = None,
+) -> None:
     """Insert an image and an optional visible caption.
 
     ``alt`` is the authored accessibility text. When it is omitted, the
@@ -1078,7 +1081,14 @@ def add_image(doc: DocumentType, path: str, caption: str, *, alt: str | None = N
     figure.alignment = WD_ALIGN_PARAGRAPH.CENTER
     figure.paragraph_format.keep_with_next = True
     set_paragraph_spacing(figure, before=5, after=2, line=1.0)
-    figure.add_run().add_picture(str(image_path), width=Cm(14.5))
+    width, height = Cm(14.5), None
+    if size is not None:
+        section = doc.sections[-1]
+        width, height = fit_figure_size(
+            size, width=section.page_width - section.left_margin - section.right_margin,
+            height=section.page_height - section.top_margin - section.bottom_margin,
+        )
+    figure.add_run().add_picture(str(image_path), width=width, height=height)
     authored_alt = caption if alt is None else alt
     _set_drawing_description(figure._p, _drawing_description(authored_alt, caption))
     if caption:
@@ -1303,6 +1313,7 @@ def add_block(
     keep_with_next: bool = False,
     table_grouping: str = "auto",
     visible_caption: str | None = None,
+    figure_size: tuple[int, int] | None = None,
 ) -> None:
     if block.kind == "heading":
         add_heading(doc, block.text, block.level)
@@ -1345,7 +1356,7 @@ def add_block(
         # following caption pass that string, including an empty string when
         # the alt must not be printed.
         caption = block.text if visible_caption is None else visible_caption
-        add_image(doc, block.path, caption, alt=block.text)
+        add_image(doc, block.path, caption, alt=block.text, size=figure_size)
     elif block.kind == "separator":
         add_separator(doc)
     else:
@@ -1609,6 +1620,7 @@ def render_blocks_to_doc(
     east_asia_font: str | None = None,
     standalone_style: str = "legacy",
     table_grouping: str = "auto",
+    figure_sizes: FigureSizes | None = None,
 ) -> DocumentType:
     """Render parsed blocks into a fresh styled document (standalone usage)."""
     if standalone_style not in {"legacy", "manuscript"}:
@@ -1664,6 +1676,7 @@ def render_blocks_to_doc(
             ),
             table_grouping=table_grouping,
             visible_caption=visible_caption,
+            figure_size=figure_sizes.get(Path(block.path)) if figure_sizes and block.kind == "image" else None,
         )
         if standalone_style == "manuscript" and block.kind == "heading" and doc.paragraphs:
             paragraph = doc.paragraphs[-1]

@@ -1,0 +1,6 @@
+sample,condition,response,state
+rep-a,held,12.601,included
+rep-b,held,12.609,included
+rep-c,held,12.612,included
+rep-d,held,,excluded
+rep-e,held,,failed
