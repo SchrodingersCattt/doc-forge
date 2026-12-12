@@ -1,6 +1,6 @@
 # docforge
 
-Build a Word document from Markdown or LaTeX. Template-backed Markdown builds produce a manifest and SHA-256 checksum. Use `redline` to record edits as Word tracked changes.
+Build Word documents and inspectable scientific releases from Markdown or LaTeX. Template-backed Markdown builds produce a manifest and SHA-256 checksum. Use `redline` to record edits as Word tracked changes.
 
 ## Install
 
@@ -74,6 +74,39 @@ docforge gate references --root . --config reference-gate.json
 
 docforge pipeline pipeline.json --workspace . --output-dir dist
 ```
+
+## Scientific compilation
+
+An existing `docforge.pipeline.json` can opt into scientific compilation
+through `policy.scientific`. The same document targets and typed options drive
+DOCX, offline HTML and native PDF. The release manifest records the resolved
+snapshot, backend capabilities, bound evidence and figure versions. See the
+[workspace guide](docs/workspace.md) for a complete declaration.
+
+| Operation | Command and guide |
+| --- | --- |
+| Resolve options and compile declared targets | `docforge compile main supplement --workspace . --plan` and `docforge compile main supplement --workspace . --strict`. [Compile service](docs/compile.md) |
+| Inspect a local draft | `docforge preview main --workspace .`. [Scientific workspace](docs/workspace.md) |
+| Lock, check or trace evidence | `docforge data lock --accept`, `docforge data verify`, and `docforge data trace data:summary#/mean`. [Data registry and receipts](docs/data.md) |
+| Bind selected data to prose and tables | `docforge bind main.md --document-id main -o resolved.md`. [Authoring syntax](docs/bindings.md) |
+| Inspect HTML or export saved figures | `docforge html --check dist/main.html` and `docforge figure export trend -o trend.svg`. [HTML contract](docs/html-contract.md), [saved figures](docs/figures.md) |
+| Run scientific evidence checks | `docforge obligations run --help`. [Audit policy and receipts](docs/audit-obligations.md) |
+| Check and trace declared arguments | `docforge claims check --help` and `docforge claims impact --help`. [Scoped arguments](docs/arguments.md) |
+
+The figure package uses Pillow and supports static external assets and Python
+render providers. Native PDF builds require `pip install -e ".[pdf]"` and
+a supported rendering application such as LibreOffice. Offline HTML opens
+from the filesystem. For an executable example with neutral fixtures, run:
+
+```bash
+pip install -e ".[tests,pdf]"
+python -m pytest -q tests/test_scientific_acceptance.py
+```
+
+The suite covers a replicate benchmark, a mixed structure figure with
+archived evidence, and a condition-dependent interpretation. Install
+LibreOffice to include the native PDF check. The examples measure synthetic
+outputs. External consumer migration and its savings remain unmeasured.
 
 ## Templates, math, figures, and citations
 

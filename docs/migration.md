@@ -2,6 +2,32 @@
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+## Adopt scientific compilation incrementally
+
+| Existing operation | Scientific workspace equivalent |
+| --- | --- |
+| Run `md2docx` or `tex2docx` directly | Add a named `DocumentSpec` with the canonical inputs and requested formats. Set reusable renderer options under `policy.compile`. Direct conversions remain available. |
+| Run an existing `PipelineSpec` | Keep the existing stages, validators and release policy, then use `docforge compile --plan` to inspect the added document stages and pins. Python callers pass their registry to `compile_targets`. |
+| Generate figures in consumer scripts | Resolve locked plot records and declare saved panel dimensions in `docforge.figure.v1`. Export a checked publication rendition or embed its versioned HTML fragment. Register custom scene providers in Python. |
+| Copy numbers into documents manually | Register and accept the materialized data, then bind a stable occurrence to an exact selector in Markdown or TeX. Declare the authorized references for each target. |
+| Check an output or assess scientific evidence | Use `docforge audit` for DOCX package checks and `docforge obligations` for declared coverage, check receipts, reviews and exceptions. |
+| Review a local draft | Use `docforge preview` for read-only HTML with diagnostics. Use `docforge compile --strict` for the configured release. |
+
+The [compile guide](compile.md) covers typed profiles, citation handoff and
+sidecar differences. The [workspace guide](workspace.md) shows how to add
+the scientific policy and build HTML, DOCX and PDF with one snapshot.
+Figure exports add a render receipt and usage sidecar. Scientific releases
+record the runner manifest and checksums. Keep the authoring files and
+accepted lock under version control so a historical checkout can resolve the
+same evidence.
+
+The public acceptance tests use synthetic replicas, geometry and tensor
+values. They exercise an in-place workspace, compare artifact content and
+verify prior release retention. An external consumer migration and the
+amount of consumer-side code removed have yet to be measured. Advanced
+caption and pagination budgets and the interactive workbench are separate
+increments.
+
 ## API
 
 | Call | Behavior |

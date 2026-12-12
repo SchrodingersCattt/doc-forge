@@ -83,7 +83,7 @@ jobs:
       - name: Install docforge with test extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[tests]"
+          python -m pip install -e ".[tests,pdf]"
 
       - name: Run LibreOffice render tests
         env:
@@ -96,3 +96,5 @@ jobs:
           tests/test_table_layout.py
           tests/test_template_roles.py
           tests/test_typography.py
+          tests/test_workspace_build.py
+          tests/test_scientific_acceptance.py
