@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from io import BytesIO
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Pt, RGBColor
+from lxml import etree
 from PIL import Image
 from docforge.cli import build_parser, main
 
@@ -282,6 +284,199 @@ def _figure_template(path: Path, image: Path) -> None:
     document.add_paragraph().add_run().add_picture(str(image), width=1000000)
     document.add_paragraph("[FIGURE CAPTION] [placeholder text]").style = document.styles["Caption"]
     document.save(path)
+
+
+@pytest.mark.parametrize("prefix", ["", "S"])
+def test_scheme_figure_and_chart_have_independent_caption_numbers(tmp_path: Path, prefix: str) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nScheme 1. First scheme.\n\n"
+        "![image.png](image.png)\n\nFigure 1. First figure.\n\n"
+        "![image.png](image.png)\n\nChart 1. First chart.\n\n"
+        "![image.png](image.png)\n\nScheme 2. Second scheme.\n\n"
+        "![image.png](image.png)\n\nFigure 2. Second figure.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", numbering_prefix=prefix,
+    )
+    expected = [f"Scheme {prefix}1", f"Figure {prefix}1", f"Chart {prefix}1",
+                f"Scheme {prefix}2", f"Figure {prefix}2"]
+    assert [figure["label"] for figure in result.figures] == expected
+    assert [figure["number"] for figure in result.figures] == [1, 1, 1, 2, 2]
+    paragraphs = [p.text for p in Document(output).paragraphs]
+    for label in expected:
+        assert sum(text.startswith(label + ".") for text in paragraphs) == 1
+
+
+def test_deferred_figures_continue_their_own_caption_series(tmp_path: Path) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nScheme 1. A scheme.\n\n"
+        "![image.png](image.png)\n\nFigure 1. First figure.\n\n"
+        "# Table of Contents\n\n"
+        "![image.png](image.png)\n\nFigure 2. Second figure.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", end_matter_placement="end",
+    )
+    assert [figure["label"] for figure in result.figures] == ["Scheme 1", "Figure 1", "Figure 2"]
+    assert [figure["number"] for figure in result.figures] == [1, 1, 2]
+
+
+def test_captionless_images_still_consume_only_the_figure_series(tmp_path: Path) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nScheme 1. A scheme.\n\n"
+        "![image.png](image.png)\n\n"
+        "![image.png](image.png)\n\nFigure 1. A figure.\n\n"
+        "![image.png](image.png)\n\nSupplementary Fig. 1. A supplementary figure.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template([source], template_path=template, output=output, title="Example")
+    assert [figure["label"] for figure in result.figures] == [
+        "Scheme 1", "", "Figure 2", "Supplementary Fig. 1",
+    ]
+    assert [figure["number"] for figure in result.figures] == [1, 1, 2, 1]
+
+
+@pytest.mark.parametrize("prefix", ["", "S"])
+def test_dual_caption_sequence_is_shared_across_caption_kinds(tmp_path: Path, prefix: str) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nScheme 1 | R. First scheme.\n\n"
+        "![image.png](image.png)\n\nFigure 1. Plain figure.\n\n"
+        "![image.png](image.png)\n\nFigure S8 | R9. Model comparison.\n\n"
+        "![image.png](image.png)\n\nScheme 7. Plain scheme.\n\n"
+        "![image.png](image.png)\n\nChart 2 | R. Dual chart.\n\n"
+        "![image.png](image.png)\n\nFigure 5. Last figure.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", numbering_prefix=prefix,
+    )
+
+    # Dual captions draw from one R sequence across kinds; their kind series
+    # still advance, so later plain captions keep counting past them.
+    expected = [
+        "Scheme 1 | R1", f"Figure {prefix}1", "Figure S8 | R2",
+        f"Scheme {prefix}2", "Chart 2 | R3", f"Figure {prefix}3",
+    ]
+    assert [figure["label"] for figure in result.figures] == expected
+    assert [figure["number"] for figure in result.figures] == [1, 1, 2, 2, 3, 3]
+    bodies = ["First scheme.", "Plain figure.", "Model comparison.", "Plain scheme.", "Dual chart.", "Last figure."]
+    captions = [
+        p for p in Document(output).paragraphs
+        if p.text.startswith(("Figure ", "Scheme ", "Chart "))
+    ]
+    assert [p.text for p in captions] == [f"{label}. {body}" for label, body in zip(expected, bodies, strict=True)]
+    for paragraph, label in zip(captions, expected, strict=True):
+        assert paragraph.runs[0].text == f"{label}."
+        assert paragraph.runs[0].bold
+
+
+def test_deferred_dual_captions_continue_the_shared_sequence(tmp_path: Path) -> None:
+    image = tmp_path / "image.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _one_section_template(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![image.png](image.png)\n\nFigure S1 | R. Body figure.\n\n"
+        "# Table of Contents\n\n"
+        "![image.png](image.png)\n\nScheme S2 | R. Deferred scheme.\n\n"
+        "![image.png](image.png)\n\nScheme 4. Deferred plain scheme.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", end_matter_placement="end",
+    )
+    assert [figure["label"] for figure in result.figures] == [
+        "Figure S1 | R1", "Scheme S2 | R2", "Scheme 2",
+    ]
+    assert [figure["number"] for figure in result.figures] == [1, 2, 2]
+
+
+def test_drawing_ids_stay_unique_when_caption_numbers_repeat(tmp_path: Path) -> None:
+    image = tmp_path / "figure.png"
+    Image.new("RGB", (80, 40), "white").save(image)
+    template = tmp_path / "template.docx"
+    _figure_template(template, image)
+    document = Document(template)
+    # A header logo and the sample figure already use ids in the 1000s.
+    document.sections[0].header.paragraphs[0].add_run().add_picture(str(image), width=500000)
+    header_ids = list(document.sections[0].header._element.iter(qn("wp:docPr")))
+    assert len(header_ids) == 1
+    header_ids[0].set("id", "1002")
+    body_ids = list(document.element.body.iter(qn("wp:docPr")))
+    assert len(body_ids) == 1
+    body_ids[0].set("id", "1001")
+    document.save(template)
+    source = tmp_path / "source.md"
+    source.write_text(
+        "![figure.png](figure.png)\n\nScheme 1. First scheme.\n\n"
+        "![figure.png](figure.png)\n\nFigure 1. First figure.\n\n"
+        "![figure.png](figure.png)\n\nChart 1. First chart.\n\n"
+        "# Table of Contents\n\n"
+        "![figure.png](figure.png)\n\nFigure 2. Deferred figure.\n\n"
+        "![figure.png](figure.png)\n\nScheme 2 | R. Deferred dual scheme.\n\n"
+        "![figure.png](figure.png)\n\nSupplementary Fig. 1. Deferred supplement.\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "output.docx"
+    result = assemble_markdown_template(
+        [source], template_path=template, output=output, title="Example", end_matter_placement="end",
+    )
+
+    wp ="{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+    ids: dict[str, list[str]] = {}
+    with zipfile.ZipFile(output) as package:
+        for name in package.namelist():
+            if name == "word/document.xml" or (
+                name.startswith(("word/header", "word/footer")) and name.endswith(".xml")
+            ):
+                root = etree.fromstring(package.read(name))
+                ids[name] = [node.get("id") for node in root.iter(wp)]
+    document_ids = ids["word/document.xml"]
+    assert len(document_ids) == 6
+    assert sorted(i for name, values in ids.items() if name != "word/document.xml" for i in values) == ["1002"]
+    every_id = [value for values in ids.values() for value in values]
+    assert len(every_id) == len(set(every_id)), ids
+    assert all(int(value) > 0 for value in every_id)
+
+    # Caption numbers repeat across sequences; ``index`` is the unique key.
+    assert [figure["label"] for figure in result.figures] == [
+        "Scheme 1", "Figure 1", "Chart 1", "Figure 2", "Scheme 2 | R1", "Supplementary Fig. 1",
+    ]
+    assert [figure["number"] for figure in result.figures] == [1, 1, 1, 2, 1, 1]
+    assert [figure["index"] for figure in result.figures] == [1, 2, 3, 4, 5, 6]
+    assert [figure["kind"] for figure in result.figures] == [
+        "Scheme", "Figure", "Chart", "Figure", "Scheme", "Supplementary Fig.",
+    ]
+    # Body figures clone the template drawing; deferred ones do not.
+    assert [figure["template_region"] is not None for figure in result.figures] == [True] * 3 + [False] * 3
 
 
 def test_semantic_caption_style_ignores_numbering_style_with_candidate_id(tmp_path: Path) -> None:
@@ -1471,7 +1666,7 @@ def test_si_reuses_main_citation_numbers_and_prefixes_si_only_references(tmp_pat
         command=["docforge", "md2docx"],
     )
     si_source = tmp_path / "si.md"
-    si_source.write_text("# Supporting Information\n\nSI \\citep{shared,si_only}.\n", encoding="utf-8")
+    si_source.write_text("# Supporting Information\n\nSI \\mainref{shared}\\citep{si_only}.\n", encoding="utf-8")
     si_output = tmp_path / "si.docx"
     si_result = assemble_markdown_template(
         [si_source], template_path=template, output=si_output,
@@ -1485,6 +1680,100 @@ def test_si_reuses_main_citation_numbers_and_prefixes_si_only_references(tmp_pat
     assert "\ue000" not in text and "[1,S1]" in text
     assert "S1.\tSI only." in text
     assert "1.\tShared." not in text
+
+
+def _si_with_citation_base(tmp_path: Path, si_text: str, **options):
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    bibliography = tmp_path / "references.json"
+    bibliography.write_text(
+        '{"shared": "Shared. Journal. 2020.", "si_only": "SI only. Journal. 2021."}',
+        encoding="utf-8",
+    )
+    main_source = tmp_path / "main.md"
+    main_source.write_text("# Introduction\n\nMain \\cite{shared}.\n", encoding="utf-8")
+    main_result = assemble_markdown_template(
+        [main_source], template_path=template, output=tmp_path / "main.docx",
+        metadata_path=metadata, bibliography_path=bibliography,
+    )
+    main_manifest, _ = write_assembly_sidecars(
+        main_result, inputs=[main_source], template_path=template,
+        metadata_path=metadata, bibliography_path=bibliography,
+        command=["docforge", "md2docx"],
+    )
+    si_source = tmp_path / "si.md"
+    si_source.write_text("# Supporting Information\n\n" + si_text + "\n", encoding="utf-8")
+    si_output = tmp_path / "si.docx"
+    result = assemble_markdown_template(
+        [si_source], template_path=template, output=si_output,
+        metadata_path=metadata, bibliography_path=bibliography,
+        citation_base_path=main_manifest, citation_format="bracketed", **options,
+    )
+    return result, "\n".join(paragraph.text for paragraph in Document(si_output).paragraphs)
+
+
+def test_citation_base_applies_only_to_mainref(tmp_path: Path) -> None:
+    """``\\cite`` of a key in the base gets a local number, as in tex2docx."""
+
+    result, text = _si_with_citation_base(
+        tmp_path, "SI main \\mainref{shared}, local \\cite{shared}, new \\citep{si_only}."
+    )
+    assert "SI main [1], local [S1], new [S2]." in text
+    assert result.citation_map == {"shared": "S1", "si_only": "S2"}
+    assert result.reference_keys == ("shared", "si_only")
+    assert "S1.\tShared." in text
+    assert "S2.\tSI only." in text
+
+
+def test_citation_base_mainref_only_keeps_inherited_number(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(tmp_path, "SI \\mainref{shared} and \\cite{si_only}.")
+    assert "SI [1] and [S1]." in text
+    assert result.citation_map == {"shared": 1, "si_only": "S1"}
+    assert result.used_citations == ("shared", "si_only")
+    assert result.reference_keys == ("si_only",)
+    assert "Shared. Journal" not in text
+
+
+def test_local_cite_of_base_key_is_listed_with_scope_all(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(
+        tmp_path, "SI \\mainref{shared} and \\cite{si_only}.", bibliography_scope="all",
+    )
+    assert result.reference_keys == ("shared", "si_only")
+    assert "1.\tShared." in text
+    assert "S1.\tSI only." in text
+
+
+@pytest.mark.parametrize("command", ["\\citet{shared}", "\\citep[p.~5]{shared}", "\\citeauthor{shared}"])
+def test_template_refuses_unsupported_citation_commands(tmp_path: Path, command: str) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    bibliography = tmp_path / "references.json"
+    bibliography.write_text('{"shared": "Shared. Journal. 2020."}', encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text(f"# Introduction\n\nText {command} and `\\citet{{code}}`.\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    with pytest.raises(ValueError, match="Unsupported citation command"):
+        assemble_markdown_template(
+            [source], template_path=template, output=output,
+            metadata_path=metadata, bibliography_path=bibliography,
+        )
+    assert not output.exists()
+
+
+def test_template_allows_unsupported_citation_text_in_code_spans(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _template(template)
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    source = tmp_path / "source.md"
+    source.write_text("# Introduction\n\nWrite `\\citet{key}` for author-year.\n", encoding="utf-8")
+    output = tmp_path / "output.docx"
+    assemble_markdown_template([source], template_path=template, output=output, metadata_path=metadata)
+    assert "\\citet{key}" in "\n".join(paragraph.text for paragraph in Document(output).paragraphs)
 
 
 def test_new_only_bibliography_requires_citation_base(tmp_path: Path) -> None:
@@ -1887,7 +2176,7 @@ def test_si_only_reference_scope_omits_shared_entries_and_metadata_back_matter(t
         command=["docforge", "md2docx"],
     )
     si_source = tmp_path / "si.md"
-    si_source.write_text("# SI\n\nSI \\citep{shared,si_only}.\n", encoding="utf-8")
+    si_source.write_text("# SI\n\nSI \\mainref{shared}\\citep{si_only}.\n", encoding="utf-8")
     si_output = tmp_path / "si.docx"
     si_result = assemble_markdown_template(
         [si_source], template_path=template, output=si_output,

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Iterable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from docx import Document
 from docx.document import Document as DocumentType
@@ -37,6 +37,8 @@ from ..bibliography import BibliographyEntry, CitationResolver, format_entry, lo
 from .inline import is_caption, key as inline_key, render as render_inline
 from .blocks import Block
 from .prototypes import has_clean_direct_bold_run, numbered_bold_prototypes
+from ..latex_syntax import CITATION_COMMANDS, split_citation_keys, unsupported_citation_commands
+from ..latex_syntax import CITATION_RE as _COMMAND_CITATION_RE
 from .citations import (
     CITATION_RE,
     CitationStyle,
@@ -308,16 +310,87 @@ def _load_citation_base(path: Path) -> dict[str, int]:
     return result
 
 
+_INLINE_CODE_RE = re.compile(r"`[^`]*`")
+
+
+def _citation_uses(blocks: Iterable[Block]) -> tuple[tuple[str, bool], ...]:
+    """``(key, inherited)`` for every citation, in source order, once per pair.
+
+    ``inherited`` is the command's flag in
+    :data:`docforge.latex_syntax.CITATION_COMMANDS`: ``True`` for
+    ``\\mainref``, ``False`` for ``\\cite`` and ``\\citep``.
+    """
+
+    found: dict[tuple[str, bool], None] = {}
+    for block in blocks:
+        for text in _block_texts(block):
+            for match in _COMMAND_CITATION_RE.finditer(text):
+                inherited = CITATION_COMMANDS[match.group("command")].inherited
+                for key in split_citation_keys(match.group("keys")):
+                    found.setdefault((key, inherited), None)
+    return tuple(found)
+
+
+def _reject_unsupported_citations(blocks: Iterable[Block]) -> None:
+    """Refuse citation-like commands that template assembly cannot number.
+
+    ``\\citet``, ``\\citep[p.~5]{k}`` and similar would otherwise be
+    printed as literal text in the assembled DOCX. Code spans and code or
+    equation blocks are literal by intent and are not checked.
+    """
+
+    found: dict[str, None] = {}
+    for block in blocks:
+        if block.kind in {"code", "equation", "opaque"}:
+            continue
+        for text in _block_texts(block):
+            for command in unsupported_citation_commands(_INLINE_CODE_RE.sub("", text)):
+                found.setdefault(command, None)
+    if found:
+        commands = ", ".join("\\" + command for command in found)
+        raise ValueError(
+            f"Unsupported citation command(s): {commands}; "
+            "use \\cite, \\citep, or \\mainref with a braced key list"
+        )
+
+
 def _citation_plan(
-    cited: Sequence[str], bibliography: Mapping[str, str | BibliographyEntry], base: Mapping[str, int] | None,
-    *, numbering: str = "first-citation"
-) -> tuple[tuple[str, ...], dict[str, str | int]]:
+    cited: Sequence[tuple[str, bool]], bibliography: Mapping[str, str | BibliographyEntry],
+    base: Mapping[str, int] | None, *, numbering: str = "first-citation"
+) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
+    """Number citations the way ``tex2docx`` does.
+
+    ``cited`` comes from :func:`_citation_uses`. An inherited command
+    (``\\mainref``) uses the number from ``base`` when the key has one.
+    Every other citation, including ``\\cite`` of a key that is in ``base``,
+    gets the document's own number (``S1``, ``S2`` ... when a base is given).
+
+    Returns ``(used, mapping, inherited)``. ``mapping`` is one number per key
+    for the manifest and the reference list: the local number when the key
+    has one, otherwise the inherited number. ``inherited`` holds the base
+    numbers used by inherited commands.
+    """
+
     entries = {
         key: value if isinstance(value, BibliographyEntry) else BibliographyEntry.from_mapping(key, value)
         for key, value in bibliography.items()
     }
     resolver = CitationResolver(entries, numbering=numbering, strict=True)
-    return resolver.plan(cited, inherited_numbers=base, numbering=numbering)
+    resolver.validate(key for key, _ in cited)
+    inherited: dict[str, int] = {}
+    local: list[str] = []
+    for key, from_main in cited:
+        if from_main and base and key in base:
+            inherited.setdefault(key, base[key])
+        else:
+            local.append(key)
+    local_used, local_mapping = resolver.plan(
+        local, inherited_numbers={}, local_prefix="S" if base else "", numbering=numbering,
+    )
+    inherited_only = tuple(key for key in inherited if key not in local_mapping)
+    mapping: dict[str, str | int] = {key: inherited[key] for key in inherited_only}
+    mapping.update(local_mapping)
+    return inherited_only + local_used, mapping, inherited
 
 
 def _extract_abstract(blocks: Iterable[Block]) -> tuple[str, tuple[Block, ...]]:
@@ -1536,6 +1609,20 @@ DUAL_CAPTION_LABEL_RE = re.compile(
 )
 
 
+def _caption_kind(caption: str) -> str:
+    """Return the caption series: Figure, Scheme, Chart or Supplementary Fig.
+
+    A caption without a recognized label, including an empty caption, belongs
+    to the Figure series.
+    """
+    dual = DUAL_CAPTION_LABEL_RE.match(caption)
+    if dual:
+        return dual["kind"].capitalize()
+    match = CAPTION_LABEL_RE.match(caption)
+    raw_kind = match.group(1) if match else "Figure"
+    return "Supplementary Fig." if raw_kind.lower().startswith("supplementary") else raw_kind.capitalize()
+
+
 def _numbered_caption(caption: str, number: int, prefix: str) -> tuple[str, str]:
     dual = DUAL_CAPTION_LABEL_RE.match(caption)
     if dual:
@@ -1545,11 +1632,29 @@ def _numbered_caption(caption: str, number: int, prefix: str) -> tuple[str, str]
         )
         return label, f"{label}. {caption[dual.end():]}".rstrip()
     match = CAPTION_LABEL_RE.match(caption)
-    raw_kind = match.group(1) if match else "Figure"
-    kind = "Supplementary Fig." if raw_kind.lower().startswith("supplementary") else raw_kind.capitalize()
+    kind = _caption_kind(caption)
     body = caption[match.end():].strip() if match else caption.strip()
     label = f"{kind} {prefix}{number}"
     return label, f"{label}. {body}".rstrip()
+
+
+def _next_caption_number(caption: str, counters: dict[tuple[str, str], int]) -> int:
+    """Advance the caption's series and return the number its label shows.
+
+    Figure, Scheme, Chart and Supplementary Fig. captions keep independent
+    series. A dual caption such as ``Scheme 2 | R.`` still advances its kind
+    series, but the number it shows comes from a sequence keyed by the dual
+    letter prefix (``R``) and shared across caption kinds, so two kinds never
+    print the same ``R`` number.
+    """
+    kind_key = ("kind", _caption_kind(caption))
+    counters[kind_key] = counters.get(kind_key, 0) + 1
+    dual = DUAL_CAPTION_LABEL_RE.match(caption)
+    if not dual:
+        return counters[kind_key]
+    dual_key = ("dual", dual["prefix"].upper())
+    counters[dual_key] = counters.get(dual_key, 0) + 1
+    return counters[dual_key]
 
 
 def _is_figure_caption_text(text: str) -> bool:
@@ -1965,6 +2070,47 @@ def _clone_rendered_block(
     return []
 
 
+_DRAWING_ID_BASE = 1000
+
+
+def _drawing_id_allocator(document: DocumentType) -> Callable[[], int]:
+    """Return a callable that hands out ``wp:docPr`` ids unused in the package.
+
+    Word requires every drawing id to be unique across the main document,
+    headers, footers, notes and comments. All XML parts are scanned once, so a
+    retained template drawing such as a header logo keeps its id and generated
+    drawings never repeat it. The ids are independent of caption numbers,
+    which repeat across the Figure, Scheme, Chart and dual sequences.
+    """
+    used: set[int] = set()
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    for part in document.part.package.iter_parts():
+        element = getattr(part, "_element", None)
+        if element is None:
+            blob = getattr(part, "blob", None) or b""
+            if b"docPr" not in blob:
+                continue
+            try:
+                element = etree.fromstring(blob, parser)
+            except etree.XMLSyntaxError:
+                continue
+        for node in element.iter(qn("wp:docPr")):
+            value = (node.get("id") or "").strip()
+            if value.isdigit():
+                used.add(int(value))
+    candidate = _DRAWING_ID_BASE
+
+    def allocate() -> int:
+        nonlocal candidate
+        candidate += 1
+        while candidate in used:
+            candidate += 1
+        used.add(candidate)
+        return candidate
+
+    return allocate
+
+
 def _clone_figure(
     target: DocumentType,
     image: Block,
@@ -1972,13 +2118,21 @@ def _clone_figure(
     prototype: _TemplateRegion | None,
     caption_prototype,
     caption_style_id: str,
-    figure_number: int,
+    caption_number: int,
     section_width_twips: int | None = None,
     section_height_twips: int | None = None,
     number_prefix: str = "",
     caption_font_size: float | None = None,
+    *,
+    drawing_id: int,
     size: tuple[int, int] | None = None,
 ) -> list:
+    """Clone one image and its caption.
+
+    ``caption_number`` is the number printed in the caption label;
+    ``drawing_id`` is the package-unique ``wp:docPr`` id. They are separate
+    because caption numbers repeat across caption sequences.
+    """
     image_path = Path(image.path)
     if not image_path.is_file():
         raise FileNotFoundError(f"Markdown image does not exist: {image_path}")
@@ -2037,7 +2191,7 @@ def _clone_figure(
                     ext.set("cx", str(width))
                     ext.set("cy", str(height))
         for doc_pr in drawing.iter(qn("wp:docPr")):
-            doc_pr.set("id", str(1000 + figure_number))
+            doc_pr.set("id", str(drawing_id))
             doc_pr.set("name", image_path.stem)
         run.append(drawing)
         paragraph.append(run)
@@ -2058,6 +2212,10 @@ def _clone_figure(
         relation_id, _ = target.part.get_or_add_image(BytesIO(image_bytes))
         for blip in paragraph.iter(qn("a:blip")):
             blip.set(qn("r:embed"), relation_id)
+        # The scratch document numbers its drawing from 1; take a
+        # package-unique id instead.
+        for doc_pr in paragraph.iter(qn("wp:docPr")):
+            doc_pr.set("id", str(drawing_id))
     _set_drawing_description(paragraph, _drawing_description(image.text, caption))
     for extent in paragraph.iter(qn("wp:extent")):
         cx, cy = int(extent.get("cx")), int(extent.get("cy"))
@@ -2071,7 +2229,7 @@ def _clone_figure(
                     other.set("cy", str(limit))
     if not caption.strip():
         return [paragraph]
-    label, caption_text = _numbered_caption(caption, figure_number, number_prefix)
+    label, caption_text = _numbered_caption(caption, caption_number, number_prefix)
     if not image.text.strip():
         _set_drawing_description(paragraph, _drawing_description("", caption_text))
     caption_text = f"**{label}.**{caption_text[len(label) + 1:]}"
@@ -2673,11 +2831,19 @@ def assemble_markdown_template(
     missing = sorted(set(cited) - set(bibliography))
     if missing:
         raise ValueError(f"Unknown citation key(s): {', '.join(missing)}")
+    _reject_unsupported_citations(blocks)
     citation_base = _load_citation_base(citation_base_path) if citation_base_path else None
-    used, mapping = _citation_plan(
-        cited, bibliography_entries, citation_base, numbering=citation_numbering
+    used, mapping, inherited_citations = _citation_plan(
+        _citation_uses(blocks), bibliography_entries, citation_base, numbering=citation_numbering
     )
-    rendered = _replace_block_citations(blocks, mapping, citation_style)
+    rendered = _replace_block_citations(blocks, mapping, citation_style, inherited=inherited_citations)
+    if citation_base is not None:
+        # From here on ``citation_base`` holds only the keys that keep their
+        # inherited number and are not numbered locally. The reference list
+        # and role checks below list every other used key as a local entry.
+        citation_base = {
+            key: number for key, number in inherited_citations.items() if mapping[key] == number
+        }
     abstract, body_blocks = _extract_abstract(rendered)
     keywords = tuple(block for block in body_blocks if block.kind == "keywords")
     body_blocks = tuple(block for block in body_blocks if block.kind != "keywords")
@@ -2951,6 +3117,8 @@ def assemble_markdown_template(
     tables: list[dict[str, object]] = []
     body_index = 0
     figure_index = 0
+    figure_counters: dict[tuple[str, str], int] = {}
+    next_drawing_id = _drawing_id_allocator(template)
     equation_index = 1
     table_index = 1
     reserved_table_labels = _reserved_table_labels((*body_blocks, *deferred))
@@ -3111,6 +3279,7 @@ def assemble_markdown_template(
         else:
             render_section = section
 
+        figure_number = _next_caption_number(caption, figure_counters)
         output_nodes.extend(
             _clone_figure(
                 template,
@@ -3119,11 +3288,12 @@ def assemble_markdown_template(
                 figure_region,
                 prototypes.paragraphs.get("caption"),
                 styles["caption"],
-                figure_index + 1,
+                figure_number,
                 section_width_twips=_section_width_twips(render_section),
                 section_height_twips=_section_text_height_twips(render_section),
                 number_prefix=numbering_prefix,
                 caption_font_size=caption_font_size,
+                drawing_id=next_drawing_id(),
                 size=figure_sizes.get(Path(image.path)) if figure_sizes else None,
             )
         )
@@ -3137,8 +3307,10 @@ def assemble_markdown_template(
             section_geometries.append(_section_geometry(figure_section))
         figures.append(
             {
-                "number": figure_index + 1,
-                "label": _numbered_caption(caption, figure_index + 1, numbering_prefix)[0] if caption else "",
+                "index": figure_index + 1,
+                "kind": _caption_kind(caption),
+                "number": figure_number,
+                "label": _numbered_caption(caption, figure_number, numbering_prefix)[0] if caption else "",
                 "path": str(Path(image.path).resolve()),
                 "sha256": sha256_file(Path(image.path)),
                 "alt": image.text.strip(),
@@ -3277,12 +3449,14 @@ def assemble_markdown_template(
                 output_nodes.append(_section_break_node(_with_continuous_section(end_section)))
                 section_sources.append(final_region.index)
                 section_geometries.append(_section_geometry(end_section))
+            figure_number = _next_caption_number(caption, figure_counters)
             output_nodes.extend(_clone_figure(
                 template, image, caption, None, prototypes.paragraphs.get("caption"),
-                styles["caption"], figure_index + 1,
+                styles["caption"], figure_number,
                 section_width_twips=_section_width_twips(figure_section),
                 section_height_twips=_section_text_height_twips(figure_section),
                 number_prefix=numbering_prefix, caption_font_size=caption_font_size,
+                drawing_id=next_drawing_id(),
                 size=figure_sizes.get(Path(image.path)) if figure_sizes else None,
             ))
             if breaks:
@@ -3290,8 +3464,10 @@ def assemble_markdown_template(
                 section_sources.append(final_region.index)
                 section_geometries.append(_section_geometry(figure_section))
             figures.append({
-                "number": figure_index + 1,
-                "label": _numbered_caption(caption, figure_index + 1, numbering_prefix)[0] if caption else "",
+                "index": figure_index + 1,
+                "kind": _caption_kind(caption),
+                "number": figure_number,
+                "label": _numbered_caption(caption, figure_number, numbering_prefix)[0] if caption else "",
                 "path": str(Path(image.path).resolve()), "sha256": sha256_file(Path(image.path)),
                 "alt": image.text.strip(),
                 "caption": caption, "template_region": None,
