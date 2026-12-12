@@ -61,6 +61,28 @@ def test_pipeline_publishes_manifest_and_hashes(tmp_path: Path):
     assert (tmp_path / "published" / "checksums.sha256").is_file()
 
 
+@pytest.mark.parametrize("category", ["gates", "validators"])
+def test_checks_receive_their_own_declared_parameters(tmp_path: Path, category: str):
+    class Check:
+        def validate(self, context):
+            expected = context.parameters["required"]
+            return ValidationReport("pass" if expected in context.artifacts else "fail")
+
+    registry = Registry().register_stage("writer", WriteStage("result.txt", "result"))
+    register = registry.register_gate if category == "gates" else registry.register_validator
+    register("presence", Check())
+    check = {"id": "required", "kind": "presence", "parameters": {"required": "output"}}
+    declaration = spec().to_dict()
+    declaration[category] = [check]
+    runner = PipelineRunner(registry)
+    root = tmp_path / "publication"
+    assert runner.run(declaration, tmp_path, output_dir=root).success
+    previous = (root / "manifest.json").read_bytes()
+    check["parameters"]["required"] = "missing"
+    failed = runner.run(declaration, tmp_path, output_dir=root)
+    assert not failed.success and (root / "manifest.json").read_bytes() == previous
+
+
 def test_preflight_rejects_cycles_unknowns_and_duplicate_outputs(tmp_path: Path):
     registry = Registry().register_stage("writer", WriteStage("x", "x"))
     runner = PipelineRunner(registry)
