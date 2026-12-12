@@ -88,6 +88,16 @@ def _contains_private_path(value: Any) -> bool:
     return False
 
 
+def _selector_contains_path(ref: ResourceRef) -> bool:
+    selector = ref.selector
+    if selector.startswith("/"):
+        return _contains_private_path(parse_pointer(selector))
+    if selector.startswith(("row[", "column/")):
+        selected = parse_table_selector(selector)
+        return _contains_private_path((selected.conditions, selected.column))
+    return _contains_private_path(selector)
+
+
 @dataclass(frozen=True)
 class ResolvedDatum:
     """One resolved ``data:`` reference.
@@ -158,7 +168,10 @@ class ResolvedDatum:
         receipt = self.receipt
         value = json_safe(self.value)
         metadata = (receipt.parameters, receipt.limitations, receipt.actor.to_dict()) if receipt else ()
-        if _contains_private_path((value, self.keys, metadata)):
+        refs = [self.ref]
+        if receipt:
+            refs.extend(ResourceRef.parse(binding.ref) for binding in receipt.inputs)
+        if _contains_private_path((value, self.keys, metadata)) or any(_selector_contains_path(ref) for ref in refs):
             raise DataError(
                 "data.inspection_private", f"data:{self.artifact.id} contains a machine path in inspection data",
                 artifact=self.artifact.id,

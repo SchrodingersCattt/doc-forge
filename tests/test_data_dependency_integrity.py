@@ -68,6 +68,19 @@ def test_inspection_refuses_private_nested_values_without_disclosing_them(tmp_pa
     assert json.loads((tmp_path / "sample.json").read_bytes())["record"][0]["origin"] == private
 
 
+def test_inspection_checks_decoded_pointer_keys(tmp_path: Path) -> None:
+    private = (tmp_path / "source.dat").as_posix()
+    with recorded_run(tmp_path, id="save") as run:
+        run.write_json("sample", "sample.json", {private: 7})
+    registry = read_registry(tmp_path)
+    selector = "/" + private.replace("~", "~0").replace("/", "~1")
+    point = DataResolver(tmp_path, registry, candidate_lock(tmp_path, registry)).resolve("data:sample#" + selector)
+    assert point.quantity.value == 7
+    with pytest.raises(DataError) as caught:
+        point.to_inspection()
+    assert caught.value.code == "data.inspection_private" and private not in str(caught.value)
+
+
 @pytest.mark.parametrize(("name", "role"), [("observations.txt", "input"), ("analysis.py", "code")])
 def test_declared_local_file_change_blocks_current_resolution_and_lock(
     tmp_path: Path, name: str, role: str,
