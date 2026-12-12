@@ -664,7 +664,7 @@ def _one_block(block, source: Path, counter: _Counter, diagnostics: list[Diagnos
         return BlockNode(counter.block(), "reference_entry", attrs=(("text", block.text),), provenance=provenance), []
     if block.kind == "table":
         rows = []
-        for row in block.rows:
+        for row_index, row in enumerate(block.rows):
             cells = tuple(
                 BlockNode(
                     counter.block(), "table_cell", inlines=parse_markdown_inlines(cell),
@@ -673,7 +673,8 @@ def _one_block(block, source: Path, counter: _Counter, diagnostics: list[Diagnos
                 )
                 for index, cell in enumerate(row)
             )
-            rows.append(BlockNode(counter.block(), "table_row", children=cells, provenance=provenance))
+            rows.append(BlockNode(counter.block(), "table_row", children=cells,
+                                  attrs=(("header", "true"),) if row_index == 0 else (), provenance=provenance))
         return BlockNode(counter.block(), "table", children=tuple(rows), provenance=provenance), []
     if block.kind == "image":
         resource_id = "res" + counter.block()

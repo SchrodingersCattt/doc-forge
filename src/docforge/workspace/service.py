@@ -21,6 +21,7 @@ from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, 
 from ..pipeline.runner import Registry
 from ..semantic import BlockNode, SemanticDocument
 from .inputs import FilePin, WorkspaceInputs, verify_files
+from .inspection import public_inspection
 from .policy import ScientificPolicy, TargetPolicy
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ class _StagedSourceResolver:
 class Asset:
     path: str
     payload: bytes
+    size: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,10 @@ class FigureProjection:
     inspection: Mapping[str, Any]
     panels: frozenset[str]
     datasets: tuple[str, ...]
+    size: tuple[int, int] | None = None
+
+    def interactive(self, policy: TargetPolicy) -> bool:
+        return self.payload is not None and all(policy.permits(parse_ref(ref)) for ref in self.datasets)
 
 
 @dataclass(frozen=True)
@@ -80,12 +86,16 @@ class DocumentProjection:
     usage: tuple[Mapping[str, Any], ...]
     citation_format: str = "bracket"
 
+    def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
+        return {confined_path(root, asset.path, allow_missing=False): asset.size
+                for asset in self.assets if asset.size is not None}
+
     @property
     def digest(self) -> str:
         return digest_json({
             "source_revision": self.revision, "resolved_source": digest_bytes(self.text.encode("utf-8")),
             "document": self.document.semantic_hash(),
-            "assets": {asset.path: digest_bytes(asset.payload) for asset in self.assets},
+            "assets": {asset.path: {"sha256": digest_bytes(asset.payload), "size_emu": asset.size} for asset in self.assets},
             "figures": {figure.ref: figure.receipt.get("digest") for figure in self.figures},
             "fragments": {key: digest_bytes(value.encode("utf-8") if isinstance(value, str) else value)
                           for key, value in self.fragments.items()},
@@ -151,7 +161,7 @@ class WorkspacePlan:
 
     def materialize(self, target: str, root: Path) -> DocumentProjection:
         projection = self.targets[target]
-        confined_path(root, projection.source, allow_missing=False).write_text(projection.text, encoding="utf-8")
+        confined_path(root, projection.source, allow_missing=False).write_bytes(projection.text.encode("utf-8"))
         for asset in projection.assets:
             path = confined_path(root, asset.path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,6 +228,7 @@ def _figure(
     return FigureProjection(
         versioned, payload, {"kind": rendered.receipt.kind, "digest": rendered.receipt.digest},
         rendered.capabilities.to_dict(), usage, view.fragment, view.inspection, panels, datasets,
+        (round(spec.width_mm * 36_000), round(spec.height_mm * 36_000)),
     )
 
 
@@ -268,10 +279,9 @@ def _annotate_figures(
             fragments[figure.ref] = "<p>Figure unavailable for the accepted data lock.</p>"
             attrs = {**dict(block.attrs), "df-ref": figure.ref, "df-state": "unavailable", "path": ""}
             return replace(block, attrs=tuple(attrs.items()))
-        authorizes_data = all(policy.permits(parse_ref(text)) for text in figure.datasets)
         metadata["resources"][figure.ref] = {"state": "current", "version": parse_ref(figure.ref).version}
         raster_path = (parent / FIGURE_DIRECTORY / f"{id}.png").as_posix()
-        if authorizes_data:
+        if figure.interactive(policy):
             fragments[figure.ref] = figure.fragment
             _merge_inspection(metadata, figure.inspection)
         else:
@@ -311,7 +321,7 @@ def _prepare_document(
             if confined_path(inputs.root, path).exists():
                 raise ValueError(f"scientific figure {id!r} would replace an existing source asset")
             inputs.add(f"figure-slot.{build.target}.{id}.{len(staged)}", path)
-            staged.append(Asset(path, figure.payload))
+            staged.append(Asset(path, figure.payload, figure.size))
     # Preview-only targets have no legacy parser stage to discover ordinary images.
     if build.source.format == "markdown":
         config = build.config.value if isinstance(build.config.value, MarkdownDocxConfig) else MarkdownDocxConfig()
@@ -363,8 +373,7 @@ def _prepare_document(
     _merge_inspection(metadata, figure_metadata)
     usage = (
         *result.usage,
-        *(entry for figure in used if all(policy.permits(parse_ref(text)) for text in figure.datasets)
-          for entry in figure.usage),
+        *(entry for figure in used if figure.interactive(policy) for entry in figure.usage),
     )
     return (
         DocumentProjection(build.target, source, result.resolved_source, result.source_revision, document,
@@ -415,17 +424,28 @@ def _arguments(
         resources = metadata.setdefault("resources", {})
         for ref in sorted(visible):
             entry = dict(meta["resources"][ref])
-            entry.pop("note", None)
             if "anchors" in entry:
                 entry["anchors"] = [anchor for anchor in entry["anchors"] if anchor["document"] == id]
-            if "evidence" in entry:
-                entry["evidence"] = [item for item in entry["evidence"] if policy.permits(parse_ref(item["ref"]))]
             resources[ref] = entry
         visible_usage = ({**record, "uses": [ref for ref in record["uses"] if policy.permits(parse_ref(ref))]}
                          for record in usage if record["consumer"] in visible)
         targets[id] = replace(project, document=document, inspection=metadata,
                               usage=(*project.usage, *(record for record in visible_usage if record["uses"])))
     return report.diagnostics
+
+
+def _public_projection(projection: DocumentProjection, policy: TargetPolicy) -> DocumentProjection:
+    handles = {ref for ref in projection.inspection.get("resources", {}) if parse_ref(ref).kind in {"claim", "relation"}}
+    handles.add(f"document:{projection.id}")
+    for figure in projection.figures:
+        handles.add(figure.ref)
+        if figure.interactive(policy):
+            handles.update(ref for ref in figure.inspection.get("resources", {}) if parse_ref(ref).kind == "figure")
+            # A public plot dataset grants the exact rendered rows, including
+            # their selectors. It does not grant dependencies of that dataset.
+            handles.update(ref for entry in figure.usage for ref in entry["uses"])
+    inspection = public_inspection(projection.inspection, policy=policy, document=projection.id, handles=handles)
+    return replace(projection, inspection=inspection)
 
 
 def _audit(inputs: WorkspaceInputs, policy: ScientificPolicy, strict: bool) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
@@ -517,6 +537,8 @@ def prepare_workspace(
         diagnostics.extend(findings)
     if settings.arguments:
         diagnostics.extend(_arguments(inputs, projections, settings.arguments, resolver, strict, settings))
+    projections = {id: _public_projection(projection, settings.targets.get(id, TargetPolicy()))
+                   for id, projection in projections.items()}
     audit, findings = _audit(inputs, settings, strict)
     diagnostics.extend(findings)
     diagnostics.extend(inputs.verify())

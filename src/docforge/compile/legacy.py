@@ -72,6 +72,8 @@ def build_markdown_docx(context: BuildContext) -> BackendResult:
 
     config: MarkdownDocxConfig = context.config
     namespace = config.to_namespace(context.source.inputs, context.output, root=context.workspace)
+    if context.projection is not None:
+        namespace._figure_sizes = context.projection.figure_sizes(context.workspace)
     statements = [Capability("render.docx", "supported")]
     if config.skip_images:
         statements.append(Capability("images", "degraded", "skip_images is set, so Markdown body images are not rendered"))
@@ -106,6 +108,8 @@ def build_tex_docx(context: BuildContext) -> BackendResult:
 
     config: TexDocxConfig = context.config
     namespace = config.to_namespace(str(context.source.main), context.output, root=context.workspace)
+    if context.projection is not None:
+        namespace._figure_sizes = context.projection.figure_sizes(context.workspace)
     # The TeX converter prints a progress line; keep standard output free
     # for the caller (``docforge compile`` prints JSON there).
     with contextlib.redirect_stdout(sys.stderr):

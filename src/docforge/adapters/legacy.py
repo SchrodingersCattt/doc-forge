@@ -84,6 +84,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             abstract_font_size=args.abstract_font_size,
             caption_font_size=args.caption_font_size,
             reference_font_size=args.reference_font_size,
+            figure_sizes=getattr(args, "_figure_sizes", None),
             numbering_prefix=args.numbering_prefix,
             bibliography_scope=args.bibliography_scope,
             citation_numbering=args.citation_numbering,
@@ -151,6 +152,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         east_asia_font=args.east_asia_font,
         standalone_style=getattr(args, "standalone_style", "legacy"),
         table_grouping=getattr(args, "table_grouping", "auto"),
+        figure_sizes=getattr(args, "_figure_sizes", None),
     )
     from ..publish import publish_file, staging_path
 
@@ -200,6 +202,7 @@ def run_tex2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             target=args.target,
             citation_prefix="S" if args.target == "si" else "",
             float_prefix="S" if args.target == "si" else "",
+            figure_sizes=getattr(args, "_figure_sizes", None),
         )
 
     build_validated_docx(

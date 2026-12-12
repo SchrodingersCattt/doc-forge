@@ -39,8 +39,12 @@ entry when the project does not use it. Declare target-specific inspection
 permissions as exact versionless reference texts, including a selector when
 the document binds one. A selected value is read only after authorization.
 Figure rows are interactive when the caller authorizes the figure's declared
-data uses. Otherwise the HTML uses the exported raster image. Put any required
-occurrences and paths to exemption receipts in the corresponding target settings. See
+data uses. This permission covers the plotted keys and columns of the saved
+rows. A producing receipt's upstream references require their own entries in
+`public_evidence`. The inspector applies the same permissions to binding and
+argument metadata and shows the state and verdict of a recorded claim review.
+Withheld figure data uses the exported raster image. Put any required occurrences
+and paths to exemption receipts in the corresponding target settings. See
 [Data binding](bindings.md), [Saved figures](figures.md), and [Audit obligations](audit-obligations.md).
 
 In Markdown, write `{{df reported-mean data:summary#/mean decimals=2}}`
@@ -72,8 +76,11 @@ scratch space. The accepted lock, registry, source files and receipts remain
 read-only. Each output reports the same snapshot digest along with its own
 capabilities and the figures, source revision and usage it shares with the
 other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
-reads the resolved source and the figure PNGs in staging. PDF reads that staged
-DOCX and reports its verified page count. Request DOCX and PDF together.
+reads the exact resolved source bytes and figure PNGs in staging. Markdown pipe
+tables retain native Word cells and their first row supplies column headers in
+HTML. Saved figure dimensions are used in Word when they fit the available
+layout area. Larger figures are scaled proportionally to fit. PDF reads that
+staged DOCX and reports its verified page count. Request DOCX and PDF together.
 An HTML release with numbered citations reads the citation map from its
 template-backed Markdown DOCX build. Author a figure or table label explicitly
 when the same printed label must also appear in HTML.
