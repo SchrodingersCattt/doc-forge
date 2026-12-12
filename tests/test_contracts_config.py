@@ -15,6 +15,21 @@ import pytest
 from docforge.contracts import CONFIG_LAYERS, ConfigLayer, ResolvedConfig, digest_json, is_digest, resolve_config
 
 
+class RecordOptions(typing.TypedDict):
+    count: int
+
+
+class BackendOptions(typing.Protocol):
+    def render(self) -> None: ...
+
+
+@pytest.mark.parametrize("hint", [Path | str, str | Path | None, RecordOptions | None, BackendOptions | None])
+def test_ambiguous_or_uncheckable_schema_fails_before_reading_layers(hint):
+    schema = make_dataclass("Settings", [("options", hint, None)], frozen=True)
+    with pytest.raises(TypeError, match="config key 'options'"):
+        resolve_config(schema, [])
+
+
 # The schemas live at module level and use string annotations (see the
 # ``__future__`` import above), which is how backends will declare them.
 @dataclass(frozen=True)

@@ -103,6 +103,8 @@ def _check_annotation(hint: Any) -> None:
         return
     arguments = typing.get_args(hint)
     if _is_union(hint):
+        if str in arguments and any(_is_plain_class(member) and issubclass(member, PurePath) for member in arguments):
+            raise TypeError(f"ambiguous path/string annotation {hint!r}; declare path options with a path type")
         for member in arguments:
             _check_annotation(member)
         return
@@ -124,6 +126,8 @@ def _check_annotation(hint: Any) -> None:
         for member in arguments:
             _check_annotation(member)
         return
+    if typing.is_typeddict(hint) or (getattr(hint, "_is_protocol", False) and not getattr(hint, "_is_runtime_protocol", False)):
+        raise TypeError(f"unsupported config annotation without a runtime instance check: {hint!r}")
     if _is_plain_class(hint) and hint.__module__ != "collections.abc":
         return
     raise TypeError(f"unsupported config annotation: {hint!r}")
