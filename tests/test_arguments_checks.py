@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from docforge.arguments import (
     Relation,
     RelationAnchor,
     assess_claims,
+    block_anchor_digest,
     check_arguments,
     lookup_version,
     read_sources,
@@ -73,7 +75,8 @@ def test_markdown_blocks_are_as_the_tests_expect(documents) -> None:
 
 
 def test_resolved_anchor_with_quote_passes(documents) -> None:
-    graph = ArgumentGraph((claim(Anchor("main", block="b2", quote="signal  rises\nwith")),))
+    digest = block_anchor_digest(documents["main"].blocks[1])
+    graph = ArgumentGraph((claim(Anchor("main", block="b2", quote="signal  rises\nwith", block_digest=digest)),))
     report = check_arguments(graph, documents=documents)
     assert codes(report) == []
     assert [item.code for item in report.diagnostics] == ["argument.review.missing"]
@@ -176,12 +179,18 @@ def relation_graph(anchor: RelationAnchor, relation_type: str = "inference") -> 
     ],
 )
 def test_connectives(documents, anchor: RelationAnchor, expected) -> None:
+    block = next((block for block in documents["main"].walk() if block.id == anchor.block), None)
+    if block is not None:
+        anchor = replace(anchor, block_digest=block_anchor_digest(block))
     assert codes(check_arguments(relation_graph(anchor), documents=documents)) == expected
 
 
 def test_connective_counts_are_reported(documents) -> None:
     report = check_arguments(
-        relation_graph(RelationAnchor("main", "however", block="b3", quote="rate falls")), documents=documents,
+        relation_graph(RelationAnchor(
+            "main", "however", block="b3", quote="rate falls",
+            block_digest=block_anchor_digest(documents["main"].blocks[2]),
+        )), documents=documents,
     )
     (item,) = found(report)
     assert item.details["count"] == 2 and "relation r1" in item.message and "'occurrence'" in item.message

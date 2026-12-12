@@ -4,9 +4,10 @@ from dataclasses import replace
 
 import pytest
 
+from docforge.api import read
 from docforge.arguments import (
     Anchor, ArgumentGraph, Claim, Evidence, Relation, RelationAnchor, annotate_document, assess_claims,
-    check_arguments, record_review,
+    block_anchor_digest, check_arguments, record_review,
 )
 from docforge.contracts import Actor, digest_bytes
 from docforge.semantic import BlockNode, InlineNode, SemanticDocument
@@ -54,7 +55,7 @@ def test_strict_and_annotation_agree_on_unresolved_anchors():
         (Claim("a", "Improved.", "result", anchors=(Anchor("main", block="b1", quote="The sample"),)),
          Claim("b", "Cause.", "interpretation")),
         tuple(Relation(name, kind, "b", source="a", anchor=RelationAnchor(
-            "main", block="b1", quote="worsened", connective=word,
+            "main", block="b1", quote="worsened", connective=word, block_digest=block_anchor_digest(doc.blocks[0]),
         )) for name, kind, word in (("one", "cause", "because"), ("two", "support", "because of"))),
     )
     checked = check_arguments(graph, documents={"main": doc}, strict=True)
@@ -62,3 +63,48 @@ def test_strict_and_annotation_agree_on_unresolved_anchors():
     _, meta = annotate_document(doc, "main", graph)
     assert meta["resources"]["claim:a"]["anchors"][0]["state"] == "ambiguous"
     assert meta["resources"]["relation:two"]["anchor"]["state"] == "unresolved"
+
+
+def test_reviewed_positional_anchor_does_not_follow_replacement_paragraph(tmp_path):
+    source = tmp_path / "paper.md"
+    source.write_text("The sample improved.\n", encoding="utf-8")
+    document = read(source).document
+    block_digest = block_anchor_digest(document.blocks[0])
+    anchor = Anchor("main", block="b1", quote="The sample", block_digest=block_digest)
+    graph = ArgumentGraph((Claim("a", "Improved.", "result", anchors=(anchor,)),))
+    graph = record_review(graph, "a", actor=Actor("human", "reader"), verdict="accepted", evidence_versions={},
+                          root=tmp_path, relative_path="accepted.json")
+    assert check_arguments(graph, documents={"main": document}, receipts_root=tmp_path, strict=True).ok
+
+    source.write_text("The sample worsened.\n", encoding="utf-8")
+    changed = read(source).document
+    check = check_arguments(graph, documents={"main": changed}, receipts_root=tmp_path, strict=True)
+    assert [(item.code, item.details["reason"]) for item in check.diagnostics] == [("argument.anchor.unresolved", "content")]
+    projected, metadata = annotate_document(changed, "main", graph, receipts_root=tmp_path)
+    assert projected is changed
+    assert metadata["resources"]["claim:a"]["anchors"][0]["state"] == "unresolved"
+
+    legacy = graph.replace_claim(replace(graph.claim("a"), anchors=(replace(anchor, block_digest=""),)))
+    check = check_arguments(legacy, documents={"main": changed}, receipts_root=tmp_path, strict=True)
+    assert [(item.severity, item.code) for item in check.diagnostics] == [("error", "argument.anchor.unpinned")]
+    assert annotate_document(changed, "main", legacy)[0] is changed
+
+
+def test_explicit_stable_block_id_resolves_without_content_pin():
+    block = BlockNode("observed-improvement", "paragraph", inlines=(InlineNode("text", text="The sample improved again."),))
+    document = SemanticDocument(blocks=(block,))
+    graph = ArgumentGraph((Claim("a", "Improved.", "result", anchors=(Anchor("main", block=block.id),)),))
+    assert annotate_document(document, "main", graph)[0].blocks[0].attr("df-ref") == "claim:a"
+
+
+@pytest.mark.parametrize("middle_relations", [
+    (Relation("back", "support", "a", source="b"),),
+    (Relation("first", "support", "a", source="c"), Relation("second", "inference", "c", source="b")),
+])
+def test_argument_graph_rejects_mixed_circular_evidence_pins(middle_relations):
+    claims = (Claim("a", "A.", "result"), Claim("b", "B.", "result", evidence=(Evidence("claim:a", "supports"),)),
+              Claim("c", "C.", "result"))
+    with pytest.raises(ValueError, match=r"claim evidence pin creates a cycle with dependence relations: b -> a -> (c -> )?b"):
+        ArgumentGraph(claims, middle_relations)
+    ArgumentGraph(claims, (Relation("aligned", "support", "b", source="a"),))
+    ArgumentGraph(claims, (Relation("undirected", "association", "a", source="b"),))

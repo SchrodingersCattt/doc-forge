@@ -16,6 +16,7 @@ from docforge.arguments import (
     Relation,
     RelationAnchor,
     annotate_document,
+    block_anchor_digest,
 )
 from docforge.contracts import digest_bytes
 from docforge.semantic import BlockNode, InlineNode, SemanticDocument
@@ -41,29 +42,30 @@ def document(tmp_path: Path) -> SemanticDocument:
     return read(tmp_path / "main.md").document
 
 
-def graph() -> ArgumentGraph:
+def graph(document: SemanticDocument) -> ArgumentGraph:
+    digests = {block.id: block_anchor_digest(block) for block in document.walk()}
     return ArgumentGraph(
         (
             Claim(
                 "rise", "The signal rises.", "observation",
-                anchors=(Anchor("main", block="b2", quote="signal rises"),),
+                anchors=(Anchor("main", block="b2", quote="signal rises", block_digest=digests["b2"]),),
                 evidence=(Evidence("data:series", "supports", V1),),
             ),
-            Claim("active", "Activated.", "interpretation", anchors=(Anchor("main", block="b2", quote="activated"),)),
+            Claim("active", "Activated.", "interpretation", anchors=(Anchor("main", block="b2", quote="activated", block_digest=digests["b2"]),)),
             Claim("gone", "Was deleted.", "result", anchors=(Anchor("main", block="b9", quote="signal rises"),)),
-            Claim("falls", "Falls.", "observation", anchors=(Anchor("other", block="b3"),)),
+            Claim("falls", "Falls.", "observation", anchors=(Anchor("other", block="b3", block_digest=digests["b3"]),)),
         ),
         (
             Relation("r1", "inference", "active", source="rise",
-                     anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises")),
+                     anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises", block_digest=digests["b2"])),
             Relation("r2", "explanation", "active", source="rise",
-                     anchor=RelationAnchor("main", "THEREFORE", block="b2", quote="signal rises")),
+                     anchor=RelationAnchor("main", "THEREFORE", block="b2", quote="signal rises", block_digest=digests["b2"])),
             Relation("r3", "contrast", "falls", source="rise",
-                     anchor=RelationAnchor("main", "however", block="b3", quote="rate falls", occurrence=2, of=2)),
+                     anchor=RelationAnchor("main", "however", block="b3", quote="rate falls", block_digest=digests["b3"], occurrence=2, of=2)),
             Relation("r4", "support", "falls", source="active",
-                     anchor=RelationAnchor("main", "therefore", block="b4", quote="conclude")),
+                     anchor=RelationAnchor("main", "therefore", block="b4", quote="conclude", block_digest=digests["b4"])),
             Relation("r5", "association", "gone", source="falls",
-                     anchor=RelationAnchor("main", "however", block="b3", quote="rate falls")),
+                     anchor=RelationAnchor("main", "however", block="b3", quote="rate falls", block_digest=digests["b3"])),
         ),
     )
 
@@ -73,7 +75,7 @@ def by_id(document: SemanticDocument) -> dict[str, BlockNode]:
 
 
 def test_annotation_sets_expected_attrs_and_changes_nothing_else(document: SemanticDocument) -> None:
-    annotated, metadata = annotate_document(document, "main", graph(), evidence_versions={"data:series": V2})
+    annotated, metadata = annotate_document(document, "main", graph(document), evidence_versions={"data:series": V2})
     before, after = by_id(document), by_id(annotated)
     assert list(before) == list(after)
     for block_id in before:
@@ -108,7 +110,9 @@ def test_annotation_sets_expected_attrs_and_changes_nothing_else(document: Seman
     assert "state" not in resources["claim:falls"]["anchors"][0]  # anchored in another document
     assert resources["claim:rise"]["state"] == "stale" and resources["claim:rise"]["reassess"] is True
     assert resources["claim:rise"]["evidence"][0]["state"] == "stale"
-    assert resources["claim:active"]["upstream"][0]["claim"] == "rise"
+    assert resources["claim:active"]["upstream"] == ["claim:rise"]
+    assert resources["claim:active"]["upstream_issues"][0]["claim"] == "rise"
+    assert "state" not in resources["claim:gone"]
     assert resources["relation:r4"]["anchor"]["state"] == "unresolved"
     assert "formatted" in resources["relation:r4"]["anchor"]["reason"]
     assert resources["relation:r5"]["anchor"]["state"] == "ambiguous"
@@ -119,15 +123,15 @@ def test_annotation_sets_expected_attrs_and_changes_nothing_else(document: Seman
 
 def test_annotation_is_deterministic_and_the_source_tree_is_untouched(document: SemanticDocument) -> None:
     original = document.to_dict()
-    first = annotate_document(document, "main", graph())
-    second = annotate_document(document, "main", graph())
+    first = annotate_document(document, "main", graph(document))
+    second = annotate_document(document, "main", graph(document))
     assert first[0] == second[0] and json.dumps(first[1], sort_keys=True) == json.dumps(second[1], sort_keys=True)
     assert document.to_dict() == original
     assert first[0].semantic_hash() != document.semantic_hash()
 
 
 def test_only_anchors_of_the_given_document_id_apply(document: SemanticDocument) -> None:
-    annotated, metadata = annotate_document(document, "other", graph())
+    annotated, metadata = annotate_document(document, "other", graph(document))
     after = by_id(annotated)
     # "falls" rests (r4) on a claim that rests on an unreviewed claim, so its state is unknown.
     assert dict(after["b3"].attrs) == {"df-ref": "claim:falls", "df-state": "unknown"}
@@ -137,7 +141,7 @@ def test_only_anchors_of_the_given_document_id_apply(document: SemanticDocument)
     ]
     assert metadata["resources"]["claim:falls"]["anchors"][0]["state"] == "resolved"
     assert "state" not in metadata["resources"]["claim:rise"]["anchors"][0]
-    assert annotate_document(document, "third", graph())[0] is document
+    assert annotate_document(document, "third", graph(document))[0] is document
 
 
 def test_block_that_already_carries_df_ref_keeps_it() -> None:
@@ -146,7 +150,7 @@ def test_block_that_already_carries_df_ref_keeps_it() -> None:
         attrs={"df-ref": "figure:fit"},
     )
     document = SemanticDocument(blocks=(block,))
-    claims = (Claim("cite", "Cited.", "result", anchors=(Anchor("doc", block="b1", quote="cited"),)),)
+    claims = (Claim("cite", "Cited.", "result", anchors=(Anchor("doc", block="b1", quote="cited", block_digest=block_anchor_digest(block)),)),)
     annotated, _ = annotate_document(document, "doc", ArgumentGraph(claims))
     assert dict(annotated.blocks[0].attrs) == {"df-ref": "figure:fit", "df-claims": "claim:cite"}
 
@@ -154,9 +158,10 @@ def test_block_that_already_carries_df_ref_keeps_it() -> None:
 def test_overlapping_connectives_wrap_only_the_first() -> None:
     document = SemanticDocument(blocks=(BlockNode("b1", "paragraph", inlines=(InlineNode("text", text="and so on"),)),))
     claims = (Claim("a", "A.", "result"), Claim("b", "B.", "result"))
+    digest = block_anchor_digest(document.blocks[0])
     relations = (
-        Relation("r1", "support", "b", source="a", anchor=RelationAnchor("doc", "and so", block="b1", quote="and")),
-        Relation("r2", "inference", "b", source="a", anchor=RelationAnchor("doc", "so on", block="b1", quote="and")),
+        Relation("r1", "support", "b", source="a", anchor=RelationAnchor("doc", "and so", block="b1", block_digest=digest)),
+        Relation("r2", "inference", "b", source="a", anchor=RelationAnchor("doc", "so on", block="b1", block_digest=digest)),
     )
     annotated, metadata = annotate_document(document, "doc", ArgumentGraph(claims, relations))
     assert [node.plain() for node in annotated.blocks[0].inlines] == ["and so", " on"]

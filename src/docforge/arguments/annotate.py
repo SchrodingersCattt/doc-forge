@@ -126,7 +126,7 @@ def annotate_document(
                     entry["reason"] = resolution.detail
             anchors.append(entry)
         assessment = assessments[claim.id]
-        resources[f"claim:{claim.id}"] = {
+        resource = resources[f"claim:{claim.id}"] = {
             "id": claim.id,
             "statement": claim.statement,
             "kind": claim.kind,
@@ -135,11 +135,14 @@ def annotate_document(
             "limitations": list(claim.limitations),
             "anchors": anchors,
             "evidence": [item.to_dict() for item in assessment.evidence],
-            "state": claim_state(assessment) or None,
             "reassess": assessment.reassess,
-            "upstream": [item.to_dict() for item in assessment.upstream],
+            "upstream": list(dict.fromkeys(f"claim:{item.claim}" for item in assessment.upstream)),
+            "upstream_issues": [item.to_dict() for item in assessment.upstream],
             "review": assessment.review.to_dict(),
         }
+        state = claim_state(assessment)
+        if state:
+            resource["state"] = state
 
     # (block id, inline index) -> accepted cuts as (start, end, relation ids), kept sorted by start.
     cuts: ConnectiveCuts = {}

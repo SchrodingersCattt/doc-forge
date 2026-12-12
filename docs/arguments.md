@@ -51,14 +51,14 @@ it is in JSON.
       "scope": "between 280 K and 320 K",
       "assumptions": ["the sensor response is linear"],
       "limitations": ["one sample"],
-      "anchors": [{"document": "main", "block": "b2", "quote": "signal rises"}],
+      "anchors": [{"document": "main", "label": "par:rise", "quote": "signal rises"}],
       "evidence": [{"ref": "data:series.signal", "role": "supports", "version": null}]
     }
   ],
   "relations": [
     {
       "id": "r1", "type": "inference", "source": "rise", "target": "active",
-      "anchor": {"document": "main", "block": "b2", "quote": "signal rises", "connective": "therefore"},
+      "anchor": {"document": "main", "label": "par:rise", "quote": "signal rises", "connective": "therefore"},
       "note": "optional free text"
     }
   ]
@@ -78,19 +78,26 @@ it is in JSON.
 | `evidence` | List of `{ref, role, version}`. `ref` is unversioned `ResourceRef` text of kind `data`, `figure` (a panel is `figure:<id>/<panel>`), `claim` or `receipt`. `role` is `supports`, `qualifies`, `contradicts` or `context`, the author's declaration. `version` is the digest of the evidence version that was last assessed, or `null`. |
 | `review` | Optional `{path, digest}`: the review receipt, relative to the receipts root, and its digest (see [Reviews](#reviews)). |
 
-**Anchor** (`Anchor`): `{document, block | label, quote?}`. `document` is the
-document id the caller maps to a `SemanticDocument`. Exactly one of `block` (a
-block id) and `label` (a label written in the source, such as
-`\label{par:rise}`, which resolves to the block holding it) is given. Anchors
-never hold character offsets.
+**Anchor** (`Anchor`) has `document`, either `block` or `label`, and optional
+`quote` and `block_digest`. `document` is the logical id of a supplied
+`SemanticDocument`. Use a source label such as `\label{par:rise}` where the
+reader supports labels. An explicitly assigned block id outside the
+positional `b1`, `b2`, etc. range also identifies a stable anchor.
 
-The block ids the Markdown and TeX readers assign are positional (`b1`, `b2`,
-...), so inserting a paragraph moves every later id. An optional `quote`, a
-short piece of the block's text, catches that: a block id that now names other
-text is reported as unresolved instead of being accepted. An anchor by bare
-block id without a quote is reported as `argument.anchor.unpinned`. The
-label markers the TeX reader keeps inside a paragraph are not part of its text
-when quotes and connectives are matched.
+For positional ids, store the complete block's `block_digest` when you
+declare the anchor. Call `docforge.arguments.block_anchor_digest(block)`
+on the source tree. It hashes the block's semantic projection, including
+formatting, attributes, and nested content, while excluding node ids and
+source positions. The recorded digest must match the named block and be
+unique in that document. An optional `quote` is a reader-facing excerpt
+that can help locate candidates. It can be used alone with explicit
+source labels or stable block ids.
+
+Existing positional anchors with an excerpt or a bare block id need a
+source label or a digest of the original reviewed block. Confirm the
+block against the reviewed source before recording the digest. Missing
+verification yields `argument.anchor.unpinned`, a warning in draft and
+an error under `--strict`. The inspector leaves that anchor unattached.
 
 **Relation** (`Relation`): `{id, type, source | text, target, anchor?, note?}`.
 Read every relation as "*source* *type* *target*":
@@ -130,13 +137,16 @@ unknown claim; a malformed evidence reference, one of another kind, one that
 carries `@version` (the version belongs in `version`), a claim cited with a
 part or selector, an unknown evidence role or a malformed version digest; the
 same evidence cited twice and a claim citing itself; claims citing each other
-as evidence in a cycle; a self-relation; an unknown relation type; a
+as evidence in a cycle or a mixed cycle in which an evidence citation and
+dependence relations would require a claim to pin itself transitively;
+a self-relation; an unknown relation type; a
 `condition`/`assumption` without exactly one of `source` and `text`, and
 `text` on any other type; the same directed relation declared twice; the same
 symmetric relation declared twice in either direction, and a pair declared
 both a `contrast` and a `contradiction`; an anchor with an empty document,
 with neither or both of `block` and `label`, the same block anchored twice by
-one claim; an empty connective, `occurrence` without `of` (or the reverse), a
+one claim; a malformed block digest or a digest supplied with a label;
+an empty connective, `occurrence` without `of` (or the reverse), a
 non-positive count or an `occurrence` larger than `of`; an empty statement or
 an empty assumption or limitation entry; a review path that is absolute or
 escapes its root, or a malformed review digest.
@@ -145,7 +155,8 @@ escapes its root, or a malformed review digest.
 from pathlib import Path
 
 from docforge.arguments import (
-    Anchor, ArgumentGraph, Claim, Evidence, Relation, RelationAnchor, load_graph, write_graph,
+    Anchor, ArgumentGraph, Claim, Evidence, Relation, RelationAnchor, block_anchor_digest, load_graph,
+    read_sources, write_graph,
 )
 from docforge.contracts import digest_bytes
 
@@ -160,23 +171,25 @@ workspace.mkdir()
     encoding="utf-8",
 )
 
+documents = read_sources(workspace, {"main": "main.md"})
+results_block_digest = block_anchor_digest(documents["main"].blocks[1])
 graph = ArgumentGraph(
     claims=(
         Claim(
             "rise", "The signal rises with temperature.", "observation",
             scope="between 280 K and 320 K",
-            anchors=(Anchor("main", block="b2", quote="signal rises"),),
+            anchors=(Anchor("main", block="b2", quote="signal rises", block_digest=results_block_digest),),
             evidence=(Evidence("data:series.signal", "supports"),),
         ),
         Claim(
             "active", "The rate is thermally activated.", "interpretation",
-            anchors=(Anchor("main", block="b2", quote="thermally activated"),),
+            anchors=(Anchor("main", block="b2", quote="thermally activated", block_digest=results_block_digest),),
             evidence=(Evidence("figure:fit/panel-a", "supports"),),
         ),
     ),
     relations=(
         Relation("r1", "inference", "active", source="rise",
-                 anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises")),
+                 anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises", block_digest=results_block_digest)),
     ),
 )
 write_graph(graph, workspace)  # docforge.arguments.json, staged and read back before it is moved into place
@@ -212,11 +225,11 @@ it is based on (`ClaimAssessment`), keyed by claim id in graph order.
 ### Anchors and connectives
 
 Each anchor resolves to exactly one block or is reported. A block id or label
-that does not exist, or a block that no longer holds the quote, is
-**unresolved**; a block id or label that occurs more than once is
-**ambiguous**. Neither is ever moved to a nearby block. When the quote occurs
-in other blocks their ids are listed in the diagnostic as candidates for the
-author to choose from; they are never used.
+that does not exist is **unresolved**, as is a block that no longer holds
+the quote or whose complete content differs from the recorded digest.
+A duplicate block id, label, or matching positional block digest is
+**ambiguous**. The check can list other candidate blocks for the author
+to examine. The inspector attaches only verified anchors.
 
 A connective that does not occur in its block is unresolved; one that occurs a
 number of times other than the anchor was written for is ambiguous. A
@@ -264,7 +277,10 @@ evidence is stale, its review is not `current`, its current review does not
 accept it, or it rests in turn on an unsettled claim — the claim gets an
 `UpstreamIssue`, the warning `argument.upstream.reassess`, and is a candidate
 for reassessment; a review that would otherwise be `current` is reported
-`stale`. This follows chains and cycles of relations to a fixed point.
+`stale`. This follows chains and cycles of relations to a fixed point. Graph
+validation rejects any dependence cycle that contains an explicit claim
+evidence citation, since updating its assessed version would invalidate
+its own dependency chain.
 `association`, `contrast` and `contradiction` carry nothing.
 
 ## Reviews
@@ -406,7 +422,8 @@ every block is the same. An anchor that does not resolve is left out of the
 tree. `metadata` is JSON data for the HTML inspector,
 `{"resources": {"claim:<id>": {...}, "relation:<id>": {...}}}`, with
 statement, kind, scope, assumptions, limitations, anchor states, evidence
-states, upstream issues and review state for each claim, and type, source,
+states, upstream claim references under `upstream`, detailed
+`upstream_issues` and review state for each claim, and type, source,
 target, note and anchor state for each relation. Review notes are not
 included.
 
@@ -456,8 +473,9 @@ reviews; use `record_review`.
 ## Limitations
 
 - Anchors are coarse: a block, never a sentence or character range. Block ids
-  from the readers are positional; use `quote` or `label` to make a shifted id
-  visible. Fine-grained anchoring and span remapping are out of scope.
+  from the readers are positional. Use a source label or record the
+  block digest when writing the anchor. Fine-grained anchoring and span
+  remapping are out of scope.
 - Current evidence versions must be supplied by the caller; this package does
   not compute them.
 - The checks verify references, versions and the presence of a matching,

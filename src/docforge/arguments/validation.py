@@ -426,12 +426,14 @@ def _check_block(findings: _Findings, owner: str, anchor: Any, documents: Mappin
         )
         return None
     resolution = resolve_block(documents[anchor.document], anchor)
+    if resolution.reason == "unpinned":
+        findings.soft("argument.anchor.unpinned", f"{owner}: {resolution.detail}", **details)
+        return None
     if resolution.state != "resolved":
         hint = ""
         if resolution.candidates:
             hint = (
-                f"; the quoted text occurs in block(s) {', '.join(resolution.candidates)}, "
-                "update the anchor if one of them is meant"
+                f"; candidate block(s): {', '.join(resolution.candidates)}; update the anchor if one is meant"
             )
         findings.error(
             f"argument.anchor.{resolution.state}",
@@ -439,13 +441,6 @@ def _check_block(findings: _Findings, owner: str, anchor: Any, documents: Mappin
             reason=resolution.reason, candidates=list(resolution.candidates), **details,
         )
         return None
-    if anchor.block and not anchor.quote:
-        findings.soft(
-            "argument.anchor.unpinned",
-            f"{owner}: the anchor at block {anchor.block} of document {anchor.document} has no quote; "
-            "block ids assigned by the readers are positional, so a shifted id would not be noticed",
-            **details,
-        )
     return resolution.block
 
 
@@ -470,7 +465,7 @@ def check_arguments(
     confirm is a warning, and an error when *strict* is true: stale,
     unassessed and unknown evidence; a missing, stale, unknown or
     non-accepting review; an anchor whose document was not supplied or that
-    has no quote; a connective that cannot be wrapped.  The report status is
+    has an unverified positional id; a connective that cannot be wrapped.  The report status is
     ``fail`` with any error, ``warn`` with only warnings, otherwise ``pass``.
     """
 
