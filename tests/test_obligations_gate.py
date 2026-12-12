@@ -151,16 +151,21 @@ class Bench:
     def review(self, reviewer: Actor = Actor("human", "rev-a"), role: str = "reviewer", decision: str = "approve") -> None:
         self.store.write(record_review(self.policy, AUDIT, REVIEW, self.resolver(), reviewer=reviewer, role=role, decision=decision))
 
-    def produce_view(self) -> Receipt:
+    def produce_view(self, calibration: ResourceRef | None = None) -> Receipt:
         source = ResourceRef.parse("data:observations")
         output = ResourceRef.parse("figure:per-case")
         resolver = self.resolver()
-        points = [[row["case"], float(row["value"])] for row in resolver.records(source)]
+        inputs = [Binding("observations", str(source), resolver.digest(source))]
+        offset = 0.0
+        if calibration is not None:
+            offset = float(resolver.values(calibration)[0])
+            inputs.append(Binding("calibration", str(calibration), resolver.digest(calibration)))
+        points = [[row["case"], float(row["value"]) + offset] for row in resolver.records(source)]
         self.write("figures/per-case.json", json.dumps({"points": points}))
         evidence = Receipt(
             kind="figure.render", subject=str(output), actor=Actor("tool", "per-case-plot", "1"),
             evidence="recorded", status="pass",
-            inputs=(Binding("observations", str(source), resolver.digest(source)),),
+            inputs=tuple(inputs),
             outputs=(Binding("figure", str(output), resolver.digest(output)),),
             parameters={"grain": "per-case"},
         )
@@ -326,6 +331,26 @@ def test_view_requires_independent_evidence_in_the_stored_record(bench: Bench) -
     bench.satisfy()
     bench.forge(AUDIT, VIEW, lambda payload: payload["parameters"].pop("view_evidence"))
     assert_refused(bench, "audit.invalid", requirement=VIEW)
+
+
+def test_view_checks_additional_source_inputs(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    calibration = ResourceRef.parse("data:calibration#/offset")
+    artifacts = {**ARTIFACTS, "data:calibration": {"path": "data/calibration.json"}}
+    monkeypatch.setattr(Bench, "resolver", lambda self: FileEvidenceResolver(self.root, artifacts))
+    bench.write("data/calibration.json", '{"offset": 1.0}')
+    bench.run()
+    bench.review()
+    evidence = bench.produce_view(calibration)
+    assert bench.gate("strict").status == "pass"
+
+    bench.write("data/calibration.json", '{"offset": 2.0}')
+    finding = assert_refused(bench, "audit.stale", requirement=VIEW)
+    assert "data:calibration" in finding.message
+    with pytest.raises(ValueError, match="another version of input data:calibration"):
+        record_view(bench.policy, AUDIT, VIEW, bench.resolver(), evidence=evidence)
+
+    (bench.root / "data" / "calibration.json").unlink()
+    assert_refused(bench, "audit.unavailable", requirement=VIEW)
 
 
 def test_omitted_excluded_case_fails_coverage_and_names_the_case(bench: Bench) -> None:
@@ -642,6 +667,41 @@ def test_reused_gate_reads_changed_evidence_again(bench: Bench) -> None:
     bench.write("data/observations.csv", OBSERVATIONS.replace("c2,2.0", "c2,2.5"))
     report = gate.validate()
     assert report.status == "fail" and any(item.code == "audit.stale" for item in report.diagnostics)
+
+
+def test_reused_gate_reloads_the_file_backing_its_artifact_map(bench: Bench) -> None:
+    registry = CheckRegistry()
+    registry.register(
+        "select-color", lambda inputs, _: CheckResult(inputs["values"].values() == ["amber"]), version="1",
+    )
+    bench.policy_doc["obligations"][0]["requires"] = [
+        {"check": {"kind": "select-color", "inputs": {"values": "data:colors"}}},
+    ]
+    bench.write("data/colors.csv", "primary,alternate\namber,blue\n")
+    map_file = bench.root / "artifacts.json"
+
+    def write_map(key: str) -> None:
+        artifacts = {**ARTIFACTS, "data:colors": {"path": "data/colors.csv", "key": key}}
+        bench.write("artifacts.json", json.dumps({"schema": "docforge.audit.artifacts.v1", "artifacts": artifacts}))
+
+    write_map("primary")
+    resolver = FileEvidenceResolver.from_file(bench.root, map_file)
+    run_checks(bench.policy, resolver, store=bench.store, registry=registry)
+    gate = AuditGate(bench.policy, resolver, bench.store, registry=registry)
+    draft = AuditGate(bench.policy, resolver, bench.store, registry=registry, mode="draft")
+    assert gate.validate().status == "pass"
+
+    write_map("alternate")
+    assert [item.code for item in gate.validate().diagnostics] == ["audit.stale"]
+    assert draft.validate().status == "warn"
+
+    bench.write("artifacts.json", "{")
+    assert all(item.code == "audit.unavailable" for item in gate.validate().diagnostics)
+    assert gate.validate().status == "fail"
+    assert draft.validate().status == "warn"
+
+    write_map("primary")
+    assert gate.validate().status == "pass"
 
 
 def test_exception_with_malformed_scope_or_tool_actor_is_invalid(bench: Bench) -> None:

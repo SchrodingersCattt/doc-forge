@@ -59,6 +59,7 @@ from .receipts import (
     REVIEW_KIND,
     CurrentBindings,
     ReceiptStore,
+    StaleViewInputError,
     StoredReceipt,
     WrongVersionError,
     authorization_problem,
@@ -320,7 +321,7 @@ def _compare_bindings(label: str, recorded: Iterable[Any], current: Iterable[Any
 
 def _check_current(
     policy: AuditPolicy, requirement: Requirement, stored: StoredReceipt, receipt: Receipt, current: CurrentBindings,
-    registered: RegisteredCheck | None,
+    resolver: EvidenceResolver, registered: RegisteredCheck | None,
 ) -> None:
     """Compare the receipt's bindings with the current versions.  Raises ``_Verdict``."""
 
@@ -350,7 +351,11 @@ def _check_current(
     if isinstance(requirement, ViewRequirement):
         try:
             evidence = Receipt.from_dict(_parameter(receipt, "view_evidence"))
-            check_view_evidence(evidence, requirement, current)
+            check_view_evidence(evidence, requirement, current, resolver)
+        except StaleViewInputError as exc:
+            raise _Verdict("stale", f"{where}: {exc}") from exc
+        except EvidenceError as exc:
+            raise _Verdict("unavailable", f"{where} cannot verify all view inputs: {exc}") from exc
         except ValueError as exc:
             raise _Verdict("invalid", f"{where} lacks matching producer or inspection evidence: {exc}") from exc
         if (
@@ -426,7 +431,7 @@ def _judge(
         stored = offered[0]
         receipt = _check_envelope(policy, obligation, index, requirement, stored)
         receipt_digest = receipt.digest
-        _check_current(policy, requirement, stored, receipt, current, registered)
+        _check_current(policy, requirement, stored, receipt, current, resolver, registered)
         if receipt.status == "fail":
             what = "the review rejected the current versions" if receipt.kind == REVIEW_KIND else "the check failed"
             raise _Verdict("failed", f"{what} ({_where(stored)})", _recorded_findings(receipt))
