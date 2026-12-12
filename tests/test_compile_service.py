@@ -566,3 +566,34 @@ def test_fenced_markdown_image_example_is_literal(tmp_path: Path) -> None:
     body.write_text(image + "\n", encoding="utf-8")
     with pytest.raises(PlanningError, match="outside the workspace"):
         plan_build(spec, request, workspace=root)
+
+
+@pytest.mark.parametrize("reference_kind", ["absolute", "linked", "cancelled-link"])
+def test_markdown_image_reference_is_checked_before_resolution(tmp_path, directory_link, reference_kind):
+    from PIL import Image
+
+    root = _workspace(tmp_path / "ws")
+    assets = root / "images"
+    assets.mkdir()
+    image = assets / "marker.png"
+    Image.new("RGB", (2, 2), "black").save(image)
+    if reference_kind == "absolute":
+        reference = image.as_posix()
+        error = "workspace-relative files"
+    else:
+        directory_link(root / "text" / "linked-images", assets)
+        reference = "linked-images/marker.png" if reference_kind == "linked" else "linked-images/../marker.png"
+        error = "symlink or junction"
+
+    body = root / "text" / "body.md"
+    source = f"![Marker]({reference})\n".encode()
+    body.write_bytes(source)
+    request = BuildRequest(targets=("note",), strict=True)
+    with pytest.raises(PlanningError, match=error):
+        plan_build(_spec(), request, workspace=root)
+    assert body.read_bytes() == source
+
+    literal = "\n".join((chr(96) * 3 + "markdown", source.decode().strip(), chr(96) * 3, ""))
+    body.write_text(literal, encoding="utf-8")
+    plan = plan_build(_spec(), request, workspace=root)
+    assert not any(pin.role == "implicit-resource" for pin in plan.snapshot.pins)

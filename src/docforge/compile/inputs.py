@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+from typing import cast
 
 from ..contracts import InputPin, digest_file
 from ..pipeline.models import confined_path
@@ -30,12 +31,42 @@ def _confined_resource(root: Path, path: Path) -> Path:
 
 
 def _local(root: Path, base: Path, name: str) -> Path:
-    # A relative reference must work both in the authoring workspace and in
-    # the independent render tree, even when it uses ".." within that tree.
     path = Path(name)
-    if path.anchor:
+    if path.anchor or PureWindowsPath(name).anchor:
         raise PlanningError("source resource references must use workspace-relative files")
-    return _confined_resource(root, Path(os.path.abspath(base / path)))
+    candidate = base
+    for part in path.parts:
+        if part == "..":
+            parent = candidate.parent
+            if not parent.is_relative_to(root):
+                raise PlanningError("a source resource is outside the workspace")
+            # Check this prefix before cancelling it so linked directories
+            # cannot disappear from the path we will materialize.
+            _confined_resource(root, candidate)
+            candidate = parent
+        else:
+            candidate = candidate / part
+    return _confined_resource(root, candidate)
+
+@dataclass(frozen=True)
+class _MarkdownPath:
+    """Read a Markdown source and validate each image path before the parser resolves it."""
+
+    root: Path
+    path: Path
+
+    @property
+    def parent(self) -> _MarkdownPath:
+        return _MarkdownPath(self.root, self.path.parent)
+
+    def read_text(self, *, encoding: str) -> str:
+        return self.path.read_text(encoding=encoding)
+
+    def __str__(self) -> str:
+        return str(self.path)
+
+    def __truediv__(self, name: str) -> Path:
+        return _local(self.root, self.path, name)
 
 
 def _markdown_files(root: Path, source: DocumentSource, config: MarkdownDocxConfig) -> set[Path]:
@@ -47,7 +78,8 @@ def _markdown_files(root: Path, source: DocumentSource, config: MarkdownDocxConf
     for name in source.inputs:
         path = confined_path(root, name, allow_missing=False)
         blocks = parse_markdown(
-            path, strip_comments=not config.keep_comments, table_notes=config.table_notes,
+            cast(Path, _MarkdownPath(root, path)), strip_comments=not config.keep_comments,
+            table_notes=config.table_notes,
             table_note_diagnostics=config.table_note_diagnostics,
         )
         images.update(_confined_resource(root, Path(block.path)) for block in blocks if block.kind == "image")

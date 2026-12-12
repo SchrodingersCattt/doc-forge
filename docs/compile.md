@@ -56,6 +56,8 @@ A target is a `DocumentSpec`.  Its `source` mapping says what it is built
 from; an unknown key is refused.  Every path is workspace-relative; an
 absolute path, a path that climbs above the workspace, a missing file and a
 path through a symbolic link or directory junction are refused when planning.
+Markdown image paths are checked as written before dependency discovery resolves
+them. Paths in fenced examples remain literal.
 
 | key | formats | meaning |
 | --- | --- | --- |
