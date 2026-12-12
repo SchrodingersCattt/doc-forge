@@ -77,11 +77,32 @@ are warnings, which `--strict` treats as failures along with other warnings.
 Draft preview reports unmet obligations without replacing a release.
 
 When an audit map uses the same `data:` identity as the scientific registry,
-its bytes and decoding must agree with the materialized data. Audit selectors
-and receipt versions still use the audit file-evidence contract. Use distinct
-identities for independent evidence, such as an expected population list or
+its bytes and decoding must agree with the materialized data. These audit
+versions bind the accepted scientific version and the file evidence's bytes,
+format and key. A new accepted producer code, parameter or input version can
+invalidate a receipt even when the result file is byte-identical. Audit
+selectors still follow the [audit file-evidence contract](audit-obligations.md).
+Use distinct identities for independent evidence, such as an expected population list or
 an archive whose bytes differ from the accepted observations. The pipeline
 retains the prior publication if a required stage, gate or validator fails.
+
+Use the pipeline spec when issuing or checking receipts for a scientific build.
+The same spec supplies custom registry, lock, policy, artifact map and receipt
+paths.
+
+```sh
+docforge obligations plan --workspace . --spec docforge.pipeline.json
+docforge obligations run --workspace . --spec docforge.pipeline.json
+docforge obligations gate --workspace . --spec docforge.pipeline.json
+```
+
+Python callers use `docforge.workspace.load_workspace_audit(workspace, spec)`.
+Pass its `policy` and `resolver` to the normal audit functions, and its
+`store` to `run_checks` or to write an attributable review, view or exception.
+Omit `spec` to discover the pipeline spec in the workspace root. Load again
+after accepting a new data version. If a registered artifact's receipt was
+issued with a standalone file resolver, rerun the check or record new evidence
+for the accepted version. Compilation and preview never refresh those receipts.
 
 During scientific planning the service prepares document projections in private
 scratch space. The accepted lock, registry, source files and receipts remain

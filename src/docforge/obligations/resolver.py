@@ -215,6 +215,12 @@ class FileEvidenceResolver:
         """
 
         path = Path(path).absolute()
+        resolver = cls(workspace, cls._read_map(path))
+        resolver._map_path = path
+        return resolver
+
+    @staticmethod
+    def _read_map(path: Path) -> Mapping[str, Mapping[str, Any]]:
         document = read_structured(path, label="artifact map")
         if not isinstance(document, Mapping):
             raise ValueError("artifact map must be a mapping with 'schema' and 'artifacts'")
@@ -223,9 +229,7 @@ class FileEvidenceResolver:
             raise ValueError(f"artifact map has unknown key(s): {', '.join(unknown)}")
         if document.get("schema") != ARTIFACTS_SCHEMA:
             raise ValueError(f"unsupported artifact map schema: {document.get('schema')!r} (expected {ARTIFACTS_SCHEMA})")
-        resolver = cls(workspace, document.get("artifacts", {}))
-        resolver._map_path = path
-        return resolver
+        return document.get("artifacts", {})
 
     def fresh(self) -> "FileEvidenceResolver":
         """Open a fresh snapshot of the evidence and any file-backed artifact map.

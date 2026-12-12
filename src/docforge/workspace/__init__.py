@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Mapping
 
 from ..compile import BuildRequest, BuildResult, compile_targets
 from ..pipeline.models import PipelineSpec
+from .audit import WorkspaceAudit, load_workspace_audit
 
 if TYPE_CHECKING:
     from ..figures import FigureProvider
@@ -28,4 +29,4 @@ def preview(
     )
 
 
-__all__ = ["preview"]
+__all__ = ["WorkspaceAudit", "load_workspace_audit", "preview"]

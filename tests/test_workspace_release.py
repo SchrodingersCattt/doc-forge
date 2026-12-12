@@ -21,7 +21,7 @@ from docforge.contracts import Actor, Capability, CapabilityReport, digest_bytes
 from docforge.data import DataResolver, candidate_lock, read_lock, read_registry, recorded_run, write_lock
 from docforge.figures import FigureProvider, ProviderRender
 from docforge.obligations import FileEvidenceResolver, ReceiptStore, evaluate, load_policy, run_checks
-from docforge.workspace import preview
+from docforge.workspace import load_workspace_audit, preview
 
 
 def _json(root: Path, name: str, payload: object) -> Path:
@@ -131,17 +131,15 @@ def _configure_audit(root: Path, spec: dict) -> None:
         "targets": {"main": {"figures": {"points": "figure.json"}, "public_evidence": ["data:points"]}},
     }
     _json(root, "docforge.pipeline.json", spec)
+    audit = load_workspace_audit(root)
+    run_checks(audit.policy, audit.resolver, store=audit.store)
+    assert not evaluate(audit.policy, audit.resolver, audit.store).unmet()
 
 
 def _audit_map(root: Path, points: str) -> None:
     _json(root, "audit-map.json", {"schema": "docforge.audit.artifacts.v1", "artifacts": {
         "data:points": {"path": points, "key": "case"}, "data:external-population": {"path": "population.json"},
     }})
-    policy = load_policy(root / "audit.json")
-    resolver = FileEvidenceResolver.from_file(root, root / "audit-map.json")
-    store = ReceiptStore(root)
-    run_checks(policy, resolver, store=store)
-    assert not evaluate(policy, resolver, store).unmet()
 
 
 def test_publication_refuses_coverage_for_different_materialized_data(project) -> None:
@@ -155,6 +153,11 @@ def test_publication_refuses_coverage_for_different_materialized_data(project) -
         run.write_table("points", "points.csv", [{"case": "a", "x": 1, "y": 2}], key=["case"])
     _lock(root)
     _audit_map(root, "old-points.csv")
+    policy = load_policy(root / "audit.json")
+    resolver = FileEvidenceResolver.from_file(root, root / "audit-map.json")
+    standalone = ReceiptStore(root, "standalone-receipts")
+    run_checks(policy, resolver, store=standalone)
+    assert not evaluate(policy, resolver, standalone).unmet()
 
     for strict in (False, True):
         build = _compile(root, strict=strict)

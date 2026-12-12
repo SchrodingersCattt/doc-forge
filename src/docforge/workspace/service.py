@@ -17,11 +17,11 @@ from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import implicit_files, materialized_inputs
 from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
 from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
-from ..data.formats import table_delimiter
-from ..obligations import EvidenceError, FileEvidenceResolver, ReceiptStore, evaluate, gate_report, load_policy
+from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
 from ..semantic import BlockNode, SemanticDocument
+from .audit import MAPPING_MISMATCH, _workspace_audit
 from .inputs import FilePin, WorkspaceInputs, verify_files
 from .inspection import public_inspection
 from .policy import ScientificPolicy, TargetPolicy
@@ -476,57 +476,16 @@ def _audit(
 ) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
     if policy.audit is None:
         return {"status": "undeclared"}, ()
-    definition = policy.audit
-    inputs.add("audit-policy", definition.policy)
-    inputs.add("audit-artifact-map", definition.artifacts)
-    inputs.add("audit-receipts", definition.receipts, directory=True)
-    rules = load_policy(confined_path(inputs.root, definition.policy, allow_missing=False))
-    files = {}
-    scientific_digests = {}
-    mismatch = "audit evidence differs from the materialized scientific data"
-
-    class TrackingResolver(FileEvidenceResolver):
-        def digest(self, ref: ResourceRef) -> str:
-            ref = parse_ref(ref)
-            base = ref.unpinned().without_selector()
-            if (item := files.get(str(base))) is None:
-                return super().digest(ref)
-            index, entry = item
-            inputs.add(f"audit-resource.{index}", entry.path)
-            version = super().digest(ref)
-            if ref.kind != "data" or (artifact := inputs.registry.find(ref.id)) is None:
-                return version
-            # Keep the receipt's file-evidence version and selector semantics.
-            # Also require the mapped bytes to agree with the scientific resolver,
-            # which checks the accepted version and its declared dependencies.
-            inputs.data(artifact.id)
-            if base not in scientific_digests:
-                try:
-                    current = data.resolve_table(base) if artifact.format == "table" else data.resolve(base)
-                except DataError:
-                    raise EvidenceError("audit evidence could not resolve against the scientific data snapshot") from None
-                scientific_digests[base] = current.payload_digest
-            if self.payload_digest(ref) != scientific_digests[base]:
-                raise EvidenceError(mismatch)
-            if entry.format != "file" and not (
-                (entry.format == artifact.format == "json")
-                or (entry.format == "csv" and artifact.format == "table" and table_delimiter(artifact.path) == ",")
-            ):
-                raise EvidenceError(mismatch + " decoding")
-            return version
-
-    resolver = TrackingResolver.from_file(
-        inputs.root, confined_path(inputs.root, definition.artifacts, allow_missing=False),
-    )
-    files.update((entry.ref, (index, entry)) for index, entry in enumerate(resolver.entries()))
-    inputs.protected_paths.update(entry.path for entry in resolver.entries())
-    state = evaluate(rules, resolver, ReceiptStore(inputs.root, definition.receipts))
+    audit = _workspace_audit(inputs.root, policy, data=data, inputs=inputs)
+    rules = audit.policy
+    state = evaluate(rules, audit.resolver, audit.store)
     report = gate_report(rules, state, mode="strict" if strict else "draft")
     diagnostics = tuple(
         Diagnostic(item.severity, item.code,
-                   "scientific audit evidence differs from the materialized data; update the artifact map and rerun the check"
-                   if mismatch in item.message else
-                   f"scientific audit reported {item.code}; run docforge obligations plan for the affected requirement",
+                   "scientific audit evidence differs from the materialized data; update the artifact map and issue current evidence"
+                   if MAPPING_MISMATCH in item.message else
+                   f"scientific audit reported {item.code}; run docforge obligations plan --spec <pipeline-spec> "
+                   "to inspect the affected requirement and record current evidence",
                    details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
         for item in report.diagnostics if item.severity in {"error", "warning"}
     )

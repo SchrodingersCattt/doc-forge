@@ -20,7 +20,8 @@ from docforge.contracts import Actor, digest_bytes
 from docforge.data import DataResolver, candidate_lock, read_registry, recorded_run, write_lock
 from docforge.docxmd.verify import _soffice
 from docforge.figures import load_figure, resolve_figure
-from docforge.obligations import FileEvidenceResolver, ReceiptStore, load_policy, run_checks
+from docforge.obligations import run_checks
+from docforge.workspace import load_workspace_audit
 
 
 def _write(root: Path, name: str, value: object) -> Path:
@@ -73,20 +74,17 @@ def workspace(tmp_path: Path) -> Path:
         root=root, relative_path="review.json", note="private reviewer note",
     )
     write_graph(graph, root)
-    policy = _write(root, "audit.json", {
+    _write(root, "audit.json", {
         "schema": "docforge.audit.policy.v1", "id": "study", "version": "1",
         "obligations": [{"id": "checked-result", "target": "data:summary", "requires": [{
             "coverage": {"population": {"ids": ["a", "b"]}, "observations": {"ref": "data:points", "key": "case"}},
         }]}],
     })
-    audit_map = _write(root, "artifacts.json", {
+    _write(root, "artifacts.json", {
         "schema": "docforge.audit.artifacts.v1", "artifacts": {
             "data:summary": {"path": "summary.json"}, "data:points": {"path": "points.csv", "key": "case"},
         },
     })
-    store = ReceiptStore(root)
-    outcomes = run_checks(load_policy(policy), FileEvidenceResolver.from_file(root, audit_map), store=store)
-    assert list((root / "audit" / "receipts").glob("*.json")), outcomes
     target_options = {
         "figures": {"trend": "trend.json"}, "required": ["result-text", "result-cell"],
         "public_evidence": ["data:summary#/mean", "data:points", "data:calibration", "figure:trend/curve"],
@@ -105,6 +103,9 @@ def workspace(tmp_path: Path) -> Path:
                            "targets": {"main": target_options, "supplement": target_options}},
         },
     })
+    audit = load_workspace_audit(root)
+    outcomes = run_checks(audit.policy, audit.resolver, store=audit.store)
+    assert list((root / "audit" / "receipts").glob("*.json")), outcomes
     return root
 
 

@@ -37,6 +37,12 @@ Evaluation and the gate replay built-in checks for read-only verification.
 Explicit check execution is the step that runs consumer validators and writes
 check receipts.
 
+For a scientific workspace, `docforge obligations run --spec docforge.pipeline.json`
+uses the evidence resolver and receipt store used by compilation. The `plan`,
+`status` and `gate` commands accept the same option. For a standalone audit,
+continue to provide `--policy` and `--artifacts` with an optional `--receipts`.
+See [Scientific workspace compilation](workspace.md).
+
 ## Policy (`docforge.audit.policy.v1`)
 
 JSON, or YAML when PyYAML is installed (read with a safe loader).  Repeated
@@ -152,6 +158,14 @@ If the map is removed or cannot be read, the gate reports unavailable evidence.
 
 Another resolver (for example one backed by a data lock) only has to provide
 the four methods with these error rules.
+
+`docforge.workspace.load_workspace_audit` provides a resolver that binds the
+file-evidence version together with the accepted scientific version for each
+registered `data:` resource. Independent (unregistered) evidence keeps the
+file-evidence version. When a policy pins a version explicitly, use the
+digest returned by the resolver that will evaluate the policy. Producer or
+inspection receipts for a scientific workspace view use those same evidence
+versions for their declared bindings.
 
 ## Validators
 
