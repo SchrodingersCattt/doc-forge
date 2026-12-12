@@ -14,17 +14,20 @@ snapshot it does not match.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ..contracts import digest_file, validate_id
-from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, confined_path
+from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
+from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
-from .backends import BuildContext, get_backend
-from .planner import STAGE_KIND, BuildPlan, PlannedBuild, plan_build
+from .backends import BackendResult, BuildContext, get_backend
+from .inputs import implicit_files, materialized_inputs
+from .planner import STAGE_KIND, BuildPlan, PlannedBuild, _resource_files, plan_build
 from .request import BuildRequest
 from .source import PlanningError
+from .spec import read_spec_file
 
 
 SPEC_FILE_NAMES = ("docforge.pipeline.json", "docforge.pipeline.yaml", "docforge.pipeline.yml")
@@ -71,9 +74,9 @@ def load_spec(workspace: Path | str, path: Path | str | None = None) -> Pipeline
     optional PyYAML dependency.
     """
 
+    root = Path(workspace).resolve()
     if path is not None:
-        return PipelineSpec.from_file(Path(path))
-    root = Path(workspace)
+        return read_spec_file(Path(path), root)
     if not root.is_dir():
         raise PlanningError(f"workspace is not a directory: {root.name or root}")
     found = [name for name in SPEC_FILE_NAMES if (root / name).is_file()]
@@ -81,7 +84,7 @@ def load_spec(workspace: Path | str, path: Path | str | None = None) -> Pipeline
         raise PlanningError(f"no pipeline spec in the workspace root; expected one of: {', '.join(SPEC_FILE_NAMES)}")
     if len(found) > 1:
         raise PlanningError(f"more than one pipeline spec in the workspace root: {', '.join(found)}; keep one")
-    return PipelineSpec.from_file(root / found[0])
+    return read_spec_file(root / found[0], root)
 
 
 def _changed_inputs(root: Path, build: PlannedBuild) -> list[Diagnostic]:
@@ -116,6 +119,76 @@ def _changed_inputs(root: Path, build: PlannedBuild) -> list[Diagnostic]:
     return diagnostics
 
 
+def _check_spec(root: Path, plan: BuildPlan) -> list[Diagnostic]:
+    if plan.spec_origin is None:
+        return []
+    origin = plan.spec_origin
+    relative = plan.snapshot.get("pipeline-spec", "file").path
+    shown = relative or origin.path.name
+    try:
+        path = confined_path(root, relative, allow_missing=False) if relative else origin.path
+        if digest_file(path) == origin.digest:
+            return []
+    except (OSError, ValueError):
+        pass
+    return [Diagnostic(
+        "error", "compile.spec_changed", f"pipeline spec {shown} changed or is unavailable since planning",
+        details={"path": shown, "planned": origin.digest},
+    )]
+
+
+def _check_resource_sets(root: Path, build: PlannedBuild) -> list[Diagnostic]:
+    try:
+        actual = {
+            "resource": set(_resource_files(root, build.target, build.source)),
+            "implicit-resource": set(implicit_files(root, build.backend, build.source, build.config.value)),
+        }
+    except (OSError, ValueError) as exc:
+        return [Diagnostic("error", "compile.input_invalid", f"target {build.target}: cannot check resources: {exc}")]
+    diagnostics = []
+    for role, current in actual.items():
+        expected = {pin.path for pin in build.pins if pin.role == role}
+        if current != expected:
+            diagnostics.append(Diagnostic(
+                "error", "compile.resources_changed", f"target {build.target}: {role} files changed after planning",
+                details={"target": build.target, "kind": role, "added": sorted(current - expected),
+                         "removed": sorted(expected - current)},
+            ))
+    return diagnostics
+
+
+def _check_artifacts(build: PlannedBuild, context: BuildContext, result: BackendResult) -> list[Diagnostic]:
+    expected = [(build.artifact_id, build.output, context.output)]
+    if context.citations_output is not None:
+        expected.append((build.citations_artifact_id, context.citations_output.name, context.citations_output))
+    provided = {(item.id, item.path) for item in result.artifacts}
+    return [
+        Diagnostic(
+            "error", "compile.required_output_missing",
+            f"target {build.target}: backend {build.backend} did not produce {artifact_id} at {relative}",
+            details={"target": build.target, "backend": build.backend, "artifact": artifact_id, "path": relative},
+        )
+        for artifact_id, relative, path in expected if (artifact_id, relative) not in provided or not path.is_file()
+    ]
+
+
+def _copy_artifact(context: StageContext) -> StageResult:
+    parameters = context.parameters
+    missing = [key for key in ("source", "artifact_id", "role") if not parameters.get(key)]
+    if missing:
+        raise ValueError(f"copy-artifact parameters missing: {', '.join(missing)}")
+    return CopyArtifactStage(
+        name=context.stage.id, source=str(parameters["source"]), artifact_id=str(parameters["artifact_id"]),
+        role=str(parameters["role"]), output=parameters.get("output"),
+        media_type=str(parameters.get("media_type", "application/octet-stream")), schema=parameters.get("schema"),
+    ).run(context)
+
+
+def _artifact_presence(context: StageContext) -> ValidationReport:
+    required = context.parameters.get("required", context.parameters.get("artifacts", ()))
+    return ArtifactPresenceValidator(tuple(str(item) for item in required)).validate(context)
+
+
 class CompileStage:
     """The stage implementation of kind ``docforge.compile`` for one plan."""
 
@@ -128,7 +201,10 @@ class CompileStage:
     def run(self, context: StageContext) -> StageResult:
         build = self.plan.build(context.stage.id)
         root = context.source_root
-        changed = _changed_inputs(root, build)
+        changed = [*_check_spec(root, self.plan), *_changed_inputs(root, build)]
+        if changed:
+            return StageResult(status="fail", diagnostics=tuple(changed))
+        changed = _check_resource_sets(root, build)
         if changed:
             return StageResult(status="fail", diagnostics=tuple(changed))
         backend = get_backend(build.backend)
@@ -151,19 +227,25 @@ class CompileStage:
             citation_base=citation_base,
             citations_output=context.output_path(f"{build.target}.citations.json") if build.writes_citations else None,
         )
+        render_root = root
         try:
-            result = backend.build(build_context)
+            with materialized_inputs(root, build.pins) as render_root:
+                # Validate the copied source itself before the legacy reader can open dependencies.
+                implicit_files(render_root, build.backend, build.source, build.config.value)
+                render_context = replace(build_context, workspace=render_root, stage=replace(context, source_root=render_root))
+                result = backend.build(render_context)
         except Exception as exc:  # noqa: BLE001 - reported as a diagnostic naming the target
             return StageResult(status="fail", diagnostics=(Diagnostic(
                 "error", "compile.backend_failed",
-                f"target {build.target}: backend {build.backend} failed: {type(exc).__name__}: {exc}",
+                f"target {build.target}: backend {build.backend} failed: {type(exc).__name__}: "
+                f"{str(exc).replace(str(render_root), '<workspace>')}",
                 details={"target": build.target, "backend": build.backend},
             ),))
-        # A file that changed while the backend read it would make the output
-        # disagree with the snapshot it is published under.
-        changed = _changed_inputs(root, build)
-        if changed:
-            return StageResult(status="fail", diagnostics=tuple(changed))
+        # Refuse inputs that changed during rendering even though the renderer used verified copies.
+        changed = [*_check_spec(root, self.plan), *_changed_inputs(root, build), *_check_resource_sets(root, build)]
+        missing = _check_artifacts(build, build_context, result)
+        if changed or missing:
+            return StageResult(status="fail", diagnostics=(*changed, *missing, *result.diagnostics))
         provenance = {
             "compile": {
                 "target": build.target,
@@ -187,6 +269,9 @@ class CompileStage:
 
 def _registry(plan: BuildPlan, consumer: Registry | None) -> Registry:
     registry = Registry()
+    registry.register_stage("copy-artifact", _copy_artifact)
+    registry.register_gate("artifact-presence", _artifact_presence)
+    registry.register_validator("artifact-presence", _artifact_presence)
     if consumer is not None:
         if not isinstance(consumer, Registry):
             raise TypeError(f"registry must be a docforge.pipeline.Registry, got {type(consumer).__name__}")

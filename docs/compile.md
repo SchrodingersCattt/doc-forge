@@ -155,7 +155,10 @@ uses.  The plan holds:
   source file, resource, option file (template, metadata, bibliography, style
   profile, citation base, TeX companions) by the SHA-256 of its bytes on disk
   at planning time, so uncommitted and untracked files are pinned as they
-  are (this is not a git revision), plus one `config` pin per resolved config;
+  are, plus one `config` pin per resolved config. The snapshot also includes
+  the effective pipeline declaration and, with `load_spec`, the bytes of its
+  JSON or YAML file. TeX companion overrides pin the effective `si` or `bib`
+  selected by configuration resolution;
 - `pipeline`: the consumer's spec with the generated stages appended.
 
 `plan.to_dict()` (schema `docforge.compile.plan.v1`, printed by `--plan`)
@@ -171,17 +174,17 @@ refused) and runs `PipelineRunner`.  `output_dir` defaults to
 `<workspace>/dist`.  `BuildResult` has `plan`, `pipeline` (the runner's
 `PipelineResult`), `success` and `manifest`.
 
-Each compile stage:
+Each compile stage performs four checks.
 
-1. compares every pinned file with the bytes on disk; a file that changed
-   or disappeared since planning fails the stage with `compile.input_changed`
-   / `compile.input_missing` naming the file;
-2. runs the backend into the staging directory (a backend exception becomes
-   `compile.backend_failed` naming the target);
-3. compares the pins again, so a file edited during the build also fails;
-4. records in `StageResult.provenance["compile"]` the target, backend, format,
-   resolved config manifest, the build's pins, the snapshot digest, the
-   capability report and the backend's stated limitations.
+1. Compare pinned files and the declaration with the bytes on disk, and
+   compare the planned and current resource sets. Diagnostics name changed
+   or missing files and changes to a resource set.
+2. Render from verified copies in the original relative layout. A backend
+   exception produces `compile.backend_failed` for the target.
+3. Recheck the live file pins and resource sets. Require the primary artifact
+   and any promised citation map at their planned paths.
+4. Record the target, backend, format, resolved config, pins, snapshot digest,
+   capabilities and limitations in `StageResult.provenance["compile"]`.
 
 Every compile stage of one build records the same snapshot digest, and the
 published `manifest.json` carries those records.  Every capability that is
@@ -195,7 +198,10 @@ the failed build is kept as `.docforge-failed-<run-id>` beside it.
 
 `load_spec(workspace, path=None)` reads the given spec file, or the single
 `docforge.pipeline.json`, `docforge.pipeline.yaml` or `docforge.pipeline.yml`
-in the workspace root (none or more than one is an error).  YAML needs PyYAML.
+in the workspace root (none or more than one is an error). YAML needs PyYAML.
+Use `load_spec` for a file-backed build so an edit or removal between planning
+and execution fails with `compile.spec_changed`. For declarations created in
+Python, the snapshot binds the normalized in-memory spec.
 
 ## Citation handoff
 
@@ -228,10 +234,26 @@ output; renderer progress lines go to standard error.  Exit status: 0 on
 success, 1 when the build fails (the runner's report with its diagnostics is
 printed to standard error), 2 for a usage or planning error.
 
-The command registers only the `docforge.compile` stage kind.  A spec whose
-own stages, gates or validators need consumer registrations is run from
-Python with `compile_targets(..., registry=...)`; the command does not load
-registry plugins.
+The command and Python service register `docforge.compile`, the
+`copy-artifact` stage, and `artifact-presence` as a gate and validator.
+Supply additional registrations through `compile_targets(..., registry=...)`
+in Python.
+
+### Adopting compile
+
+Add a rendition to the `documents` list of an existing pipeline spec and move
+reusable renderer options into `policy.compile`. Run
+`docforge compile --workspace DIR --plan` to inspect the resolved options and
+pins. The build runs the existing pipeline stages and gates alongside the
+requested documents. For a build that installs registrations through
+`docforge pipeline --plugin`, pass the resulting registry to the Python service.
+
+For an existing `md2docx` or `tex2docx` command, put its document inputs under
+`source` and its reusable renderer options under a compile profile. The legacy
+commands remain available for direct conversions. Compile records outputs in
+`manifest.json` and `checksums.sha256`. Template-backed Markdown publishes a
+portable citation map and creates the renderer's full assembly sidecars in
+scratch space during the build.
 
 ## Adding a backend
 
@@ -253,24 +275,25 @@ already has one, is refused.  `config_schema` must be a frozen dataclass whose
 annotations `resolve_config` can check; type path options as `Path` /
 `Path | None`.  Every set path option is pinned as an input unless the schema
 defines `input_files()`.  `build` receives a `BuildContext` (target, source,
-resolved config, workspace, output path inside the staging directory,
+resolved config, the verified input tree, output path inside the staging directory,
 snapshot) and returns a `BackendResult` with the artifacts (including
 `context.output_artifact(media_type)`), diagnostics and a `CapabilityReport`.
-Extra files must use the role `context.auxiliary_role`.
+List additional workspace files used by a custom backend in `source.resources`
+or as path-typed input options. Extra output files use the role
+`context.auxiliary_role`.
 
 ## Limitations
 
-- Files a source pulls in implicitly (Markdown images, TeX `\input`,
-  figures) are pinned only when listed under `source.resources`.  An unlisted
-  file can change without changing the snapshot.
+- The built-in adapters pin local Markdown images and TeX includes, graphics
+  and listings recognized by their source grammars. References in document
+  text must be relative to the source and remain within the workspace. Use
+  `source.resources` for any additional files.
 - The DOCX backends wrap the legacy renderers, which do not measure fidelity
   losses; none are reported, and that is stated in each build's
   `limitations`.  The only capability statement beyond `render.docx` is the
   `skip_images` loss.
-- The pin check before and after rendering narrows, but does not close, the
-  window in which a file could be swapped and swapped back during a build.
-  It is a consistency check, not isolation; renderers run in the same process
-  with the user's file access.
+- Renderers read verified input copies. Custom backend code runs in the same
+  process with the caller's file access.
 - Identical snapshots and configs mean identical inputs, not byte-identical
   outputs across renderer or library versions.
 - Only DOCX backends are registered here; HTML and PDF arrive through

@@ -66,7 +66,7 @@ def test_plan_orders_dependencies_pins_inputs_and_writes_nothing(tmp_path: Path)
     assert stage.kind == STAGE_KIND and stage.depends_on == ("compile.main.docx",)
     paths = {pin.path for pin in plan.snapshot.pins if pin.path}
     assert paths == {"text/main.md", "text/si.md", "figures/a.png", "figures/nested/b.svg"}
-    assert {pin.role for pin in plan.snapshot.pins} == {"source", "resource", "config"}
+    assert {pin.role for pin in plan.snapshot.pins} == {"source", "resource", "config", "pipeline-spec"}
     data = plan.to_dict()
     json.dumps(data)
     assert absolute_path_locations(data) == ()

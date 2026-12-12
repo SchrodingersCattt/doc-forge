@@ -19,12 +19,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
 from typing import Any, Mapping
 
-from ..contracts import ConfigLayer, InputPin, ResolvedConfig, Snapshot, digest_file, resolve_config, validate_id
+from ..contracts import ConfigLayer, InputPin, ResolvedConfig, Snapshot, digest_file, digest_json, resolve_config, validate_id
 from ..pipeline.models import DocumentSpec, PipelineSpec, StageSpec, confined_path
 from .backends import Backend, backend_for, get_backend, registered_backends
+from .inputs import implicit_files
 from .profile import CompileProfile, CompileSettings
 from .request import BuildRequest
 from .source import DocumentSource, PlanningError
+from .spec import FileBackedSpec, SpecOrigin
 
 
 STAGE_KIND = "docforge.compile"
@@ -94,6 +96,7 @@ class BuildPlan:
     builds: tuple[PlannedBuild, ...]
     snapshot: Snapshot
     pipeline: PipelineSpec
+    spec_origin: SpecOrigin | None = None
 
     def build(self, stage_id: str) -> PlannedBuild:
         """Return the build run by stage *stage_id*; raise ``KeyError`` naming it otherwise."""
@@ -213,7 +216,7 @@ def _resource_files(root: Path, target: str, source: DocumentSource) -> tuple[st
         if path.is_file():
             found.add(path.relative_to(root).as_posix())
             continue
-        before = len(found)
+        directory_files: set[str] = set()
         for current, directories, files in os.walk(path):
             for name in (*directories, *files):
                 relative = (Path(current) / name).relative_to(root).as_posix()
@@ -222,9 +225,10 @@ def _resource_files(root: Path, target: str, source: DocumentSource) -> tuple[st
                     confined_path(root, relative, allow_missing=False)
                 except (FileNotFoundError, ValueError) as exc:
                     raise PlanningError(f"{what}: {relative}: {exc}") from None
-            found.update((Path(current) / name).relative_to(root).as_posix() for name in files)
-        if len(found) == before:
+            directory_files.update((Path(current) / name).relative_to(root).as_posix() for name in files)
+        if not directory_files:
             raise PlanningError(f"{what} is a directory without files")
+        found.update(directory_files)
     return tuple(sorted(found))
 
 
@@ -383,8 +387,10 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
     or an input file that is missing or leaves the workspace.
     """
 
-    if not isinstance(spec, PipelineSpec):
-        spec = PipelineSpec.from_dict(spec)
+    spec_origin = spec.origin if isinstance(spec, FileBackedSpec) else None
+    # Take ownership of the declaration, including its nested mappings.
+    spec = PipelineSpec.from_dict(spec.to_dict() if isinstance(spec, PipelineSpec) else spec)
+    spec_pin = InputPin("pipeline-spec", "declaration", digest_json(spec.to_dict()))
     if not isinstance(request, BuildRequest):
         raise TypeError(f"plan_build expects a BuildRequest, got {type(request).__name__}")
     root = Path(workspace).resolve()
@@ -430,11 +436,6 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
             _pin(root, "source", f"{target}.{name}", path, f"target {target!r} source file")
             for name, path in source.files()
         ]
-        if source.format == "latex":
-            shared.extend(
-                _pin(root, "source", f"{target}.{key}", getattr(source, key), f"target {target!r} source {key!r}")
-                for key in ("si", "bib") if getattr(source, key) is not None
-            )
         shared.extend(
             _pin(root, "resource", f"{target}.resource-{index}", path, f"target {target!r} resource")
             for index, path in enumerate(_resource_files(root, target, source), start=1)
@@ -449,16 +450,34 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
             resolved, from_source = _resolve(settings, profile, request, target, source, backend)
             overridden.update(key for key in request.overrides if key in backend.option_names())
             pins = list(shared)
-            for option, path in sorted(_option_files(resolved.value).items()):
-                if option in from_source:
-                    continue  # already pinned as a source file of the target
+            option_files = _option_files(resolved.value)
+            effective = source
+            if source.format == "latex":
+                companions = {
+                    name: option_files[name].as_posix() if name in option_files else None
+                    for name in from_source
+                }
+                effective = replace(source, **companions)
+                pins.extend(
+                    _pin(root, "source", f"{target}.{key}", value, f"target {target!r}: source {key!r}")
+                    for key in ("si", "bib")
+                    if (value := getattr(source, key)) is not None and key not in from_source
+                )
+            for option, path in sorted(option_files.items()):
+                from_declaration = option in from_source and path.as_posix() == getattr(source, option)
+                role = "source" if from_declaration else "option-file"
+                pin_id = f"{target}.{option}" if from_declaration else f"{target}.{backend.name}.{option}"
                 pins.append(_pin(
-                    root, "option-file", f"{target}.{backend.name}.{option}", path,
-                    f"target {target!r}, backend {backend.name!r}: option {option!r}",
+                    root, role, pin_id, path, f"target {target!r}, backend {backend.name!r}: option {option!r}",
                 ))
             try:
+                pins.extend(
+                    _pin(root, "implicit-resource", f"{target}.{backend.name}.resource-{index}", path,
+                         f"target {target!r} implicit resource")
+                    for index, path in enumerate(implicit_files(root, backend.name, effective, resolved.value), start=1)
+                )
                 pins.append(InputPin("config", f"{target}.{backend.name}", resolved.digest))
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 raise PlanningError(f"target {target!r}, backend {backend.name!r}: {exc}") from None
             stage_id = f"compile.{target}.{output_format}"
             if stage_id in taken:
@@ -470,7 +489,7 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
                 output_format=output_format,
                 stage_id=stage_id,
                 output=f"{target}.{output_format}",
-                source=source,
+                source=effective,
                 config=resolved,
                 pins=tuple(pins),
                 depends_on=tuple(stage for name in document.depends_on for stage in stages_of[name]),
@@ -486,10 +505,12 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
         raise PlanningError("the request selects no build: no selected target declares a requested output format")
     builds = _assign_citations(builds, documents)
     unique = {(pin.role, pin.id): pin for item in builds for pin in item.pins}
-    snapshot = Snapshot(tuple(unique.values()))
+    spec_pins = (spec_pin, spec_origin.pin(root)) if spec_origin else (spec_pin,)
+    snapshot = Snapshot((*unique.values(), *spec_pins))
     release = replace(spec.release, warnings_as_errors=spec.release.warnings_as_errors or request.strict)
     pipeline = replace(spec, stages=(*spec.stages, *(_stage(item, snapshot) for item in builds)), release=release)
-    return BuildPlan(request=request, targets=order, builds=tuple(builds), snapshot=snapshot, pipeline=pipeline)
+    return BuildPlan(request=request, targets=order, builds=tuple(builds), snapshot=snapshot, pipeline=pipeline,
+                     spec_origin=spec_origin)
 
 
 __all__ = ["PLAN_SCHEMA", "STAGE_KIND", "BuildPlan", "PlannedBuild", "plan_build"]

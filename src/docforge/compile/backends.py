@@ -35,8 +35,8 @@ _BACKEND_NAME = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 class BuildContext:
     """Everything one backend build may use.
 
-    ``workspace`` is the project root; a build reads from it and never writes
-    into it.  ``output`` is the file to write, inside the staging directory
+    ``workspace`` contains verified copies of the planned inputs with their
+    project-relative layout; a build reads from it and never writes into it.  ``output`` is the file to write, inside the staging directory
     that becomes the publication directory.  ``config`` is the resolved
     config instance of the backend's schema.  ``snapshot`` is the pinned
     input set of the whole build.  ``citation_base`` is the staged citation
