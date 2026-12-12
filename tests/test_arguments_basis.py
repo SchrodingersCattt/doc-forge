@@ -84,10 +84,45 @@ def test_reviewed_positional_anchor_does_not_follow_replacement_paragraph(tmp_pa
     assert projected is changed
     assert metadata["resources"]["claim:a"]["anchors"][0]["state"] == "unresolved"
 
+    updated_anchor = replace(anchor, block_digest=block_anchor_digest(changed.blocks[0]))
+    repinned = graph.replace_claim(replace(graph.claim("a"), anchors=(updated_anchor,)))
+    check = check_arguments(repinned, documents={"main": changed}, receipts_root=tmp_path, strict=True)
+    assert [item.code for item in check.diagnostics] == ["argument.review.stale"]
+    _, metadata = annotate_document(changed, "main", repinned, receipts_root=tmp_path)
+    assert metadata["resources"]["claim:a"]["anchors"][0]["state"] == "resolved"
+    assert metadata["resources"]["claim:a"]["review"]["state"] == "stale"
+
+    corrected = repinned.replace_claim(replace(repinned.claim("a"), statement="Worsened."))
+    refreshed = record_review(corrected, "a", actor=Actor("human", "reader"), verdict="accepted",
+                              evidence_versions={}, root=tmp_path, relative_path="accepted-new.json")
+    assert check_arguments(refreshed, documents={"main": changed}, receipts_root=tmp_path, strict=True).ok
+
     legacy = graph.replace_claim(replace(graph.claim("a"), anchors=(replace(anchor, block_digest=""),)))
     check = check_arguments(legacy, documents={"main": changed}, receipts_root=tmp_path, strict=True)
-    assert [(item.severity, item.code) for item in check.diagnostics] == [("error", "argument.anchor.unpinned")]
+    assert {(item.severity, item.code) for item in check.diagnostics} == {
+        ("error", "argument.anchor.unpinned"), ("error", "argument.review.stale"),
+    }
     assert annotate_document(changed, "main", legacy)[0] is changed
+
+
+def test_review_follows_explicit_relocation_of_identical_guarded_block(tmp_path):
+    source = tmp_path / "paper.md"
+    source.write_text("The sample improved.\n", encoding="utf-8")
+    document = read(source).document
+    old_block = document.blocks[0]
+    anchor = Anchor("main", block=old_block.id, block_digest=block_anchor_digest(old_block))
+    graph = ArgumentGraph((Claim("a", "Improved.", "result", anchors=(anchor,)),))
+    graph = record_review(graph, "a", actor=Actor("human", "reader"), verdict="accepted", evidence_versions={},
+                          root=tmp_path, relative_path="accepted.json")
+
+    source.write_text("A new opening paragraph.\n\nThe sample improved.\n", encoding="utf-8")
+    shifted = read(source).document
+    relocated_block = shifted.blocks[1]
+    assert relocated_block.id != old_block.id
+    assert block_anchor_digest(relocated_block) == anchor.block_digest
+    relocated = replace(anchor, block=relocated_block.id)
+    graph = graph.replace_claim(replace(graph.claim("a"), anchors=(relocated,)))
+    assert check_arguments(graph, documents={"main": shifted}, receipts_root=tmp_path, strict=True).ok
 
 
 def test_explicit_stable_block_id_resolves_without_content_pin():
