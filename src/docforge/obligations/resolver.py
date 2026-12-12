@@ -206,6 +206,17 @@ class FileEvidenceResolver:
             raise ValueError(f"unsupported artifact map schema: {document.get('schema')!r} (expected {ARTIFACTS_SCHEMA})")
         return cls(workspace, document.get("artifacts", {}))
 
+    def fresh(self) -> "FileEvidenceResolver":
+        """A new resolver over the same workspace and artifact map, with nothing read yet.
+
+        ``AuditGate`` calls this before every evaluation so files changed
+        since the last one are read again.
+        """
+
+        clone = FileEvidenceResolver(self.workspace, {})
+        clone._entries = dict(self._entries)
+        return clone
+
     def entries(self) -> tuple[ArtifactEntry, ...]:
         """The artifact map, sorted by reference."""
 

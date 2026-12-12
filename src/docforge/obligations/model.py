@@ -7,7 +7,7 @@ about the science: it compares identities, versions and sets, and calls the
 validators the consumer registered.
 
 Everything here is declaration.  Whether a requirement is met is decided by
-``docforge.audit.evaluate`` from receipts and the current evidence.
+``docforge.obligations.evaluate`` from receipts and the current evidence.
 """
 
 from __future__ import annotations

@@ -204,7 +204,7 @@ def _roles(inputs: Mapping[str, ResolvedInput], *, check: str, allowed: tuple[st
 
 
 def _coverage(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]) -> CheckResult:
-    """Expected population against keyed observations; see ``docforge.audit.coverage``."""
+    """Expected population against keyed observations; see ``docforge.obligations.coverage``."""
 
     _parameters(
         parameters, check="coverage",
@@ -239,7 +239,17 @@ def _coverage(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]
         observations_digest=inputs["observations"].digest,
         exclusions_digest=exclusions.digest if exclusions is not None else "",
     )
-    return CheckResult(report.passed, report.problems(), report.metrics(), {"coverage": report.to_dict()})
+    problems = report.problems()
+    metrics = report.metrics()
+    passed = report.passed
+    if population_digest and population_digest == inputs["observations"].digest:
+        # The policy refuses naming the same resource twice; this catches two
+        # names mapped to the same bytes, where the observations would define
+        # what was expected.
+        passed = False
+        problems += ("the population and the observations are the same bytes; the population must be independent",)
+        metrics["population_is_observations"] = True
+    return CheckResult(passed, problems, metrics, {"coverage": report.to_dict()})
 
 
 def _digest_match(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]) -> CheckResult:
