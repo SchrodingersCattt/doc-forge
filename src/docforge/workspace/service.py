@@ -9,14 +9,16 @@ from io import BytesIO
 from platform import python_version
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
-from ..arguments import annotate_document, check_arguments, load_graph, to_usage_records
+from ..arguments import ArgumentGraph, annotate_document, check_arguments, load_graph, to_usage_records
+from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import implicit_files, materialized_inputs
 from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
 from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
-from ..obligations import FileEvidenceResolver, ReceiptStore, evaluate, gate_report, load_policy
+from ..data.formats import table_delimiter
+from ..obligations import EvidenceError, FileEvidenceResolver, ReceiptStore, evaluate, gate_report, load_policy
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
 from ..semantic import BlockNode, SemanticDocument
@@ -111,7 +113,8 @@ class WorkspacePlan:
     audit: Mapping[str, Any]
     draft: bool
     policy_digest: str
-    toolchain: Mapping[str, str]
+    toolchain: Mapping[str, Any]
+    protected_paths: tuple[str, ...]
 
     @property
     def pins(self) -> tuple[InputPin, ...]:
@@ -139,6 +142,9 @@ class WorkspacePlan:
                     if docx is None:
                         raise ValueError(f"scientific PDF target {target!r} also requires its DOCX output in this request")
                     consumed = docx.artifact_id
+                    stage = replace(stage, parameters={
+                        **stage.parameters, "pdf_renderer": self.toolchain["pdf_renderers"][target],
+                    })
                 elif any(ref.kind == "citation" for ref in self.targets[target].document.references):
                     if docx is not None and docx.writes_citations:
                         consumed = docx.citations_artifact_id
@@ -322,14 +328,16 @@ def _prepare_document(
                 raise ValueError(f"scientific figure {id!r} would replace an existing source asset")
             inputs.add(f"figure-slot.{build.target}.{id}.{len(staged)}", path)
             staged.append(Asset(path, figure.payload, figure.size))
-    # Preview-only targets have no legacy parser stage to discover ordinary images.
+    # Each requested backend has its own staged inputs. Copy the authored
+    # rasters into the projection even when they were pinned by the DOCX plan.
     if build.source.format == "markdown":
         config = build.config.value if isinstance(build.config.value, MarkdownDocxConfig) else MarkdownDocxConfig()
-        pinned = {pin.path for pin in build.pins}
-        for index, path in enumerate(implicit_files(inputs.root, "markdown-docx", build.source, config)):
-            if path not in pinned:
-                inputs.add(f"source-asset.{build.target}.{index}", path)
-                staged.append(Asset(path, confined_path(inputs.root, path, allow_missing=False).read_bytes()))
+        for index, path in enumerate(implicit_files(inputs.root, "markdown-docx", build.source, replace(config, skip_images=False))):
+            pin = inputs.add(f"source-asset.{build.target}.{index}", path)
+            payload = confined_path(inputs.root, path, allow_missing=False).read_bytes()
+            if digest_bytes(payload) != pin.digest:
+                raise ValueError(f"authored image {path!r} changed after its bytes were pinned")
+            staged.append(Asset(path, payload))
 
     def authorize(ref: ResourceRef) -> bool:
         allowed = policy.permits(ref)
@@ -388,7 +396,9 @@ def _arguments(
     settings: ScientificPolicy,
 ) -> tuple[Diagnostic, ...]:
     inputs.add("argument-graph", path)
-    graph = load_graph(inputs.root, path)
+    declared = load_graph(inputs.root, path)
+    inputs.protected_paths.update(claim.review.path for claim in declared.claims if claim.review is not None)
+    graph = _target_arguments(declared, targets.keys())
     figures = {parse_ref(figure.ref).id: figure for project in targets.values() for figure in project.figures}
     versions = {}
     for claim in graph.claims:
@@ -434,6 +444,19 @@ def _arguments(
     return report.diagnostics
 
 
+def _target_arguments(graph: ArgumentGraph, documents: Collection[str]) -> ArgumentGraph:
+    anchored_relations = {item.id for item in graph.relations if item.anchor and item.anchor.document in documents}
+    roots = {item.id for item in graph.claims if any(anchor.document in documents for anchor in item.anchors)}
+    roots.update(claim for item in graph.relations if item.id in anchored_relations
+                 for claim in (item.source, item.target) if claim)
+    claims = {claim.id for root in roots for claim in scientific_basis(graph, root)}
+    return ArgumentGraph(
+        tuple(item for item in graph.claims if item.id in claims),
+        tuple(item for item in graph.relations if item.id in anchored_relations
+              or (item.target in claims and item.carries_dependence)),
+    )
+
+
 def _public_projection(projection: DocumentProjection, policy: TargetPolicy) -> DocumentProjection:
     handles = {ref for ref in projection.inspection.get("resources", {}) if parse_ref(ref).kind in {"claim", "relation"}}
     handles.add(f"document:{projection.id}")
@@ -448,7 +471,9 @@ def _public_projection(projection: DocumentProjection, policy: TargetPolicy) -> 
     return replace(projection, inspection=inspection)
 
 
-def _audit(inputs: WorkspaceInputs, policy: ScientificPolicy, strict: bool) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
+def _audit(
+    inputs: WorkspaceInputs, policy: ScientificPolicy, data: DataResolver, strict: bool,
+) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
     if policy.audit is None:
         return {"status": "undeclared"}, ()
     definition = policy.audit
@@ -457,23 +482,50 @@ def _audit(inputs: WorkspaceInputs, policy: ScientificPolicy, strict: bool) -> t
     inputs.add("audit-receipts", definition.receipts, directory=True)
     rules = load_policy(confined_path(inputs.root, definition.policy, allow_missing=False))
     files = {}
+    scientific_digests = {}
+    mismatch = "audit evidence differs from the materialized scientific data"
 
     class TrackingResolver(FileEvidenceResolver):
         def digest(self, ref: ResourceRef) -> str:
-            key = str(parse_ref(ref).unpinned().without_selector())
-            if key in files:
-                index, path = files[key]
-                inputs.add(f"audit-resource.{index}", path)
-            return super().digest(ref)
+            ref = parse_ref(ref)
+            base = ref.unpinned().without_selector()
+            if (item := files.get(str(base))) is None:
+                return super().digest(ref)
+            index, entry = item
+            inputs.add(f"audit-resource.{index}", entry.path)
+            version = super().digest(ref)
+            if ref.kind != "data" or (artifact := inputs.registry.find(ref.id)) is None:
+                return version
+            # Keep the receipt's file-evidence version and selector semantics.
+            # Also require the mapped bytes to agree with the scientific resolver,
+            # which checks the accepted version and its declared dependencies.
+            inputs.data(artifact.id)
+            if base not in scientific_digests:
+                try:
+                    current = data.resolve_table(base) if artifact.format == "table" else data.resolve(base)
+                except DataError:
+                    raise EvidenceError("audit evidence could not resolve against the scientific data snapshot") from None
+                scientific_digests[base] = current.payload_digest
+            if self.payload_digest(ref) != scientific_digests[base]:
+                raise EvidenceError(mismatch)
+            if entry.format != "file" and not (
+                (entry.format == artifact.format == "json")
+                or (entry.format == "csv" and artifact.format == "table" and table_delimiter(artifact.path) == ",")
+            ):
+                raise EvidenceError(mismatch + " decoding")
+            return version
 
     resolver = TrackingResolver.from_file(
         inputs.root, confined_path(inputs.root, definition.artifacts, allow_missing=False),
     )
-    files.update((entry.ref, (index, entry.path)) for index, entry in enumerate(resolver.entries()))
+    files.update((entry.ref, (index, entry)) for index, entry in enumerate(resolver.entries()))
+    inputs.protected_paths.update(entry.path for entry in resolver.entries())
     state = evaluate(rules, resolver, ReceiptStore(inputs.root, definition.receipts))
     report = gate_report(rules, state, mode="strict" if strict else "draft")
     diagnostics = tuple(
         Diagnostic(item.severity, item.code,
+                   "scientific audit evidence differs from the materialized data; update the artifact map and rerun the check"
+                   if mismatch in item.message else
                    f"scientific audit reported {item.code}; run docforge obligations plan for the affected requirement",
                    details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
         for item in report.diagnostics if item.severity in {"error", "warning"}
@@ -481,13 +533,25 @@ def _audit(inputs: WorkspaceInputs, policy: ScientificPolicy, strict: bool) -> t
     return {"status": report.status, "policy": rules.id, "policy_digest": rules.digest, "counts": state.counts()}, diagnostics
 
 
-def _toolchain() -> dict[str, str]:
-    packages = {"python": python_version()}
+def _toolchain(builds: tuple[PlannedBuild, ...]) -> dict[str, Any]:
+    from .pdf_engine import resolve_pdf_renderer
+
+    packages: dict[str, Any] = {"python": python_version()}
     for name in ("docforge", "python-docx", "lxml", "Pillow", "matplotlib", "PyMuPDF"):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:
             continue
+    identities: dict[str, dict[str, str]] = {}
+    targets = {}
+    for build in builds:
+        if build.backend == "scientific-pdf":
+            requested = build.config.value.engine
+            if requested not in identities:
+                identities[requested] = resolve_pdf_renderer(requested).to_dict()
+            targets[build.target] = identities[requested]
+    if targets:
+        packages["pdf_renderers"] = targets
     return packages
 
 
@@ -500,6 +564,10 @@ def prepare_workspace(
     inputs.add("data-registry", settings.registry)
     inputs.add("data-lock", settings.lock)
     inputs.registry = load_registry(root, settings.registry)
+    inputs.protected_paths.update(path for artifact in inputs.registry.artifacts
+                                  for path in (artifact.path, artifact.receipt) if path)
+    for target in settings.targets.values():
+        inputs.protected_paths.update((*target.figures.values(), *target.exemptions))
     lock = load_lock(root, settings.lock)
     strict = spec.release.warnings_as_errors or request.strict
     resolver = DataResolver(root, inputs.registry, lock, mode="pinned" if strict else "draft")
@@ -539,10 +607,12 @@ def prepare_workspace(
         diagnostics.extend(_arguments(inputs, projections, settings.arguments, resolver, strict, settings))
     projections = {id: _public_projection(projection, settings.targets.get(id, TargetPolicy()))
                    for id, projection in projections.items()}
-    audit, findings = _audit(inputs, settings, strict)
+    enforce_audit = strict or request.publish
+    audit_data = DataResolver(root, inputs.registry, lock) if enforce_audit and not strict else resolver
+    audit, findings = _audit(inputs, settings, audit_data, enforce_audit)
     diagnostics.extend(findings)
     diagnostics.extend(inputs.verify())
     return WorkspacePlan(
         tuple(inputs.files.values()), projections, tuple(diagnostics), audit, not strict and not request.publish,
-        digest_json(spec.policy["scientific"]), _toolchain(),
+        digest_json(spec.policy["scientific"]), _toolchain(builds), tuple(sorted(inputs.protected_paths)),
     )

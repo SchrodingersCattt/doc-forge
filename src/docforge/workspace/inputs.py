@@ -44,11 +44,13 @@ class WorkspaceInputs:
         self.registry = registry
         self.files: dict[tuple[str, bool], FilePin] = {}
         self.used_data: set[str] = set()
+        self.protected_paths: set[str] = set()
 
-    def add(self, id: str, relative: str, *, directory: bool = False) -> None:
+    def add(self, id: str, relative: str, *, directory: bool = False) -> FilePin:
         key = relative, directory
         if key not in self.files:
             self.files[key] = FilePin(id, relative, _digest(self.root, relative, directory), directory)
+        return self.files[key]
 
     def data(self, id: str) -> None:
         if id in self.used_data:

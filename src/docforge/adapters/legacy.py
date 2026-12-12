@@ -85,6 +85,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             caption_font_size=args.caption_font_size,
             reference_font_size=args.reference_font_size,
             figure_sizes=getattr(args, "_figure_sizes", None),
+            clean_core_comments=getattr(args, "_clean_core_comments", False),
             numbering_prefix=args.numbering_prefix,
             bibliography_scope=args.bibliography_scope,
             citation_numbering=args.citation_numbering,

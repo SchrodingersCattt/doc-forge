@@ -40,17 +40,25 @@ def _writes_citations(config: MarkdownDocxConfig) -> bool:
     return config.template is not None
 
 
-def _citations_record(target: str, assembly: dict[str, Any]) -> dict[str, Any]:
+def _citations_record(target: str, assembly: dict[str, Any], citation_base: Path | None) -> dict[str, Any]:
     """The portable part of an assembly manifest that a dependent target needs.
 
     The assembly manifest itself holds absolute paths of the machine and of
     the staging directory, so it is never published.
     """
 
+    numbers = assembly["citation_map"]
+    inherited = {}
+    if citation_base is not None:
+        from ..markdown.template import _load_citation_base
+
+        inherited = {key: value for key, value in _load_citation_base(citation_base).items() if key in numbers}
     return {
         "schema": CITATIONS_SCHEMA,
         "target": target,
-        "citation_map": assembly["citation_map"],
+        "citation_map": numbers,
+        "inherited_citation_map": inherited,
+        "citation_format": assembly["verification"]["citation_format"],
         "used_citations": assembly["used_citations"],
         "reference_keys": assembly["reference_keys"],
         "citation_numbering": assembly["citation_numbering"],
@@ -74,6 +82,7 @@ def build_markdown_docx(context: BuildContext) -> BackendResult:
     namespace = config.to_namespace(context.source.inputs, context.output, root=context.workspace)
     if context.projection is not None:
         namespace._figure_sizes = context.projection.figure_sizes(context.workspace)
+        namespace._clean_core_comments = True
     statements = [Capability("render.docx", "supported")]
     if config.skip_images:
         statements.append(Capability("images", "degraded", "skip_images is set, so Markdown body images are not rendered"))
@@ -93,7 +102,7 @@ def build_markdown_docx(context: BuildContext) -> BackendResult:
             assembly = json.loads(sidecar.read_text(encoding="utf-8"))
         provenance["assembly_verification"] = assembly["verification"]
         if context.citations_output is not None:
-            record = _citations_record(context.target, assembly)
+            record = _citations_record(context.target, assembly, namespace.citation_base)
             context.citations_output.write_text(
                 json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8",
             )

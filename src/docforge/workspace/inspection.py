@@ -55,6 +55,12 @@ def public_inspection(
                 if (claim := entry.get(field)) and not permits(f"claim:{claim}"):
                     del entry[field]
             entry.pop("note", None)
+        elif kind == "figure" and "capabilities" in entry:
+            report = entry["capabilities"]
+            entry["capabilities"] = {
+                "subject": report["subject"],
+                "capabilities": [{"name": item["name"], "status": item["status"]} for item in report["capabilities"]],
+            }
         cleaned = redact(entry)
         if kind == "data":
             # These are payload fields already authorized by their containing resource.

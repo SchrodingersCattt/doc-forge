@@ -9,8 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+from ..adapters.inlines import citation_command
 from ..compile.backends import Backend, BackendResult, BuildContext, get_backend, register_backend
 from ..contracts import Capability, CapabilityReport
+from ..latex_syntax import CITATION_COMMANDS, split_citation_keys
 from ..pipeline.models import ArtifactRef
 from ..semantic import BlockNode, InlineNode, SemanticDocument
 
@@ -31,28 +33,58 @@ def _projection(context: BuildContext):
     return context.projection
 
 
-def _apply_citation_map(document: SemanticDocument, context: BuildContext, style: str) -> SemanticDocument:
+def _apply_citation_map(document: SemanticDocument, context: BuildContext, fallback_style: str) -> SemanticDocument:
     citation_map = context.stage.inputs.get(f"{context.target}.citations")
     if citation_map is None:
         return document
+    from ..markdown.citations import CitationStyle, format_citation_labels
+
     content = json.loads(context.stage.artifact_path(citation_map).read_text(encoding="utf-8"))
     numbers = content["citation_map"]
+    inherited = content.get("inherited_citation_map", {})
+    style_name = content.get("citation_format", fallback_style)
+    # Older portable records only have the flat map and the caller's setting.
+    style = CitationStyle.by_name("bracketed" if style_name in {"template", "bracket"} else style_name)
 
-    def inline(node: InlineNode) -> InlineNode:
-        if node.kind == "citation":
-            keys = [key.strip() for key in node.attr("keys").split(",") if key.strip()]
-            if missing := [key for key in keys if key not in numbers]:
-                raise ValueError(f"DOCX citation map lacks {', '.join(missing)}")
-            labels = ", ".join(str(numbers[key]) for key in keys)
-            if style == "superscript":
-                return replace(node, kind="superscript", text=labels)
-            return replace(node, kind="text", text=f"[{labels}]")
-        if node.children:
-            return replace(node, children=tuple(inline(child) for child in node.children))
-        return node
+    def citation_labels(node: InlineNode) -> list[str | int]:
+        domain = inherited if CITATION_COMMANDS[citation_command(node)].inherited else {}
+        keys = split_citation_keys(node.attr("keys"))
+        if missing := [key for key in keys if key not in domain and key not in numbers]:
+            raise ValueError(f"DOCX citation map lacks {', '.join(missing)}")
+        return [domain[key] if key in domain else numbers[key] for key in keys]
+
+    def inlines(nodes: tuple[InlineNode, ...]) -> tuple[InlineNode, ...]:
+        rendered: list[InlineNode] = []
+        index = 0
+        while index < len(nodes):
+            node = nodes[index]
+            index += 1
+            if node.kind != "citation":
+                rendered.append(replace(node, children=inlines(node.children)) if node.children else node)
+                continue
+
+            # Whitespace between citations belongs to the cluster. Any
+            # whitespace after the last citation remains in the document.
+            labels = citation_labels(node)
+            for next_index in range(index, len(nodes)):
+                following = nodes[next_index]
+                if following.kind == "citation":
+                    labels.extend(citation_labels(following))
+                    index = next_index + 1
+                elif following.kind != "text" or following.text.strip():
+                    break
+            if style.superscript:
+                while rendered and rendered[-1].kind == "text":
+                    preceding = rendered.pop()
+                    if trimmed := preceding.text.rstrip():
+                        rendered.append(replace(preceding, text=trimmed))
+                        break
+            kind = "superscript" if style.superscript else "text"
+            rendered.append(replace(node, kind=kind, text=style.visible(format_citation_labels(labels))))
+        return tuple(rendered)
 
     def block(node: BlockNode) -> BlockNode:
-        return replace(node, inlines=tuple(inline(item) for item in node.inlines),
+        return replace(node, inlines=inlines(node.inlines),
                        children=tuple(block(item) for item in node.children))
 
     return replace(document, blocks=tuple(block(item) for item in document.blocks))
@@ -105,24 +137,23 @@ def _libreoffice_pdf(executable: str, source: Path, output: Path) -> Path:
 
 
 def build_pdf(context: BuildContext) -> BackendResult:
-    from ..docxmd.verify import _soffice, _word_available, render_pdf
+    from ..docxmd.verify import render_pdf
+    from .pdf_engine import resolve_pdf_renderer
 
     _projection(context)
     docx = context.stage.inputs[f"{context.target}.docx"]
     source = context.stage.artifact_path(docx)
-    engine = context.config.engine
-    office = _soffice()
-    if engine == "auto":
-        engine = "libreoffice" if office is not None else "word"
-    if engine == "libreoffice" and office is not None:
-        rendered = _libreoffice_pdf(office, source, context.output)
-    elif engine == "word" and _word_available():
+    renderer = resolve_pdf_renderer(context.config.engine)
+    identity = renderer.to_dict()
+    if identity != context.stage.parameters.get("pdf_renderer"):
+        raise ValueError(f"target {context.target}: native PDF renderer changed after planning")
+    if renderer.engine == "libreoffice":
+        rendered = _libreoffice_pdf(str(renderer.executable), source, context.output)
+    else:
         try:
-            rendered = render_pdf(source, context.output.parent, engine)
+            rendered = render_pdf(source, context.output.parent, "word")
         except Exception as exc:  # The native renderer can include local paths in its errors.
             raise ValueError(f"Word could not convert {source.name} to PDF ({type(exc).__name__})") from None
-    else:
-        raise ValueError(f"scientific PDF needs the {engine} render engine; install it or select an available engine")
     if rendered != context.output:
         raise ValueError("the PDF renderer wrote a file other than the planned output")
     try:
@@ -133,10 +164,12 @@ def build_pdf(context: BuildContext) -> BackendResult:
         if not document.is_pdf or document.page_count == 0:
             raise ValueError("the render engine produced a PDF with no readable pages")
         pages = document.page_count
+    if resolve_pdf_renderer(context.config.engine).to_dict() != identity:
+        raise ValueError(f"target {context.target}: native PDF renderer changed during rendering")
     return BackendResult(
         (context.output_artifact("application/pdf"),),
         CapabilityReport(context.backend, (Capability("render.pdf", "supported"),)),
-        provenance={"engine": engine, "pages": pages, "source_docx_sha256": docx.sha256},
+        provenance={"engine": renderer.engine, "renderer": identity, "pages": pages, "source_docx_sha256": docx.sha256},
     )
 
 

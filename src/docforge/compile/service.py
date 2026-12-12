@@ -21,13 +21,13 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from ..contracts import digest_file, validate_id
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
-from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path
+from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path, new_run_id
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
 from .backends import BackendResult, BuildContext, get_backend
 from .inputs import implicit_files, materialized_inputs
 from .planner import STAGE_KIND, BuildPlan, PlannedBuild, _resource_files, plan_build
 from .request import BuildRequest
-from .source import PlanningError
+from .source import SOURCE_FORMATS, DocumentSource, PlanningError
 from .spec import read_spec_file
 
 
@@ -333,6 +333,9 @@ def run_plan(
     pipeline = deepcopy(plan.pipeline)
     if pipeline != plan._planned_pipeline:
         raise PlanningError("the executable pipeline declaration changed after planning; create a new plan")
+    if plan.scientific is not None:
+        run_id = run_id or new_run_id()
+        _check_scientific_output(plan, Path(workspace), output_dir, run_id)
     runner = PipelineRunner(_registry(plan, registry), toolchain=plan.scientific.toolchain if plan.scientific else None)
     result = runner.run(
         pipeline,
@@ -342,6 +345,43 @@ def run_plan(
         run_id=run_id,
     )
     return BuildResult(plan=plan, pipeline=result)
+
+
+def _check_scientific_output(plan: BuildPlan, workspace: Path, output_dir: Path | str | None, run_id: str) -> None:
+    """Protect inputs from the runner's whole-directory replacement operations."""
+    scientific = plan.scientific
+    assert scientific is not None
+    workspace = workspace.resolve()
+    target = Path(output_dir or workspace / "dist").resolve()
+    replaced = [target.parent / f".docforge-failed-{run_id}"]
+    if plan.request.publish:
+        replaced.extend((target, target.with_name(target.name + ".previous")))
+
+    files = {pin.path for pin in plan.snapshot.pins if pin.path}
+    directories = {pin.path for pin in scientific.files if pin.directory}
+    files.update(pin.path for pin in scientific.files if not pin.directory)
+    files.update(scientific.protected_paths)
+    for document in plan.pipeline.documents:
+        if document.source.get("format") not in SOURCE_FORMATS:
+            continue
+        source = DocumentSource.from_mapping(document.id, document.source)
+        files.update(path for _, path in source.files())
+        files.update(path for path in (source.si, source.bib) if path)
+        directories.update(source.resources)
+    files.update(str(item.parameters["source"]) for item in plan.pipeline.stages
+                 if item.kind == "copy-artifact" and "source" in item.parameters)
+
+    protected = [(workspace / path, path, False) for path in sorted(files)]
+    protected.extend((workspace / path, path, True) for path in sorted(directories))
+    if plan.spec_origin is not None:
+        origin = plan.spec_origin.path
+        protected.append((origin, origin.name, False))
+    destinations = [(folder.name, {folder, folder.resolve()}) for folder in replaced]
+    for path, label, tree in protected:
+        for location in {path, path.resolve()}:
+            for name, candidates in destinations:
+                if any(location.is_relative_to(folder) or (tree and folder.is_relative_to(location)) for folder in candidates):
+                    raise PlanningError(f"scientific publication directory {name!r} overlaps input {label!r}")
 
 
 def compile_targets(

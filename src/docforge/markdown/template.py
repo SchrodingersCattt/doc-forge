@@ -2728,6 +2728,7 @@ def assemble_markdown_template(
     force: bool = False,
     style_authority: object | None = None,
     figure_sizes: FigureSizes | None = None,
+    clean_core_comments: bool = False,
 ) -> AssemblyResult:
     requested_style_profile = style_profile
     validate_output_path(output)
@@ -3521,6 +3522,8 @@ def assemble_markdown_template(
         body_element.append(node)
     template.core_properties.title = resolved_title
     template.core_properties.author = metadata.authors
+    if clean_core_comments:
+        template.core_properties.comments = ""
     _update_fields(template, enabled=native_toc)
     citation_converted = materialize_citations(template, citation_style)
     normalize_document_typography(template)

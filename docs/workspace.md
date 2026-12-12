@@ -43,6 +43,8 @@ data uses. This permission covers the plotted keys and columns of the saved
 rows. A producing receipt's upstream references require their own entries in
 `public_evidence`. The inspector applies the same permissions to binding and
 argument metadata and shows the state and verdict of a recorded claim review.
+Scene capabilities show their identifiers and status. Provider diagnostic text
+stays local.
 Withheld figure data uses the exported raster image. Put any required occurrences
 and paths to exemption receipts in the corresponding target settings. See
 [Data binding](bindings.md), [Saved figures](figures.md), and [Audit obligations](audit-obligations.md).
@@ -67,24 +69,47 @@ docforge compile main --workspace . --strict
 canonical inputs untouched. The JSON result gives the manifest location. Open
 the corresponding HTML file next to it. Use `docforge.compile.compile_targets`
 with the same declaration and a `BuildRequest` from Python. Strict compilation
-requires current bound evidence, a valid argument graph and satisfied audit
-requirements when declared. The pipeline retains the prior publication if a
-required stage, gate or validator fails.
+requires current bound evidence and a valid argument graph for the selected
+documents and the claims they rely on. Select another document in the same
+build if it supplies a required claim anchor. A published scientific build
+requires satisfied audit obligations when declared. Advisory audit findings
+are warnings, which `--strict` treats as failures along with other warnings.
+Draft preview reports unmet obligations without replacing a release.
+
+When an audit map uses the same `data:` identity as the scientific registry,
+its bytes and decoding must agree with the materialized data. Audit selectors
+and receipt versions still use the audit file-evidence contract. Use distinct
+identities for independent evidence, such as an expected population list or
+an archive whose bytes differ from the accepted observations. The pipeline
+retains the prior publication if a required stage, gate or validator fails.
 
 During scientific planning the service prepares document projections in private
 scratch space. The accepted lock, registry, source files and receipts remain
-read-only. Each output reports the same snapshot digest along with its own
+read-only. Keep these inputs and other declared source resources outside the
+publication directory and its `.previous` backup. A publication directory may
+share a parent with project inputs. Each output reports the same snapshot digest along with its own
 capabilities and the figures, source revision and usage it shares with the
 other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
-reads the exact resolved source bytes and figure PNGs in staging. Markdown pipe
+reads the exact resolved source bytes and figure PNGs in staging. Both HTML and
+DOCX can use ordinary authored Markdown raster images in the same build. A
+scientific Word release clears core comments inherited from its template. Markdown pipe
 tables retain native Word cells and their first row supplies column headers in
 HTML. Saved figure dimensions are used in Word when they fit the available
 layout area. Larger figures are scaled proportionally to fit. PDF reads that
 staged DOCX and reports its verified page count. Request DOCX and PDF together.
-An HTML release with numbered citations reads the citation map from its
-template-backed Markdown DOCX build. Author a figure or table label explicitly
-when the same printed label must also appear in HTML.
-Choose `auto`, `libreoffice` or `word` under `scientific-pdf.engine`. Native
+An HTML release with numbered citations reads the citation map and resolved
+style from its template-backed Markdown DOCX build. Both outputs group adjacent
+citation commands, sort their labels and collapse consecutive numbers into
+ranges. In a supplement with a citation base,
+`\mainref` uses inherited numbers where available, and `\cite` and `\citep` use
+the supplement's local numbers, including for keys also cited in the main
+text. Author a figure or table label explicitly when the same printed label
+must also appear in HTML.
+Choose `auto`, `libreoffice` or `word` under `scientific-pdf.engine`. The
+planner resolves `auto` to the installed LibreOffice renderer first, then
+Word. It pins the engine name, version and executable digest in the toolchain
+for each requested PDF. The producing stage rechecks this identity and
+records it alongside the source DOCX digest and measured page count. Native
 PDF requires the named render engine and `docforge[pdf]` for readback. Headless
 LibreOffice uses a temporary profile for each rendered document.
 

@@ -68,7 +68,11 @@ them. Paths in fenced examples remain literal.
 | `resources` | all | extra files or directories to pin (every file under a directory is pinned) |
 | `citations_from` | all | the dependency whose citation numbers this target reuses (see below) |
 
-`outputs` lists the formats to build (`docx` today).  `depends_on` orders the
+`outputs` lists the formats to build. The legacy adapters write `docx`.
+Projects that declare `policy.scientific` can also request `html` and
+native `pdf`. Request `docx` alongside `pdf` so the PDF renderer consumes
+the same staged Word document. See the [scientific workspace guide](workspace.md).
+`depends_on` orders the
 targets: requesting `si` also builds what it depends on, first.  A target that
 is built only as a dependency is built in the requested formats it declares.
 With no target named, every document of the spec is built, so every document
@@ -85,6 +89,8 @@ with no backend is a planning error naming the target and the format.
 | --- | --- | --- | --- |
 | `markdown-docx` | markdown | docx | `MarkdownDocxConfig` |
 | `tex-docx` | latex | docx | `TexDocxConfig` |
+| `scientific-html` | markdown, latex | html | `HtmlConfig`, with `policy.scientific` |
+| `scientific-pdf` | markdown, latex | pdf | `PdfConfig`, with `policy.scientific` and a native PDF renderer |
 
 The option names are the `dest` names of the `docforge md2docx` /
 `docforge tex2docx` arguments (`--font` is `font_family`, `--style` is
@@ -263,15 +269,15 @@ scratch space during the build.
 
 ## Adding a backend
 
-A sketch, where `HtmlConfig` (a frozen dataclass) and `build_html` are the
+A sketch, where `IndexConfig` (a frozen dataclass) and `build_index` are the
 new backend's own:
 
 ```python
 from docforge.compile import Backend, register_backend
 
 register_backend(Backend(
-    name="markdown-html", source_formats=("markdown",), output_format="html",
-    config_schema=HtmlConfig, build=build_html,
+    name="markdown-index", source_formats=("markdown",), output_format="index",
+    config_schema=IndexConfig, build=build_index,
     limitations=("no fidelity measurement",),
 ))
 ```
@@ -303,5 +309,5 @@ or as path-typed input options. Extra output files use the role
   process with the caller's file access.
 - Identical snapshots and configs mean identical inputs, not byte-identical
   outputs across renderer or library versions.
-- Only DOCX backends are registered here; HTML and PDF arrive through
-  `register_backend`.
+- Scientific HTML is a continuous projection. Native PDF pagination depends
+  on the installed engine recorded in the scientific build manifest.
