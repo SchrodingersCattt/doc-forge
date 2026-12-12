@@ -1,0 +1,87 @@
+# Scientific workspace compilation
+
+A pipeline can opt into the scientific build service by adding
+`policy.scientific` to its existing spec. Documents, source paths,
+dependencies and output formats still come from `documents`.
+Backend profiles and overrides still come from `policy.compile`.
+
+For example, this declaration builds a Markdown document from an accepted
+data lock, a saved figure, an argument graph and an audit policy.
+
+```json
+{
+  "schema": "docforge.pipeline.v1",
+  "documents": [
+    {"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]},
+     "outputs": ["docx", "html", "pdf"]}
+  ],
+  "policy": {
+    "compile": {"backends": {"scientific-pdf": {"engine": "libreoffice"}}},
+    "scientific": {
+      "registry": "docforge.data.json",
+      "lock": "docforge.data.lock.json",
+      "arguments": "docforge.arguments.json",
+      "audit": {"policy": "audit.json", "artifacts": "artifacts.json", "receipts": "audit/receipts"},
+      "targets": {
+        "main": {
+          "figures": {"trend": "figures/trend.json"},
+          "public_evidence": ["data:summary#/mean", "data:points", "figure:trend/curve"],
+          "required": ["reported-mean"]
+        }
+      }
+    }
+  }
+}
+```
+
+Registry and lock paths default to those shown. Omit the audit or argument
+entry when the project does not use it. Declare target-specific inspection
+permissions as exact versionless reference texts, including a selector when
+the document binds one. A selected value is read only after authorization.
+Figure rows are interactive when the caller authorizes the figure's declared
+data uses. Otherwise the HTML uses the exported raster image. Put any required
+occurrences and paths to exemption receipts in the corresponding target settings. See
+[Data binding](bindings.md), [Saved figures](figures.md), and [Audit obligations](audit-obligations.md).
+
+In Markdown, write `{{df reported-mean data:summary#/mean decimals=2}}`
+to display the locked mean. A figure appears where you write
+`![Observed points](docforge-figures/trend.png)`. The `docforge-figures/`
+paths are reserved for images generated in staging. TeX uses its native binding
+command and `\includegraphics{docforge-figures/trend.png}` inside a figure.
+A scientific target uses one canonical source. For a TeX supplement, declare
+its primary TeX file as its own document source. The local CLI resolves saved
+plots and raster assets. Python callers may pass explicit scene providers with
+`figure_providers` to `compile_targets` or `preview`, using the same provider
+objects as standalone figure export.
+
+```sh
+docforge preview main --workspace .
+docforge compile main --workspace . --strict
+```
+
+`preview` builds local HTML with draft diagnostics and leaves the publication and
+canonical inputs untouched. The JSON result gives the manifest location. Open
+the corresponding HTML file next to it. Use `docforge.compile.compile_targets`
+with the same declaration and a `BuildRequest` from Python. Strict compilation
+requires current bound evidence, a valid argument graph and satisfied audit
+requirements when declared. The pipeline retains the prior publication if a
+required stage, gate or validator fails.
+
+During scientific planning the service prepares document projections in private
+scratch space. The accepted lock, registry, source files and receipts remain
+read-only. Each output reports the same snapshot digest along with its own
+capabilities and the figures, source revision and usage it shares with the
+other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
+reads the resolved source and the figure PNGs in staging. PDF reads that staged
+DOCX and reports its verified page count. Request DOCX and PDF together.
+An HTML release with numbered citations reads the citation map from its
+template-backed Markdown DOCX build. Author a figure or table label explicitly
+when the same printed label must also appear in HTML.
+Choose `auto`, `libreoffice` or `word` under `scientific-pdf.engine`. Native
+PDF requires the named render engine and `docforge[pdf]` for readback. Headless
+LibreOffice uses a temporary profile for each rendered document.
+
+Incremental scientific compilation does not accept changes to documents,
+advance the lock or execute analysis. HTML uses a continuous layout. DOCX and
+its derived PDF use the pagination of the selected renderer. Native Word and
+LibreOffice can lay out the same DOCX differently.

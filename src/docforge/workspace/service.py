@@ -1,0 +1,526 @@
+"""Prepare one scientific projection per target and verify the release inputs."""
+
+from __future__ import annotations
+
+from base64 import b64encode
+from dataclasses import dataclass, replace
+from importlib.metadata import PackageNotFoundError, version
+from io import BytesIO
+from platform import python_version
+from pathlib import Path, PurePosixPath
+from posixpath import normpath
+from typing import TYPE_CHECKING, Any, Mapping
+
+from ..arguments import annotate_document, check_arguments, load_graph, to_usage_records
+from ..compile.config import MarkdownDocxConfig, TexDocxConfig
+from ..compile.inputs import implicit_files, materialized_inputs
+from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
+from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
+from ..obligations import FileEvidenceResolver, ReceiptStore, evaluate, gate_report, load_policy
+from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
+from ..pipeline.runner import Registry
+from ..semantic import BlockNode, SemanticDocument
+from .inputs import FilePin, WorkspaceInputs, verify_files
+from .policy import ScientificPolicy, TargetPolicy
+
+if TYPE_CHECKING:
+    from ..compile.planner import PlannedBuild
+    from ..compile.request import BuildRequest
+    from ..figures import FigureProvider
+
+FIGURE_DIRECTORY = "docforge-figures"
+VALIDATOR_KIND = "docforge.scientific.verify"
+
+
+@dataclass(frozen=True)
+class _StagedSourceResolver:
+    """Use the staged resource root with the original read-only data resolver."""
+
+    workspace: Path
+    data: DataResolver
+
+    def resolve(self, ref: ResourceRef) -> ResolvedDatum:
+        return self.data.resolve(ref)
+
+    @property
+    def conversions(self):
+        return self.data.conversions
+
+
+@dataclass(frozen=True)
+class Asset:
+    path: str
+    payload: bytes
+
+
+@dataclass(frozen=True)
+class FigureProjection:
+    ref: str
+    payload: bytes | None
+    receipt: Mapping[str, Any]
+    capabilities: Mapping[str, Any]
+    usage: tuple[Mapping[str, Any], ...]
+    fragment: str | bytes
+    inspection: Mapping[str, Any]
+    panels: frozenset[str]
+    datasets: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DocumentProjection:
+    id: str
+    source: str
+    text: str
+    revision: str
+    document: SemanticDocument
+    assets: tuple[Asset, ...]
+    fragments: Mapping[str, str | bytes]
+    inspection: Mapping[str, Any]
+    figures: tuple[FigureProjection, ...]
+    usage: tuple[Mapping[str, Any], ...]
+    citation_format: str = "bracket"
+
+    @property
+    def digest(self) -> str:
+        return digest_json({
+            "source_revision": self.revision, "resolved_source": digest_bytes(self.text.encode("utf-8")),
+            "document": self.document.semantic_hash(),
+            "assets": {asset.path: digest_bytes(asset.payload) for asset in self.assets},
+            "figures": {figure.ref: figure.receipt.get("digest") for figure in self.figures},
+            "fragments": {key: digest_bytes(value.encode("utf-8") if isinstance(value, str) else value)
+                          for key, value in self.fragments.items()},
+            "inspection": self.inspection, "usage": list(self.usage), "citation_format": self.citation_format,
+        })
+
+
+@dataclass(frozen=True)
+class WorkspacePlan:
+    files: tuple[FilePin, ...]
+    targets: Mapping[str, DocumentProjection]
+    diagnostics: tuple[Diagnostic, ...]
+    audit: Mapping[str, Any]
+    draft: bool
+    policy_digest: str
+    toolchain: Mapping[str, str]
+
+    @property
+    def pins(self) -> tuple[InputPin, ...]:
+        return (
+            InputPin("scientific-policy", "effective", self.policy_digest),
+            InputPin("toolchain", "scientific", digest_json(self.toolchain)),
+            *(item.snapshot_pin() for item in self.files),
+            *(InputPin("scientific-projection", id, target.digest) for id, target in self.targets.items()),
+        )
+
+    def verify(self, root: Path) -> tuple[Diagnostic, ...]:
+        return verify_files(root, self.files)
+
+    def configure_pipeline(self, pipeline: PipelineSpec, builds: tuple[PlannedBuild, ...]) -> PipelineSpec:
+        documents = {build.target: build for build in builds if build.output_format == "docx"}
+        stages = {build.stage_id: build for build in builds if build.output_format in {"html", "pdf"}}
+        ordered = []
+        for stage in pipeline.stages:
+            if stage.id in stages:
+                build = stages[stage.id]
+                target = build.target
+                docx = documents.get(target)
+                consumed = ""
+                if build.output_format == "pdf":
+                    if docx is None:
+                        raise ValueError(f"scientific PDF target {target!r} also requires its DOCX output in this request")
+                    consumed = docx.artifact_id
+                elif any(ref.kind == "citation" for ref in self.targets[target].document.references):
+                    if docx is not None and docx.writes_citations:
+                        consumed = docx.citations_artifact_id
+                    elif not self.draft:
+                        raise ValueError(f"scientific HTML citations for {target!r} need a template-backed Markdown DOCX in this request")
+                if consumed and docx is not None:
+                    stage = replace(stage, depends_on=(*stage.depends_on, docx.stage_id), consumes=(*stage.consumes, consumed))
+            ordered.append(stage)
+        if any(VALIDATOR_KIND in (item.id, item.kind) for item in (*pipeline.gates, *pipeline.validators)):
+            raise ValueError(f"{VALIDATOR_KIND!r} is reserved for scientific publication verification")
+        return replace(pipeline, stages=tuple(ordered), validators=(*pipeline.validators, GateSpec(VALIDATOR_KIND, VALIDATOR_KIND)))
+
+    def register_validation(self, registry: Registry) -> None:
+        def validate(context: StageContext) -> ValidationReport:
+            diagnostics = (*self.diagnostics, *self.verify(context.source_root))
+            status = "fail" if any(item.severity == "error" for item in diagnostics) else "warn" if diagnostics else "pass"
+            return ValidationReport(status, diagnostics)
+
+        registry.register_validator(VALIDATOR_KIND, validate)
+
+    def materialize(self, target: str, root: Path) -> DocumentProjection:
+        projection = self.targets[target]
+        confined_path(root, projection.source, allow_missing=False).write_text(projection.text, encoding="utf-8")
+        for asset in projection.assets:
+            path = confined_path(root, asset.path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(asset.payload)
+        return projection
+
+    def stage_provenance(self, target: str) -> dict[str, Any]:
+        projection = self.targets[target]
+        return {
+            "source_revision": projection.revision,
+            "resolved_source": digest_bytes(projection.text.encode("utf-8")),
+            "figures": [{"ref": figure.ref, "png": digest_bytes(figure.payload) if figure.payload is not None else None,
+                         "receipt": figure.receipt,
+                         "capabilities": figure.capabilities} for figure in projection.figures],
+            "usage": list(projection.usage),
+            "audit": dict(self.audit),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "targets": {id: self.stage_provenance(id) for id in self.targets},
+            "toolchain": dict(self.toolchain),
+            "diagnostics": [item.to_dict() for item in self.diagnostics],
+        }
+
+
+def _asset_path(source: str, id: str, *, tex: bool) -> tuple[str, ...]:
+    parent = PurePosixPath(source).parent
+    path = PurePosixPath(FIGURE_DIRECTORY, id + ".png")
+    regular = (parent / path).as_posix()
+    return (regular, (parent / "figures" / path).as_posix()) if tex else (regular,)
+
+
+def _figure(
+    inputs: WorkspaceInputs, id: str, path: str, lock: Any, providers: Mapping[str, FigureProvider] | None,
+) -> FigureProjection:
+    from ..figures import inspect_figure, load_figure, render_figure, resolve_figure
+
+    inputs.add(f"figure-spec.{id}", path)
+    spec = load_figure(confined_path(inputs.root, path, allow_missing=False))
+    for panel in spec.panels:
+        if panel.dataset:
+            inputs.data(parse_ref(panel.dataset).id)
+        if panel.path:
+            inputs.add(f"figure-asset.{id}.{panel.id}", panel.path)
+        for name, relative in panel.inputs.items():
+            inputs.add(f"figure-scene.{id}.{panel.id}.{name}", relative)
+    resolved = resolve_figure(spec, workspace=inputs.root, lock=lock, registry=inputs.registry, providers=providers)
+    ref = parse_ref(resolved.ref)
+    if ref.id != id:
+        raise ValueError(f"declared figure {id!r} resolves to {ref.id!r}")
+    usage = tuple(record.to_dict() for record in resolved.usage.records)
+    datasets = tuple(panel.dataset for panel in spec.panels if panel.dataset)
+    view = inspect_figure(resolved)
+    rendered = render_figure(resolved, format="png")
+    payload = rendered.payload
+    if digest_bytes(payload) != rendered.digest:
+        raise ValueError(f"figure {id!r} returned PNG bytes that do not match its render digest")
+    panels = frozenset(
+        selected.part for key in view.inspection.get("resources", {})
+        if (selected := parse_ref(key)).kind == "figure" and selected.id == id and selected.part
+    )
+    versioned = str(ref.with_version(resolved.version))
+    return FigureProjection(
+        versioned, payload, {"kind": rendered.receipt.kind, "digest": rendered.receipt.digest},
+        rendered.capabilities.to_dict(), usage, view.fragment, view.inspection, panels, datasets,
+    )
+
+
+def _merge_inspection(base: dict[str, Any], addition: Mapping[str, Any]) -> None:
+    for name in ("resources", "occurrences", "relations"):
+        base.setdefault(name, {}).update(addition.get(name, {}))
+
+
+def _raster_fragment(payload: bytes) -> str:
+    from PIL import Image
+
+    with Image.open(BytesIO(payload)) as raster:
+        width, height = raster.size
+    uri = "data:image/png;base64," + b64encode(payload).decode("ascii")
+    return (
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Saved figure">'
+        f'<image width="{width}" height="{height}" href="{uri}"></image></svg>'
+    )
+
+
+def _annotate_figures(
+    document: SemanticDocument, figures: Mapping[str, FigureProjection], policy: TargetPolicy,
+    declared_paths: Mapping[str, str], source: str,
+) -> tuple[SemanticDocument, dict[str, Any], dict[str, str | bytes], tuple[FigureProjection, ...]]:
+    metadata: dict[str, Any] = {"resources": {}}
+    fragments = {}
+    used = {}
+
+    def visit(block: BlockNode) -> BlockNode:
+        children = tuple(visit(child) for child in block.children)
+        if block.kind != "figure":
+            return replace(block, children=children) if children != block.children else block
+        path = PurePosixPath((block.attr("path") or declared_paths.get(block.id, "")).replace("\\", "/"))
+        parent = PurePosixPath(source).parent
+        if path.parent.name != FIGURE_DIRECTORY:
+            authored_path = block.attr("path")
+            if not authored_path:
+                return block
+            relative = portable_path(normpath((parent / PurePosixPath(authored_path.replace("\\", "/"))).as_posix()))
+            return replace(block, attrs=tuple({**dict(block.attrs), "path": relative}.items()))
+        id = path.stem
+        if id not in figures:
+            raise ValueError(f"source refers to undeclared figure {id!r}")
+        figure = figures[id]
+        used[id] = figure
+        if figure.payload is None:
+            metadata["resources"][figure.ref] = {"state": "unavailable"}
+            fragments[figure.ref] = "<p>Figure unavailable for the accepted data lock.</p>"
+            attrs = {**dict(block.attrs), "df-ref": figure.ref, "df-state": "unavailable", "path": ""}
+            return replace(block, attrs=tuple(attrs.items()))
+        authorizes_data = all(policy.permits(parse_ref(text)) for text in figure.datasets)
+        metadata["resources"][figure.ref] = {"state": "current", "version": parse_ref(figure.ref).version}
+        raster_path = (parent / FIGURE_DIRECTORY / f"{id}.png").as_posix()
+        if authorizes_data:
+            fragments[figure.ref] = figure.fragment
+            _merge_inspection(metadata, figure.inspection)
+        else:
+            fragments[figure.ref] = _raster_fragment(figure.payload)
+        return replace(block, attrs=tuple({**dict(block.attrs), "df-ref": figure.ref, "path": raster_path}.items()))
+
+    projected = replace(document, blocks=tuple(visit(block) for block in document.blocks))
+    return projected, metadata, fragments, tuple(used.values())
+
+
+def _source(build: PlannedBuild) -> str:
+    if build.source.format == "markdown":
+        if len(build.source.inputs) != 1:
+            raise ValueError(f"scientific target {build.target!r} needs one canonical Markdown source")
+        return build.source.inputs[0]
+    if isinstance(build.config.value, TexDocxConfig) and build.config.value.target == "si":
+        raise ValueError(f"scientific TeX target {build.target!r} must name its own primary file as source.main")
+    assert build.source.main is not None
+    return build.source.main
+
+
+def _prepare_document(
+    inputs: WorkspaceInputs, build: PlannedBuild, policy: TargetPolicy, resolver: DataResolver,
+    shared_figures: Mapping[str, FigureProjection],
+) -> tuple[DocumentProjection, tuple[Diagnostic, ...]]:
+    from ..bindings import read_bound_source
+
+    source = _source(build)
+    if isinstance(build.config.value, MarkdownDocxConfig) and build.config.value.keep_comments:
+        raise ValueError(f"scientific target {build.target!r} requires keep_comments=false for clean publication")
+    figures = {id: shared_figures[id] for id in policy.figures}
+    staged = []
+    for id, figure in figures.items():
+        if figure.payload is None:
+            continue
+        for path in _asset_path(source, id, tex=build.source.format == "latex"):
+            if confined_path(inputs.root, path).exists():
+                raise ValueError(f"scientific figure {id!r} would replace an existing source asset")
+            inputs.add(f"figure-slot.{build.target}.{id}.{len(staged)}", path)
+            staged.append(Asset(path, figure.payload))
+    # Preview-only targets have no legacy parser stage to discover ordinary images.
+    if build.source.format == "markdown":
+        config = build.config.value if isinstance(build.config.value, MarkdownDocxConfig) else MarkdownDocxConfig()
+        pinned = {pin.path for pin in build.pins}
+        for index, path in enumerate(implicit_files(inputs.root, "markdown-docx", build.source, config)):
+            if path not in pinned:
+                inputs.add(f"source-asset.{build.target}.{index}", path)
+                staged.append(Asset(path, confined_path(inputs.root, path, allow_missing=False).read_bytes()))
+
+    def authorize(ref: ResourceRef) -> bool:
+        allowed = policy.permits(ref)
+        if allowed and ref.kind == "data":
+            inputs.data(ref.id)
+        return allowed
+
+    exemptions = []
+    for index, path in enumerate(policy.exemptions):
+        inputs.add(f"binding-exemption.{build.target}.{index}", path)
+        exemptions.append(read_receipt(inputs.root, path))
+    declared_paths = {}
+    with materialized_inputs(inputs.root, build.pins) as scratch:
+        for asset in staged:
+            output = confined_path(scratch, asset.path)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(asset.payload)
+        staged_source = confined_path(scratch, source, allow_missing=False)
+        result = read_bound_source(
+            staged_source, document_id=build.target,
+            resolver=_StagedSourceResolver(scratch, resolver), strict=resolver.mode == "pinned", required=policy.required,
+            exemptions=exemptions, authorize=authorize,
+        )
+
+        if build.source.format == "markdown" and any(figure.payload is None for figure in figures.values()):
+            from ..markdown.launcher import parse_markdown
+
+            parsed_images = [block.path for block in parse_markdown(staged_source) if block.kind == "image"]
+            semantic_images = [block.id for block in result.document.walk() if block.kind == "figure"]
+            if len(parsed_images) == len(semantic_images):
+                declared_paths.update(zip(semantic_images, parsed_images))
+
+    document, figure_metadata, fragments, used = _annotate_figures(result.document, figures, policy, declared_paths, source)
+    unavailable = {id + ".png" for id, item in figures.items() if item.payload is None}
+    findings = tuple(
+        item for item in result.diagnostics
+        if item.code != "resource.missing" or item.details.get("name") not in unavailable
+    )
+    metadata: dict[str, Any] = {}
+    _merge_inspection(metadata, result.inspection)
+    _merge_inspection(metadata, figure_metadata)
+    usage = (
+        *result.usage,
+        *(entry for figure in used if all(policy.permits(parse_ref(text)) for text in figure.datasets)
+          for entry in figure.usage),
+    )
+    return (
+        DocumentProjection(build.target, source, result.resolved_source, result.source_revision, document,
+                           tuple(staged), fragments, metadata, used, usage,
+                           getattr(build.config.value, "citation_format", "bracket")),
+        findings,
+    )
+
+
+def _arguments(
+    inputs: WorkspaceInputs, targets: dict[str, DocumentProjection], path: str, resolver: DataResolver, strict: bool,
+    settings: ScientificPolicy,
+) -> tuple[Diagnostic, ...]:
+    inputs.add("argument-graph", path)
+    graph = load_graph(inputs.root, path)
+    figures = {parse_ref(figure.ref).id: figure for project in targets.values() for figure in project.figures}
+    versions = {}
+    for claim in graph.claims:
+        if claim.review is not None:
+            inputs.add(f"argument-review.{claim.id}", claim.review.path)
+        for evidence in claim.evidence:
+            ref = parse_ref(evidence.ref)
+            if ref.kind == "data":
+                inputs.data(ref.id)
+                try:
+                    artifact = inputs.registry.get(ref.id)
+                    datum = resolver.resolve_table(ref) if artifact.format == "table" and not ref.selector else resolver.resolve(ref)
+                except DataError:
+                    continue
+                versions[evidence.ref] = datum.version
+            if ref.kind == "figure" and not ref.selector and (figure := figures.get(ref.id)) is not None:
+                if figure.payload is not None and (not ref.part or ref.part in figure.panels):
+                    versions[evidence.ref] = parse_ref(figure.ref).version
+    report = check_arguments(
+        graph, documents={id: target.document for id, target in targets.items()}, evidence_versions=versions,
+        receipts_root=inputs.root, strict=strict,
+    )
+    usage = tuple(to_usage_records(graph))
+    for id, project in list(targets.items()):
+        document, meta = annotate_document(
+            project.document, id, graph, evidence_versions=versions, receipts_root=inputs.root,
+        )
+        visible = {f"claim:{claim.id}" for claim in graph.claims if any(anchor.document == id for anchor in claim.anchors)}
+        visible.update(f"relation:{relation.id}" for relation in graph.relations
+                       if relation.anchor is not None and relation.anchor.document == id)
+        policy = settings.targets.get(id, TargetPolicy())
+        metadata = {name: dict(items) for name, items in project.inspection.items()}
+        resources = metadata.setdefault("resources", {})
+        for ref in sorted(visible):
+            entry = dict(meta["resources"][ref])
+            entry.pop("note", None)
+            if "anchors" in entry:
+                entry["anchors"] = [anchor for anchor in entry["anchors"] if anchor["document"] == id]
+            if "evidence" in entry:
+                entry["evidence"] = [item for item in entry["evidence"] if policy.permits(parse_ref(item["ref"]))]
+            resources[ref] = entry
+        visible_usage = ({**record, "uses": [ref for ref in record["uses"] if policy.permits(parse_ref(ref))]}
+                         for record in usage if record["consumer"] in visible)
+        targets[id] = replace(project, document=document, inspection=metadata,
+                              usage=(*project.usage, *(record for record in visible_usage if record["uses"])))
+    return report.diagnostics
+
+
+def _audit(inputs: WorkspaceInputs, policy: ScientificPolicy, strict: bool) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
+    if policy.audit is None:
+        return {"status": "undeclared"}, ()
+    definition = policy.audit
+    inputs.add("audit-policy", definition.policy)
+    inputs.add("audit-artifact-map", definition.artifacts)
+    inputs.add("audit-receipts", definition.receipts, directory=True)
+    rules = load_policy(confined_path(inputs.root, definition.policy, allow_missing=False))
+    files = {}
+
+    class TrackingResolver(FileEvidenceResolver):
+        def digest(self, ref: ResourceRef) -> str:
+            key = str(parse_ref(ref).unpinned().without_selector())
+            if key in files:
+                index, path = files[key]
+                inputs.add(f"audit-resource.{index}", path)
+            return super().digest(ref)
+
+    resolver = TrackingResolver.from_file(
+        inputs.root, confined_path(inputs.root, definition.artifacts, allow_missing=False),
+    )
+    files.update((entry.ref, (index, entry.path)) for index, entry in enumerate(resolver.entries()))
+    state = evaluate(rules, resolver, ReceiptStore(inputs.root, definition.receipts))
+    report = gate_report(rules, state, mode="strict" if strict else "draft")
+    diagnostics = tuple(
+        Diagnostic(item.severity, item.code,
+                   f"scientific audit reported {item.code}; run docforge obligations plan for the affected requirement",
+                   details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
+        for item in report.diagnostics if item.severity in {"error", "warning"}
+    )
+    return {"status": report.status, "policy": rules.id, "policy_digest": rules.digest, "counts": state.counts()}, diagnostics
+
+
+def _toolchain() -> dict[str, str]:
+    packages = {"python": python_version()}
+    for name in ("docforge", "python-docx", "lxml", "Pillow", "matplotlib", "PyMuPDF"):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError:
+            continue
+    return packages
+
+
+def prepare_workspace(
+    root: Path, spec: PipelineSpec, builds: tuple[PlannedBuild, ...], request: BuildRequest,
+    *, figure_providers: Mapping[str, FigureProvider] | None = None,
+) -> WorkspacePlan:
+    settings = ScientificPolicy.from_spec(spec)
+    inputs = WorkspaceInputs(root, DataRegistry())
+    inputs.add("data-registry", settings.registry)
+    inputs.add("data-lock", settings.lock)
+    inputs.registry = load_registry(root, settings.registry)
+    lock = load_lock(root, settings.lock)
+    strict = spec.release.warnings_as_errors or request.strict
+    resolver = DataResolver(root, inputs.registry, lock, mode="pinned" if strict else "draft")
+    projections = {}
+    chosen = {item.target: item for item in builds}
+    chosen.update((item.target, item) for item in builds if item.output_format == "docx")
+    diagnostics = []
+    for item in builds:
+        for pin in item.pins:
+            if pin.path:
+                inputs.add(f"compile-{pin.role}.{pin.id}", pin.path)
+    figure_paths = {}
+    for target in chosen:
+        for id, path in settings.targets.get(target, TargetPolicy()).figures.items():
+            if figure_paths.setdefault(id, path) != path:
+                raise ValueError(f"figure {id!r} names two saved specs in one compilation")
+    shared_figures = {}
+    for id, path in figure_paths.items():
+        try:
+            shared_figures[id] = _figure(inputs, id, path, lock, figure_providers)
+        except DataError as exc:
+            if strict or request.publish:
+                raise
+            shared_figures[id] = FigureProjection(f"figure:{id}", None, {}, {}, (), "", {}, frozenset(), ())
+            diagnostics.append(Diagnostic(
+                "warning", "workspace.figure_unavailable",
+                f"figure {id!r} could not resolve its locked data; the draft retains its caption",
+                details={"figure": id, "reason": exc.code},
+            ))
+    for target, item in chosen.items():
+        projection, findings = _prepare_document(
+            inputs, item, settings.targets.get(target, TargetPolicy()), resolver, shared_figures,
+        )
+        projections[target] = projection
+        diagnostics.extend(findings)
+    if settings.arguments:
+        diagnostics.extend(_arguments(inputs, projections, settings.arguments, resolver, strict, settings))
+    audit, findings = _audit(inputs, settings, strict)
+    diagnostics.extend(findings)
+    diagnostics.extend(inputs.verify())
+    return WorkspacePlan(
+        tuple(inputs.files.values()), projections, tuple(diagnostics), audit, not strict and not request.publish,
+        digest_json(spec.policy["scientific"]), _toolchain(),
+    )

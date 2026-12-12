@@ -17,7 +17,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 from ..contracts import digest_file, validate_id
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
@@ -29,6 +29,10 @@ from .planner import STAGE_KIND, BuildPlan, PlannedBuild, _resource_files, plan_
 from .request import BuildRequest
 from .source import PlanningError
 from .spec import read_spec_file
+
+
+if TYPE_CHECKING:
+    from ..figures import FigureProvider
 
 
 SPEC_FILE_NAMES = ("docforge.pipeline.json", "docforge.pipeline.yaml", "docforge.pipeline.yml")
@@ -202,7 +206,14 @@ class CompileStage:
     def run(self, context: StageContext) -> StageResult:
         build = self.plan.build(context.stage.id)
         root = context.source_root
+        scientific = self.plan.scientific
+        if scientific is not None and any(item.severity == "error" for item in scientific.diagnostics):
+            return StageResult(status="fail", diagnostics=(Diagnostic(
+                "error", "workspace.release_blocked", "scientific checks failed before document rendering",
+            ),))
         changed = [*_check_spec(root, self.plan), *_changed_inputs(root, build)]
+        if scientific is not None:
+            changed.extend(scientific.verify(root))
         if changed:
             return StageResult(status="fail", diagnostics=tuple(changed))
         changed = _check_resource_sets(root, build)
@@ -233,7 +244,16 @@ class CompileStage:
             with materialized_inputs(root, build.pins) as render_root:
                 # Validate the copied source itself before the legacy reader can open dependencies.
                 implicit_files(render_root, build.backend, build.source, build.config.value)
-                render_context = replace(build_context, workspace=render_root, stage=replace(context, source_root=render_root))
+                projection = None
+                if scientific is not None:
+                    projection = scientific.materialize(build.target, render_root)
+                    if projection.digest != self.plan.snapshot.get("scientific-projection", build.target).digest:
+                        raise PlanningError("scientific projection changed after planning")
+                    implicit_files(render_root, build.backend, build.source, build.config.value)
+                render_context = replace(
+                    build_context, workspace=render_root, stage=replace(context, source_root=render_root),
+                    projection=projection,
+                )
                 result = backend.build(render_context)
         except Exception as exc:  # noqa: BLE001 - reported as a diagnostic naming the target
             return StageResult(status="fail", diagnostics=(Diagnostic(
@@ -259,6 +279,7 @@ class CompileStage:
                 "capabilities": result.capabilities.to_dict(),
                 "limitations": list(backend.limitations),
                 "backend_provenance": dict(result.provenance),
+                **({"scientific": scientific.stage_provenance(build.target)} if scientific is not None else {}),
             },
         }
         return StageResult(
@@ -282,6 +303,8 @@ def _registry(plan: BuildPlan, consumer: Registry | None) -> Registry:
     if STAGE_KIND in registry.stages:
         raise ValueError(f"the consumer registry already registers stage kind {STAGE_KIND!r}; it is reserved for compile")
     registry.register_stage(STAGE_KIND, CompileStage(plan))
+    if plan.scientific is not None:
+        plan.scientific.register_validation(registry)
     return registry
 
 
@@ -310,7 +333,7 @@ def run_plan(
     pipeline = deepcopy(plan.pipeline)
     if pipeline != plan._planned_pipeline:
         raise PlanningError("the executable pipeline declaration changed after planning; create a new plan")
-    runner = PipelineRunner(_registry(plan, registry))
+    runner = PipelineRunner(_registry(plan, registry), toolchain=plan.scientific.toolchain if plan.scientific else None)
     result = runner.run(
         pipeline,
         Path(workspace),
@@ -329,6 +352,7 @@ def compile_targets(
     output_dir: Path | str | None = None,
     registry: Registry | None = None,
     run_id: str | None = None,
+    figure_providers: Mapping[str, FigureProvider] | None = None,
 ) -> BuildResult:
     """Plan *request* against *spec* and run it; see ``plan_build`` and ``run_plan``.
 
@@ -337,7 +361,7 @@ def compile_targets(
     the previous publication in ``output_dir`` is then left as it was.
     """
 
-    plan = plan_build(spec, request, workspace=workspace)
+    plan = plan_build(spec, request, workspace=workspace, figure_providers=figure_providers)
     return run_plan(plan, workspace, output_dir=output_dir, registry=registry, run_id=run_id)
 
 
