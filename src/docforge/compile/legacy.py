@@ -8,7 +8,9 @@ produces from the same options.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -80,13 +82,15 @@ def build_markdown_docx(context: BuildContext) -> BackendResult:
     artifacts = [context.output_artifact(DOCX_MEDIA_TYPE)]
     provenance: dict[str, Any] = {"renderer": "md2docx-template" if config.template is not None else "md2docx-standalone"}
     if config.template is None:
-        run_md2docx(namespace, echo=False)
+        with contextlib.redirect_stdout(sys.stderr):
+            run_md2docx(namespace, echo=False)
     else:
         with tempfile.TemporaryDirectory(prefix="docforge-compile-") as scratch:
             namespace.sidecar_dir = Path(scratch)
             if context.citation_base is not None:
                 namespace.citation_base = context.citation_base
-            run_md2docx(namespace, echo=False)
+            with contextlib.redirect_stdout(sys.stderr):
+                run_md2docx(namespace, echo=False)
             sidecar = Path(scratch) / context.output.with_suffix(".manifest.json").name
             assembly = json.loads(sidecar.read_text(encoding="utf-8"))
         provenance["assembly_verification"] = assembly["verification"]
@@ -106,7 +110,10 @@ def build_tex_docx(context: BuildContext) -> BackendResult:
 
     config: TexDocxConfig = context.config
     namespace = config.to_namespace(str(context.source.main), context.output, root=context.workspace)
-    run_tex2docx(namespace, echo=False)
+    # The TeX converter prints a progress line; keep standard output free
+    # for the caller (``docforge compile`` prints JSON there).
+    with contextlib.redirect_stdout(sys.stderr):
+        run_tex2docx(namespace, echo=False)
     return BackendResult(
         (context.output_artifact(DOCX_MEDIA_TYPE),),
         CapabilityReport(context.backend, (Capability("render.docx", "supported"),)),

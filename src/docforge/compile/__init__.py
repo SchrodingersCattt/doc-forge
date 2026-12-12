@@ -28,12 +28,15 @@ from .config import (
 from .planner import PLAN_SCHEMA, STAGE_KIND, BuildPlan, PlannedBuild, plan_build
 from .profile import CompileProfile, CompileSettings
 from .request import BuildRequest
+from .service import SPEC_FILE_NAMES, BuildResult, CompileStage, compile_targets, load_spec, run_plan
 from .source import SOURCE_FORMATS, DocumentSource, PlanningError
 
 __all__ = [
-    "MARKDOWN_DOCX_INVOCATION_ARGUMENTS", "PLAN_SCHEMA", "SOURCE_FORMATS", "STAGE_KIND",
+    "MARKDOWN_DOCX_INVOCATION_ARGUMENTS", "PLAN_SCHEMA", "SOURCE_FORMATS", "SPEC_FILE_NAMES", "STAGE_KIND",
     "TEX_DOCX_INVOCATION_ARGUMENTS",
-    "Backend", "BackendResult", "BuildContext", "BuildPlan", "BuildRequest", "CompileProfile", "CompileSettings",
-    "DocumentSource", "MarkdownDocxConfig", "PlannedBuild", "PlanningError", "TexDocxConfig",
-    "backend_for", "get_backend", "plan_build", "register_backend", "registered_backends", "unregister_backend",
+    "Backend", "BackendResult", "BuildContext", "BuildPlan", "BuildRequest", "BuildResult", "CompileProfile",
+    "CompileSettings", "CompileStage", "DocumentSource", "MarkdownDocxConfig", "PlannedBuild", "PlanningError",
+    "TexDocxConfig",
+    "backend_for", "compile_targets", "get_backend", "load_spec", "plan_build", "register_backend",
+    "registered_backends", "run_plan", "unregister_backend",
 ]

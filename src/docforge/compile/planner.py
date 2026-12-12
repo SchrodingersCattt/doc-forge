@@ -250,6 +250,14 @@ def _check_declared_values(settings: CompileSettings) -> None:
     """Refuse option values for a backend that is not registered or an option it does not have."""
 
     names = [backend.name for backend in registered_backends()]
+    if settings.permitted_overrides is not None:
+        known = {option for name in names for option in get_backend(name).option_names()}
+        stray = sorted(set(settings.permitted_overrides) - known)
+        if stray:
+            raise PlanningError(
+                f"policy.compile.permitted_overrides names {', '.join(stray)}, which is not an option of any "
+                "registered backend"
+            )
     scopes = [("policy.compile", settings.common)]
     scopes.extend((f"policy.compile.profiles.{name}", profile) for name, profile in settings.profiles.items())
     for scope, profile in scopes:
