@@ -44,7 +44,7 @@ from ..semantic import BlockNode, InlineNode, SemanticDocument
 from .assets import BASE_CSS, INSPECTOR_JS, THEME_CSS
 from .markup import SVG, Element, el, serialize_document
 from .metadata import SECTION_OCCURRENCES, build_metadata, metadata_entries, resolve_state, stated_states
-from .sanitize import check_image_path, check_link, sanitize_fragment, script_json
+from .sanitize import check_image_path, check_link, css_external_reference, sanitize_fragment, script_json
 
 
 # Attribute names on semantic nodes.  The binding and argument packages mark
@@ -964,6 +964,9 @@ def _assemble(page: _Page, content: Element, *, title: str, language: str, theme
     if theme is not None and not isinstance(theme, str):
         raise ValueError(f"theme must be CSS text, got {type(theme).__name__}")
     style = BASE_CSS + (THEME_CSS if theme is None else theme)
+    external = css_external_reference(style)
+    if external:
+        raise ValueError(f"theme CSS cannot be inlined: it may load a resource ({external[:60]!r}); a page loads nothing")
     try:
         style_element = el("style", None, style)
         serialize_document(el("html", None, style_element))

@@ -11,6 +11,7 @@ state a handle may show.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping, Sequence
 
 from ..contracts import (
@@ -51,8 +52,8 @@ def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "
     mappings; a ``resources`` key is not ``ResourceRef`` text, a ``relations``
     key is not a ``relation:`` reference or an ``occurrences`` key is not
     ``OccurrenceId`` text; an entry's ``state`` is not one of ``STATES``;
-    ``snapshot`` is not a digest; or any string (value or key) starts like an
-    absolute path or is a ``file:`` URL.
+    ``snapshot`` is not a digest; or any string (value or key) is or contains
+    a machine path (``is_path_text``).
     """
 
     if inspection is None:
@@ -69,7 +70,7 @@ def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "
         shown = ", ".join(problems[:_MAX_REPORTED_PATHS])
         more = f" and {len(problems) - _MAX_REPORTED_PATHS} more" if len(problems) > _MAX_REPORTED_PATHS else ""
         raise ValueError(
-            f"inspection metadata holds an absolute path or file: URL at {shown}{more}; "
+            f"inspection metadata holds an absolute path or file: URL (or text containing one) at {shown}{more}; "
             "store a workspace-relative path, and keep a selector inside its reference text"
         )
     snapshot = data.pop("snapshot", None)
@@ -112,8 +113,28 @@ def _check_entry(section: str, key: str, entry: Any) -> None:
         )
 
 
-def _is_path(text: str) -> bool:
-    return is_absolute_path(text) or text[:5].lower() == "file:"
+# A machine path inside a longer string: a drive path, a UNC share, a home
+# directory, a file: URL, or a POSIX path under a common system or user root.
+# A POSIX path under any other root inside a sentence is not recognized.
+_EMBEDDED_PATH = re.compile(
+    r"(?:^|[\s\"'(\[<=,;])(?:[A-Za-z]:[\\/]|\\\\[^\s\\]|~[\\/]"
+    r"|/(?:home|Users|usr|etc|var|tmp|mnt|opt|root|private|Volumes|srv|media|run)/)"
+    r"|\bfile:[\\/]",
+    re.IGNORECASE,
+)
+
+
+def is_path_text(text: str) -> bool:
+    """Whether *text* is, or contains, something that looks like a machine path.
+
+    True when the whole string starts like an absolute path
+    (``docforge.contracts.is_absolute_path``), starts with ``file:``, or
+    contains a drive path, UNC share, ``~/`` path, ``file:/`` URL, or a POSIX
+    path under a common root (``/home/``, ``/Users/``, ``/tmp/``, ...) after
+    white space or punctuation.
+    """
+
+    return is_absolute_path(text) or text[:5].lower() == "file:" or _EMBEDDED_PATH.search(text) is not None
 
 
 def _path_locations(value: Any, path: str) -> list[str]:
@@ -121,11 +142,11 @@ def _path_locations(value: Any, path: str) -> list[str]:
 
     found: list[str] = []
     if isinstance(value, str):
-        if _is_path(value):
+        if is_path_text(value):
             found.append(path)
     elif isinstance(value, dict):
         for key, item in value.items():
-            if _is_path(key):
+            if is_path_text(key):
                 found.append(f"{path} (key)")
             found.extend(_path_locations(item, f"{path}.{key}"))
     elif isinstance(value, list):
@@ -135,11 +156,7 @@ def _path_locations(value: Any, path: str) -> list[str]:
 
 
 def absolute_path_problems(value: Any) -> tuple[str, ...]:
-    """The JSON paths in *value* that hold an absolute path or a ``file:`` URL.
-
-    This is the prefix test of ``docforge.contracts.is_absolute_path`` plus
-    ``file:`` URLs.  A path inside a longer sentence is not detected.
-    """
+    """The JSON paths in *value* whose string (value or key) passes ``is_path_text``."""
 
     return tuple(_path_locations(value, "$"))
 
@@ -197,6 +214,6 @@ def resolve_state(declared: str, stated: Sequence[str], *, has_entry: bool) -> t
 
 
 __all__ = [
-    "METADATA_SECTIONS", "RESERVED_KEYS", "absolute_path_problems", "build_metadata", "metadata_entries",
-    "resolve_state", "stated_states",
+    "METADATA_SECTIONS", "RESERVED_KEYS", "absolute_path_problems", "build_metadata", "is_path_text",
+    "metadata_entries", "resolve_state", "stated_states",
 ]

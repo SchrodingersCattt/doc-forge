@@ -88,6 +88,30 @@ def check_image_path(value: str) -> UrlDecision:
     return UrlDecision(quote("/".join(segments), safe="/"))
 
 
+_CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE | re.DOTALL)
+_CSS_IMPORT = re.compile(r"@import|image-set\(|src\(", re.IGNORECASE)
+
+
+def css_external_reference(css: str) -> str:
+    """Return the first thing in a style sheet that could load a resource, or ``""``.
+
+    ``@import``, ``image-set(``, ``src(`` and every ``url(...)`` whose target
+    is not a ``#fragment`` or a PNG/JPEG ``data:`` URL count.  CSS escapes
+    (a backslash) are refused as a whole, since they can spell any of these.
+    """
+
+    if "\\" in css:
+        return "a CSS escape (backslash)"
+    found = _CSS_IMPORT.search(css)
+    if found is not None:
+        return found.group(0)
+    for match in _CSS_URL.finditer(css):
+        target = "".join(match.group(2).split())
+        if not (target.startswith("#") or _DATA_IMAGE.match(target)):
+            return match.group(0)
+    return ""
+
+
 def script_json(value: Any) -> str:
     """Serialize JSON data for a ``<script type="application/json">`` element.
 
@@ -421,5 +445,5 @@ def sanitize_fragment(fragment: str | bytes, *, id_prefix: str) -> SanitizedFrag
 
 __all__ = [
     "HTML_ELEMENTS", "LINK_SCHEMES", "PAINT_ATTRIBUTES", "SVG_ELEMENTS", "Removal", "SanitizedFragment",
-    "UrlDecision", "check_image_path", "check_link", "sanitize_fragment", "script_json",
+    "UrlDecision", "check_image_path", "check_link", "css_external_reference", "sanitize_fragment", "script_json",
 ]
