@@ -214,10 +214,11 @@ For template-backed Markdown (`markdown-docx` with `template` set) a build
 writes `<target>.citations.json` (schema `docforge.compile.citations.v1`: the
 `citation_map`, used citations, reference keys, numbering policy, scope and
 prefix of the assembly, without paths) as artifact `<target>.citations`.  A
-target that depends on such a target reuses its numbers: its stage consumes
-that artifact and passes it to the renderer as `--citation-base`, so the
-supplement keeps the main document's numbers and its bibliography scope
-`auto` becomes `new-only`.  When a target depends on several such targets,
+dependent target consumes that artifact as `--citation-base`. In the
+supplement, `\mainref{key}` uses the main document's number when the key
+occurs in its map. `\cite{key}` and `\citep{key}` assign local supplement
+numbers, including for a key also cited by the main document. The supplement's
+automatic bibliography lists its local entries. When a target depends on several such targets,
 `citations_from` must name one.  Setting the `citation_base` option and
 inheriting from a dependency at the same time is refused.  `tex-docx` does
 not hand off citations: the TeX converter numbers citations within one
