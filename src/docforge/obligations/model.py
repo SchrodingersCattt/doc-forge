@@ -28,6 +28,7 @@ from ..contracts import (
     validate_id,
 )
 from .coverage import case_id
+from .resolver import selections_overlap
 
 
 POLICY_SCHEMA = "docforge.audit.policy.v1"
@@ -243,7 +244,10 @@ class CoverageRequirement:
         if isinstance(min_count, bool) or not isinstance(min_count, int) or min_count < 1:
             raise ValueError(f"{label} min_count must be an integer of at least 1: {min_count!r}")
         observations_ref = _ref(observations["ref"], label=f"{label} observations ref")
-        if population_ref is not None and _same_resource(population_ref, observations_ref):
+        if (
+            population_ref is not None and _same_resource(population_ref, observations_ref)
+            and selections_overlap(population_ref.selector, observations_ref.selector)
+        ):
             # Otherwise whatever was observed would define what was expected.
             raise ValueError(
                 f"{label} takes the expected population from the observations themselves "

@@ -10,22 +10,25 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 
 from docforge.cli import main
-from docforge.contracts import Actor, Binding, Receipt, digest_json
+from docforge.contracts import Actor, Binding, Receipt, ResourceRef, digest_json
 from docforge.obligations import (
     AuditGate,
     AuditPolicy,
     CheckRegistry,
     CheckResult,
+    EvidenceError,
     FileEvidenceResolver,
     ReceiptStore,
     StoredReceipt,
     evaluate,
+    gate_report,
     plan,
     record_exception,
     record_review,
@@ -148,9 +151,26 @@ class Bench:
     def review(self, reviewer: Actor = Actor("human", "rev-a"), role: str = "reviewer", decision: str = "approve") -> None:
         self.store.write(record_review(self.policy, AUDIT, REVIEW, self.resolver(), reviewer=reviewer, role=role, decision=decision))
 
+    def produce_view(self) -> Receipt:
+        source = ResourceRef.parse("data:observations")
+        output = ResourceRef.parse("figure:per-case")
+        resolver = self.resolver()
+        points = [[row["case"], float(row["value"])] for row in resolver.records(source)]
+        self.write("figures/per-case.json", json.dumps({"points": points}))
+        evidence = Receipt(
+            kind="figure.render", subject=str(output), actor=Actor("tool", "per-case-plot", "1"),
+            evidence="recorded", status="pass",
+            inputs=(Binding("observations", str(source), resolver.digest(source)),),
+            outputs=(Binding("figure", str(output), resolver.digest(output)),),
+            parameters={"grain": "per-case"},
+        )
+        self.store.write(record_view(self.policy, AUDIT, VIEW, resolver, evidence=evidence))
+        return evidence
+
     def satisfy(self) -> None:
         outcomes = self.run()
         assert {item.outcome for item in outcomes} == {"pass"}, outcomes
+        self.produce_view()
         self.review()
 
     def state(self, **kwargs: Any):
@@ -243,6 +263,8 @@ def test_run_checks_writes_failing_receipt_and_never_writes_for_unregistered_val
     assert not bench.receipt_file(AUDIT, CHECK).exists()
     assert by_index[(AUDIT, COVERAGE)].outcome == "pass"
     assert (AUDIT, REVIEW) not in by_index  # reviews are given by people or agents, not by run_checks
+    assert (AUDIT, VIEW) not in by_index
+    assert not bench.receipt_file(AUDIT, VIEW).exists()
 
 
 # -- acceptance 5 failure cases ---------------------------------------------------------------------
@@ -266,6 +288,44 @@ def test_removed_view_artifact_is_unavailable(bench: Bench) -> None:
     bench.satisfy()
     (bench.root / "figures" / "per-case.json").unlink()
     assert_refused(bench, "audit.unavailable", requirement=VIEW)
+
+
+def test_rerunning_checks_cannot_refresh_view_evidence(bench: Bench) -> None:
+    bench.run()
+    bench.review()
+    evidence = bench.produce_view()
+    path = bench.receipt_file(AUDIT, VIEW)
+    original = path.read_bytes()
+    bench.write("data/observations.csv", OBSERVATIONS.replace("c1,1.0", "c1,1.5"))
+
+    bench.run()
+    bench.review()
+    assert path.read_bytes() == original
+    assert_refused(bench, "audit.stale", requirement=VIEW)
+    with pytest.raises(ValueError, match="every declared input"):
+        record_view(bench.policy, AUDIT, VIEW, bench.resolver(), evidence=evidence)
+
+    bench.produce_view()
+    assert bench.gate("strict").status == "pass"
+
+
+def test_view_accepts_attributable_inspection_and_binds_output(bench: Bench) -> None:
+    produced = bench.produce_view()
+    inspection = replace(
+        produced, kind="view.inspect", actor=Actor("human", "inspector"), evidence="imported",
+        parameters={"grain": "per-case", "statement": "Compared the plotted rows with the observations."},
+    )
+    bench.store.write(record_view(bench.policy, AUDIT, VIEW, bench.resolver(), evidence=inspection))
+    assert bench.status(VIEW) == "satisfied"
+    bench.write("figures/per-case.json", '{"points": []}')
+    with pytest.raises(ValueError, match="current view output"):
+        record_view(bench.policy, AUDIT, VIEW, bench.resolver(), evidence=inspection)
+
+
+def test_view_requires_independent_evidence_in_the_stored_record(bench: Bench) -> None:
+    bench.satisfy()
+    bench.forge(AUDIT, VIEW, lambda payload: payload["parameters"].pop("view_evidence"))
+    assert_refused(bench, "audit.invalid", requirement=VIEW)
 
 
 def test_omitted_excluded_case_fails_coverage_and_names_the_case(bench: Bench) -> None:
@@ -436,6 +496,80 @@ def test_data_change_after_passing_receipts_makes_them_stale(bench: Bench) -> No
     assert "observations data:observations" in finding.message
 
 
+def test_changed_file_key_makes_consumer_receipt_stale(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {**ARTIFACTS, "data:observations": {"path": "data/observations.csv", "key": "case"}}
+    monkeypatch.setattr(Bench, "resolver", lambda self: FileEvidenceResolver(self.root, config))
+    registry = CheckRegistry()
+    registry.register(
+        "selected-values", lambda inputs, _: CheckResult(inputs["values"].values() == ["c1", "c2", "c3"]), version="1",
+    )
+    bench.policy_doc["obligations"][0]["requires"] = [
+        {"check": {"kind": "selected-values", "inputs": {"values": "data:observations"}}},
+    ]
+    bench.run(registry=registry)
+    assert bench.gate("strict", registry=registry).status == "pass"
+
+    config["data:observations"]["key"] = "value"
+    assert_refused(bench, "audit.stale", requirement=0, registry=registry)
+    assert bench.run(registry=registry)[0].outcome == "fail"
+
+
+@pytest.mark.parametrize("format", ["json", "csv"])
+def test_validator_mutation_does_not_change_later_check_inputs(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, format: str,
+) -> None:
+    path = f"data/measurements.{format}"
+    bench.write(path, '[{"value": {"mean": 2}}]' if format == "json" else "value\n2\n")
+    config = {**ARTIFACTS, "data:measurements": {"path": path}}
+    monkeypatch.setattr(Bench, "resolver", lambda self: FileEvidenceResolver(self.root, config))
+
+    def change(inputs, _):
+        row = inputs["source"].records()[0]
+        if format == "json":
+            row["value"]["mean"] = 0
+        else:
+            row["value"] = "0"
+        return CheckResult(True)
+
+    def below_one(inputs, _):
+        row = inputs["source"].records()[0]
+        value = row["value"]["mean"] if format == "json" else int(row["value"])
+        return CheckResult(value < 1)
+
+    registry = CheckRegistry()
+    registry.register("local-conversion", change, version="1")
+    registry.register("below-one", below_one, version="1")
+    bench.policy_doc["obligations"][0]["requires"] = [
+        {"check": {"kind": kind, "inputs": {"source": "data:measurements"}}}
+        for kind in ("local-conversion", "below-one")
+    ]
+    assert [outcome.outcome for outcome in bench.run(registry=registry) if outcome.obligation == AUDIT] == ["pass", "fail"]
+    assert_refused(bench, "audit.failed", requirement=1, registry=registry)
+
+
+@pytest.mark.parametrize("missing", ["target", "input"])
+def test_review_cannot_bind_a_missing_selection(bench: Bench, missing: str) -> None:
+    obligation = bench.policy_doc["obligations"][0]
+    if missing == "target":
+        obligation["target"] = "data:summary#/missing"
+    else:
+        obligation["requires"][REVIEW]["review"]["inputs"] = ["data:summary#/missing"]
+    with pytest.raises(EvidenceError, match="field that does not exist"):
+        bench.review()
+    assert_refused(bench, "audit.unavailable", requirement=REVIEW)
+
+
+def test_nonempty_values_cannot_count_an_absent_mapped_field(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench.write("data/measurements.json", '[{"value": 1}]')
+    config = {**ARTIFACTS, "data:measurements": {"path": "data/measurements.json", "key": "case"}}
+    monkeypatch.setattr(Bench, "resolver", lambda self: FileEvidenceResolver(self.root, config))
+    bench.policy_doc["obligations"][0]["requires"] = [
+        {"check": {"kind": "non-empty", "inputs": {"cases": "data:measurements"}, "parameters": {"select": "values"}}},
+    ]
+    assert bench.run()[0].outcome == "unavailable"
+    assert_refused(bench, "audit.missing", requirement=0)
+
+
 def test_population_change_after_passing_receipts_makes_coverage_stale(bench: Bench) -> None:
     bench.satisfy()
     bench.write("data/population.json", json.dumps({"cases": ["c1", "c2", "c3", "c4", "c5"]}))
@@ -485,6 +619,22 @@ def test_population_mapped_to_the_observation_bytes_fails_coverage(bench: Bench,
     assert any("same bytes" in line for line in finding.details["findings"])
 
 
+def test_independent_arrays_in_one_artifact_are_compared(bench: Bench) -> None:
+    coverage = bench.policy_doc["obligations"][0]["requires"][COVERAGE]["coverage"]
+    coverage["population"] = {"ref": "data:population#/cases"}
+    coverage.update(observations={"ref": "data:population#/records", "key": "case"})
+    document = {"cases": ["c1", "c2", "c3", "c4"], "records": [{"case": case} for case in ("c1", "c2", "c3")]}
+    bench.write("data/population.json", json.dumps(document))
+    bench.run()
+    assert bench.status(COVERAGE) == "satisfied"
+
+    document["records"].pop()
+    bench.write("data/population.json", json.dumps(document))
+    bench.run()
+    finding = assert_refused(bench, "audit.failed", requirement=COVERAGE)
+    assert any('"c3"' in line and "no observation" in line for line in finding.details["findings"])
+
+
 def test_reused_gate_reads_changed_evidence_again(bench: Bench) -> None:
     bench.satisfy()
     gate = AuditGate(bench.policy, bench.resolver(), bench.store, registry=bench.registry)
@@ -507,8 +657,7 @@ def test_exception_with_malformed_scope_or_tool_actor_is_invalid(bench: Bench) -
 
 def test_more_plots_do_not_satisfy_a_check(bench: Bench) -> None:
     bench.write("figures/extra-plot.json", json.dumps({"points": []}))
-    policy = bench.policy
-    bench.store.write(record_view(policy, AUDIT, VIEW, bench.resolver()))
+    bench.produce_view()
     bench.review()
     assert bench.status(CHECK) == "missing"
     assert_refused(bench, "audit.missing", requirement=CHECK)
@@ -539,6 +688,13 @@ def test_rejecting_review_fails_and_unlisted_reviewer_is_invalid(bench: Bench) -
     bench.forge(AUDIT, REVIEW, impersonate)
     finding = assert_refused(bench, "audit.invalid", requirement=REVIEW)
     assert "human:lead" in finding.message
+
+
+def test_review_decision_must_agree_with_its_status(bench: Bench) -> None:
+    bench.satisfy()
+    bench.forge(AUDIT, REVIEW, lambda payload: payload["parameters"].update(decision="reject"))
+    finding = assert_refused(bench, "audit.invalid", requirement=REVIEW)
+    assert "decision that disagrees" in finding.message
 
 
 # -- exceptions ---------------------------------------------------------------------------------------
@@ -626,6 +782,14 @@ def test_exception_receipt_in_a_requirement_slot_is_not_a_pass(bench: Bench) -> 
     assert_refused(bench, "audit.invalid", requirement=CHECK)
 
 
+def test_exception_bindings_must_match_its_scope(bench: Bench) -> None:
+    _break_coverage(bench)
+    _exception(bench)
+    bench.forge(AUDIT, None, lambda payload: payload.update(inputs=[]))
+    finding = assert_refused(bench, "audit.exception_invalid")
+    assert "versions named in its scope" in finding.message
+
+
 # -- severity, scope, plan, pipeline, CLI ------------------------------------------------------------------
 
 
@@ -635,6 +799,15 @@ def test_advisory_obligation_only_warns_in_strict_mode(bench: Bench) -> None:
     report = bench.gate("strict")
     assert report.status == "warn"
     assert [(item.severity, item.code) for item in report.diagnostics] == [("warning", "audit.missing")]
+
+
+def test_report_and_plan_reject_a_state_from_another_policy(bench: Bench) -> None:
+    bench.satisfy()
+    state = bench.state()
+    bench.policy_doc["obligations"][0]["requires"].append({"review": {"roles": ["reviewer"]}})
+    for report in (gate_report, plan):
+        with pytest.raises(ValueError, match="another version of policy"):
+            report(bench.policy, state)
 
 
 def test_scope_limits_the_gate_and_unknown_scope_is_an_error(bench: Bench) -> None:
@@ -649,11 +822,12 @@ def test_plan_lists_unmet_requirements_with_cases_and_actions(bench: Bench) -> N
     bench.run()
     result = plan(bench.policy, bench.state())
     tasks = {(task.obligation, task.requirement): task for task in result.tasks}
-    assert set(tasks) == {(AUDIT, COVERAGE), (AUDIT, REVIEW)}
+    assert set(tasks) == {(AUDIT, COVERAGE), (AUDIT, VIEW), (AUDIT, REVIEW)}
     coverage = tasks[(AUDIT, COVERAGE)]
     assert coverage.status == "failed" and any('"c4"' in line for line in coverage.findings)
     assert "data:observations" in coverage.resources and "observation" in coverage.action
     assert tasks[(AUDIT, REVIEW)].status == "missing" and "reviewer" in tasks[(AUDIT, REVIEW)].action
+    assert "record_view" in tasks[(AUDIT, VIEW)].action
     text = result.to_text()
     assert "summary-audit #0 coverage" in text and '"c4"' in text
 
@@ -701,7 +875,7 @@ def test_cli_run_gate_plan_status(bench: Bench, capsys: pytest.CaptureFixture[st
     assert "audit gate (draft): warn" in capsys.readouterr().out
     assert main(["obligations", *_cli(bench, "plan", "--json")]) == 0
     tasks = json.loads(capsys.readouterr().out)["tasks"]
-    assert {(task["obligation"], task["requirement"]) for task in tasks} == {(AUDIT, CHECK), (AUDIT, REVIEW)}
+    assert {(task["obligation"], task["requirement"]) for task in tasks} == {(AUDIT, CHECK), (AUDIT, VIEW), (AUDIT, REVIEW)}
     assert main(["obligations", *_cli(bench, "status", "--scope", "obligation:summary-keys")]) == 0
     assert capsys.readouterr().out.startswith("satisfied")
     assert main(["obligations", *_cli(bench, "gate", "--scope", "obligation:summary-keys", "--json")]) == 0

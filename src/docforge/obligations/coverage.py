@@ -25,11 +25,12 @@ MAX_LISTED = 50
 # Categories whose ids are listed in a report, in the order they are reported.
 LISTED_CATEGORIES = (
     "missing", "unexpected", "duplicates", "excluded", "excluded_without_reason", "population_duplicates",
+    "exclusion_duplicates",
 )
 # A coverage report passes only when all of these counts are zero.
 _FAILING_COUNTS = (
     "missing", "unexpected", "duplicates", "excluded_without_reason", "population_duplicates",
-    "invalid_population_ids", "invalid_observation_ids", "invalid_exclusion_ids",
+    "exclusion_duplicates", "invalid_population_ids", "invalid_observation_ids", "invalid_exclusion_ids",
 )
 _EXPLANATIONS = {
     "missing": "expected case(s) have no observation and no exclusion",
@@ -37,6 +38,7 @@ _EXPLANATIONS = {
     "duplicates": "case(s) have more than one observation record",
     "excluded_without_reason": "excluded case(s) give no reason",
     "population_duplicates": "case(s) are listed more than once in the expected population",
+    "exclusion_duplicates": "case(s) have more than one exclusion record",
 }
 
 
@@ -163,6 +165,7 @@ def compute_coverage(
       case may also have an observation record (a failed run that is kept for
       inspection); it does not count as included.
     * ``excluded_without_reason``: expected and listed without a reason.
+    * ``exclusion_duplicates``: listed more than once in the exclusions.
     * ``population_duplicates``: listed more than once in the population.
     * ``included``: expected, observed and not excluded.  ``min_count``
       applies to this number.
@@ -195,7 +198,7 @@ def compute_coverage(
         else:
             observed_counts[identity] += 1
 
-    reasons: dict[str, str] = {}
+    reasons: dict[str, list[str]] = {}
     if allow_excluded and exclusions is not None:
         for record in exclusions:
             identity = case_id(record.get(exclusion_key or key)) if isinstance(record, Mapping) else None
@@ -204,17 +207,19 @@ def compute_coverage(
                 continue
             reason = record.get(reason_key)
             reason = reason.strip() if isinstance(reason, str) else ""
-            # A case listed twice keeps the first reason that is not blank.
-            reasons[identity] = reasons.get(identity) or reason
+            reasons.setdefault(identity, []).append(reason)
 
     expected, observed, excluded_ids = set(expected_counts), set(observed_counts), set(reasons)
     full: dict[str, list[Any]] = {
         "missing": sorted(expected - observed - excluded_ids),
         "unexpected": sorted((observed | excluded_ids) - expected),
         "duplicates": sorted(identity for identity, count in observed_counts.items() if count > 1),
-        "excluded": sorted((identity, reason) for identity, reason in reasons.items() if reason and identity in expected),
-        "excluded_without_reason": sorted(identity for identity, reason in reasons.items() if not reason and identity in expected),
+        "excluded": sorted((identity, items[0]) for identity, items in reasons.items()
+                           if len(items) == 1 and items[0] and identity in expected),
+        "excluded_without_reason": sorted(identity for identity, items in reasons.items()
+                                          if "" in items and identity in expected),
         "population_duplicates": sorted(identity for identity, count in expected_counts.items() if count > 1),
+        "exclusion_duplicates": sorted(identity for identity, items in reasons.items() if len(items) > 1),
     }
     counts = {
         "expected": len(expected),
@@ -229,6 +234,7 @@ def compute_coverage(
     identity_digest = digest_json({
         "expected": sorted(expected),
         "observed": [[identity, observed_counts[identity]] for identity in sorted(observed)],
+        "exclusion_records": [[identity, sorted(items)] for identity, items in sorted(reasons.items())],
         **{name: [list(item) if isinstance(item, tuple) else item for item in items] for name, items in full.items()},
     })
     return CoverageReport(

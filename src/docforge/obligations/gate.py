@@ -47,6 +47,8 @@ def gate_report(policy: AuditPolicy, state: AuditState, *, mode: str = "strict")
 
     if mode not in MODES:
         raise ValueError(f"audit gate mode must be one of {', '.join(MODES)}: {mode!r}")
+    if state.policy_digest != policy.digest:
+        raise ValueError(f"the audit state was evaluated against another version of policy {policy.id!r}")
     diagnostics: list[Diagnostic] = []
     blocking = False
     for obligation in state.obligations:

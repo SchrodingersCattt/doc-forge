@@ -13,8 +13,9 @@ how to compute or judge a physical quantity or a statistic, and it does not
 decide whether a policy is adequate: it checks the declared contract, not
 scientific correctness.
 
-The package is `docforge.obligations` because `docforge.audit` is the
-existing function that audits a DOCX package.  The policy schema is still
+Use `docforge.obligations` or `docforge obligations` to evaluate scientific
+evidence policies. Use `docforge.audit(path)` or `docforge audit PATH` to
+verify DOCX package structure and relationships. The policy schema is
 `docforge.audit.policy.v1` and the receipt kinds are `audit.check`,
 `audit.view`, `audit.review` and `audit.exception`.
 
@@ -22,18 +23,19 @@ existing function that audits a DOCX package.  The policy schema is still
 
 1. The consumer writes a **policy** and an **artifact map** (which file holds
    which resource).
-2. `run_checks` (or `docforge obligations run`) runs the coverage and check
-   requirements and records existing views.  Each writes one receipt per
-   requirement, pass or fail.  A person or agent records a review with
-   `record_review`; an authorized approver records an exception with
-   `record_exception`.
+2. `run_checks` runs coverage and registered checks and writes their pass or
+   fail receipts. `docforge obligations run` runs the built-in checks.
+   `record_view` takes a receipt captured during production or inspection.
+   A person or agent records a review with `record_review`, and an authorized
+   approver records an exception with `record_exception`.
 3. `evaluate` judges the stored receipts against the current evidence.  It
    writes nothing.
 4. `plan` lists every unmet requirement and what to do.  `AuditGate` refuses
    unmet required obligations in strict mode and only warns in draft mode.
 
-Nothing runs as a side effect: evaluation, the gate, the plan and rendering
-never run a check or write a receipt.
+Evaluation and the gate replay built-in checks for read-only verification.
+Explicit check execution is the step that runs consumer validators and writes
+check receipts.
 
 ## Policy (`docforge.audit.policy.v1`)
 
@@ -84,8 +86,9 @@ Requirement kinds:
 
 - `coverage`: `population` is either `{"ids": [...]}` (an explicit list) or
   `{"ref": ..., "key": ...}` (a reference whose values are the ids, or whose
-  records carry the id under `key`).  It must not be the observations
-  resource itself.  `observations` names the per-case records and their key
+  records carry the id under `key`). Distinct arrays in one JSON file can
+  supply the expected population and observations. Overlapping selections
+  from the same resource or bytes are refused. `observations` names the per-case records and their key
   column.  With `allow_excluded`, a case may be absent from the observations
   only if the `exclusions` records list it with a non-blank reason.
   `min_count` is the least number of expected cases that are observed and not
@@ -93,10 +96,9 @@ Requirement kinds:
 - `check`: `kind` is a registered validator, `inputs` maps roles to
   references, `parameters` is JSON data handed to the validator, `must` is
   `pass`.
-- `view`: a diagnostic or observation view artifact must exist at `grain`
-  (an open label such as `per-case`), bound to the current versions of
-  `inputs`.  A view shows that the observations can be inspected.  It never
-  satisfies a `check`.
+- `view`: a producer or inspector must attest to the diagnostic or
+  observation view at `grain` (an open label such as `per-case`). Their
+  receipt identifies the view output and current versions of its `inputs`.
 - `review`: a holder of one of `roles` must have reviewed the current
   versions of the target and `inputs`.
 
@@ -106,7 +108,8 @@ Requirement kinds:
 reports `missing` (expected, not observed, not excluded), `unexpected`
 (observed or excluded but not expected), `duplicates` (observed more than
 once), `excluded` (with reasons), `excluded_without_reason`,
-`population_duplicates`, records without a usable id, and exact counts.  A
+`population_duplicates`, `exclusion_duplicates`, records without a usable
+id, and exact counts. Duplicate exclusion rows fail coverage. A
 case id is a non-blank string or an integer; `7` and `"7"` are the same case,
 nothing else is normalized.  An excluded or failed case that is simply absent
 is `missing`.  The check always covers every id; only the listing in a report
@@ -120,15 +123,16 @@ on any data package:
 
 | Method | Returns |
 | --- | --- |
-| `exists(ref) -> bool` | Whether the resource can be read (never raises). |
-| `digest(ref) -> Digest` | `sha256:<hex>` version of the whole resource (selector ignored). |
+| `exists(ref) -> bool` | Whether the resource and any selector can be read. |
+| `digest(ref) -> Digest` | `sha256:<hex>` evidence version. A missing or invalid selector raises `EvidenceError`. |
 | `records(ref) -> list[Mapping]` | The keyed records the reference selects. |
 | `values(ref) -> list` | The scalar values the reference selects. |
 
 A method that cannot answer raises `EvidenceError` (a `ValueError`).  One
 resolver instance must describe one consistent state: the digest and the
-content of a resource must come from the same bytes.  A version pinned in a
-reference is compared by the caller, not by the resolver.
+content of a resource must come from the same bytes and effective mapping.
+Records and values are isolated from other callers. The caller compares a
+version pinned in a reference with the resolver's version.
 
 `FileEvidenceResolver(workspace, artifacts)` implements it for JSON and CSV
 files.  `artifacts` maps reference text without version or selector to
@@ -137,11 +141,12 @@ is `{"schema": "docforge.audit.artifacts.v1", "artifacts": {...}}`
 (`FileEvidenceResolver.from_file`).  Paths are workspace-relative and
 confined (no traversal, no links).  Selectors: a JSON pointer into JSON
 (`data:cases#/cases`), a column name into CSV (`data:observations#case`).
-Each file is read once per resolver; build a new resolver, or call
-`fresh()`, to see changes.  `AuditGate` calls `fresh()` on a resolver that
-has it before every validation.  When the population and the observations
-are mapped to the same bytes, the `coverage` check fails: the observations
-would otherwise define what was expected.
+The version binds the file bytes, format and mapped `key`. For an opaque
+`file` entry, the version is the byte digest. Use `payload_digest(ref)` to
+read the raw byte digest of any mapped artifact. JSON selection distinguishes
+an absent member from a present `null`. The resolver caches each mapped
+artifact. Create a new resolver or call `fresh()` to see changes. `AuditGate`
+calls `fresh()` on a resolver that supplies it before each validation.
 
 Another resolver (for example one backed by a data lock) only has to provide
 the four methods with these error rules.
@@ -165,9 +170,9 @@ A validator receives `ResolvedInput` objects by role (`ref`, `digest`,
 metrics.  The `version` is recorded in every receipt; changing it makes those
 receipts stale.  `register_check` uses the process-wide registry; pass
 `registry=CheckRegistry()` to keep registrations local.  Built-in kinds
-cannot be replaced.  Built-in checks, version `1`: `coverage`,
-`digest-match` (inputs have the digests in `expected`, or all the same
-digest), `non-empty` (every input selects records or values), `unique-keys`
+cannot be replaced. Built-in checks are `coverage` (version `2`),
+`digest-match` (inputs have the evidence digests in `expected`, or all the same
+digest), `non-empty` (every input selects records or values), and `unique-keys`
 (every record has a usable id under `key`, none twice).  Statistics and
 thresholds on physical quantities are consumer validators.
 
@@ -180,16 +185,35 @@ whose `parameters` carry the obligation id, requirement index and kind,
 policy id, version and digest.  A check receipt also records the check kind,
 a digest of the check parameters and the result (metrics and the first
 diagnostics); its actor is `tool:<check kind>` with the validator version.
-A view receipt binds the view artifact as an output.  A review receipt's
-actor is the reviewer and its parameters carry the role and decision.  An
-exception receipt has status `not_applicable` and carries role, reason,
-optional expiry and a scope (`target` and the list of target `versions` it
-covers).
+A view receipt binds the view artifact as an output and embeds the original
+producer or inspection receipt. A review receipt's actor is the reviewer
+and its parameters carry the role and decision. The decision and status
+must agree. An exception receipt has status `not_applicable` and carries
+role, reason, optional expiry and a scope with the target and the version it
+covers. Its target input binding must match that scope.
 
 `ReceiptStore(workspace, directory="audit/receipts")` keeps one file per
 requirement (`o.<obligation>.r<index>.json`) and one exception file per
 obligation (`o.<obligation>.exception.json`), written atomically and
 verified on read.  Only those file names are read.
+
+### Recording a view
+
+Call `record_view(policy, obligation_id, index, resolver, evidence=source)`
+and store the returned receipt with `ReceiptStore.write`. Supply a
+`docforge.contracts.Receipt` captured during the operation. A recorded or
+replayed producer receipt has a versioned tool actor. An imported
+`view.inspect` receipt has a human or agent actor and a nonblank
+`parameters["statement"]` describing the inspection. Both use status
+`pass`, name the view artifact as their subject and output, declare
+`parameters["grain"]`, and bind the policy's declared inputs and the view
+output using the resolver's evidence versions. Input and output role labels
+in the source receipt are chosen by the producer or inspector.
+
+The gate compares these bindings and grain with the policy and current
+versions. If the observations change, regenerate or inspect the view and
+capture new evidence. Rerunning checks leaves the previous view receipt
+stale.
 
 ## Evaluation
 
@@ -214,7 +238,8 @@ as a figure style file, leaves every receipt valid.
 
 What evaluation re-checks: it re-reads every bound resource, re-runs the
 four built-in checks on the bound inputs and requires the recorded pass and
-metrics to be reproduced, and re-reads the view artifact.  It never calls a
+metrics to be reproduced, and verifies each view receipt's embedded evidence
+against the current bindings. It never calls a
 consumer validator: a passing consumer-check receipt is accepted when its
 target version, input digests, validator kind and version, parameters and
 policy digest are all current.
@@ -246,6 +271,13 @@ registry.register_gate("audit", AuditGate(
 ))
 ```
 
+Add the gate to the pipeline spec so `PipelineRunner` evaluates it before
+publication. [Auditable pipelines](pipeline.md)
+
+```json
+{"schema": "docforge.pipeline.v1", "gates": [{"id": "scientific-evidence", "kind": "audit"}]}
+```
+
 In `strict` mode every unmet requirement of a `required` obligation is an
 `error` and the gate fails; unmet `advisory` obligations are warnings.  In
 `draft` mode the same findings are warnings and the gate passes with status
@@ -257,6 +289,7 @@ strict mode when its obligation blocks).  Each diagnostic names the
 obligation, requirement, target and what to do; `details` adds `needs`,
 `action`, `findings` (for coverage, the cases involved) and `resources`.
 `gate_report(policy, state, mode=...)` builds the same report from a state.
+Both this helper and `plan` require the policy used to evaluate the state.
 
 ## Plan and run
 
@@ -266,13 +299,11 @@ requirement, required first: obligation, target, what the requirement needs
 role and actors), why it is unmet, what to do, findings and affected
 resources.
 
-`run_checks(policy, resolver, *, store, only=None, registry=None,
-views=True)` runs the coverage and check requirements, records views whose
-artifact exists, and writes receipts.  It returns one `RunOutcome` per
-requirement: `pass` or `fail` (receipt written), or `unavailable`,
+`run_checks(policy, resolver, *, store, only=None, registry=None)` runs
+coverage and other checks and writes their receipts. It returns one
+`RunOutcome` per check: `pass` or `fail` (receipt written), or `unavailable`,
 `wrong-version`, `error` (nothing written).  The only code it calls on behalf
-of a policy is the validator callables in the registry it is given.  Reviews
-are never produced by `run_checks`.
+of a policy is the validator callables in the registry it is given.
 
 ## Example
 
@@ -359,9 +390,9 @@ docforge obligations plan|run|gate|status --policy FILE --workspace DIR --artifa
 ```
 
 - `plan` prints the tasks and exits 0.
-- `run` runs the **built-in** checks, records existing views and writes
+- `run` runs the **built-in** checks and writes their
   receipts.  Consumer validators are registered from Python, so the command
-  line reports their checks `unavailable`; it exits 1 when any requirement
+  line reports their checks `unavailable`; it exits 1 when any check
   did not produce a pass or fail receipt.
 - `gate` exits 1 when the gate fails (strict is the default).  A policy with
   consumer checks therefore fails a strict command-line gate; evaluate it from
@@ -378,6 +409,15 @@ docforge obligations gate --policy audit-example/policy.json --workspace audit-e
 docforge obligations gate --policy audit-example/policy.json --workspace audit-example --artifacts audit-example/artifacts.json --draft  # exit 0
 docforge obligations status --policy audit-example/policy.json --workspace audit-example --artifacts audit-example/artifacts.json  # exit 0
 ```
+
+## Updating earlier receipts
+
+Evidence versions for JSON and CSV now include the artifact's format and
+mapped `key`. Calculate pinned versions with `FileEvidenceResolver.digest`
+and regenerate older checks or reviews against the current versions.
+For a view previously recorded from file presence alone, capture a producer
+or inspection receipt and pass it to `record_view`. The audit plan identifies
+each unmet requirement and its next action.
 
 ## Trust model and limitations
 
@@ -398,10 +438,10 @@ docforge obligations status --policy audit-example/policy.json --workspace audit
 - A validator is identified by its registered kind and version text, not by
   a digest of its code.  Changing the code without changing the version
   leaves old receipts current.
-- A view receipt shows that the view artifact exists and which input
-  versions were current when it was recorded.  It does not show what the
-  view draws or that it was drawn from those inputs.
-- `FileEvidenceResolver` digests file bytes.  The artifact map itself (which
-  path is which resource) is not bound by a receipt.
+- A view receipt attributes the claimed grain and the input-to-output
+  relationship to the producer or inspector. The gate verifies the declared
+  bindings. To judge what the view displays, inspect the view and inputs.
+- Moving identical bytes to a different workspace-relative path preserves
+  their evidence version when the format and key remain the same.
 - The command line never runs consumer code, so it cannot evaluate consumer
   checks (they are `unavailable`).

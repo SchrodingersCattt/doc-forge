@@ -19,7 +19,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     actions = parser.add_subparsers(dest="obligations_action", required=True)
     for name, help_text in (
         ("plan", "List every unmet requirement and what to do (exit 0)"),
-        ("run", "Run the built-in checks, record existing views and write receipts"),
+        ("run", "Run the built-in checks and write their receipts"),
         ("gate", "Evaluate the policy; exit 1 when the gate fails"),
         ("status", "Show the status of every requirement (exit 0)"),
     ):

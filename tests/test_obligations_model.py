@@ -132,6 +132,17 @@ def test_coverage_is_not_a_row_count_and_truncation_is_disclosed() -> None:
     assert other.counts == report.counts and other.identity_digest != report.identity_digest
 
 
+def test_coverage_reports_duplicate_exclusion_rows() -> None:
+    report = compute_coverage(
+        ["a", "b"], [{"id": "a"}], key="id", allow_excluded=True,
+        exclusions=[{"id": "b", "reason": "poor signal"}, {"id": "b", "reason": "measurement failed"}],
+    )
+    assert not report.passed
+    assert report.counts["exclusion_duplicates"] == 1
+    assert report.listed["exclusion_duplicates"] == ("b",)
+    assert any("more than one exclusion record" in line for line in report.problems())
+
+
 def _resolver(tmp_path: Path, artifacts: dict) -> FileEvidenceResolver:
     return FileEvidenceResolver(tmp_path, artifacts)
 
@@ -150,6 +161,18 @@ def test_resolver_reads_json_and_csv_with_selectors(tmp_path: Path) -> None:
     with pytest.raises(EvidenceError, match="not in the artifact map"):
         resolver.digest(ResourceRef.parse("data:q"))
     assert not resolver.exists(ResourceRef.parse("data:q"))
+
+
+def test_resolver_distinguishes_missing_json_members_and_nulls(tmp_path: Path) -> None:
+    (tmp_path / "cases.json").write_text('{"cases": [{"id": null}], "missing_ids": [{"value": 1}]}', encoding="utf-8")
+    resolver = _resolver(tmp_path, {"data:cases": {"path": "cases.json", "key": "id"}})
+    assert resolver.values(ResourceRef.parse("data:cases#/cases")) == [None]
+    assert resolver.exists(ResourceRef.parse("data:cases#/cases/0/id"))
+    assert not resolver.exists(ResourceRef.parse("data:cases#/cases/0/unknown"))
+    with pytest.raises(EvidenceError, match="has no field"):
+        resolver.values(ResourceRef.parse("data:cases#/missing_ids"))
+    with pytest.raises(EvidenceError, match="does not exist"):
+        resolver.digest(ResourceRef.parse("data:cases#/cases/0/unknown"))
 
 
 @pytest.mark.parametrize("path", ["../outside.json", "/abs/file.json", "C:/abs/file.json"])
