@@ -17,7 +17,7 @@ from pathlib import Path
 from ..contracts import digest_bytes, digest_hex
 from ..pipeline.models import Diagnostic, ValidationReport
 from ..publish import VerificationError, publish_files, staging_path
-from .contract import check_html_contract
+from .contract import _check_html_payload
 from .render import HtmlResult
 
 HTML_SUFFIXES = (".html", ".htm")
@@ -52,14 +52,15 @@ class HtmlWriteResult:
 def verify_html_file(path: Path, expected_digest: str) -> ValidationReport:
     """Check that the file at *path* has *expected_digest* and passes ``check_html_contract``."""
 
-    payload = Path(path).read_bytes()
+    path = Path(path)
+    payload = path.read_bytes()
     actual = digest_bytes(payload)
     if actual != expected_digest:
         return ValidationReport("fail", (Diagnostic(
             "error", "html.write.digest_mismatch",
             f"the staged page has digest {actual}, expected {expected_digest}",
         ),))
-    return check_html_contract(payload)
+    return _check_html_payload(payload, asset_root=path.parent)
 
 
 def write_html(result: HtmlResult, output: str | os.PathLike[str], *, force: bool = False) -> HtmlWriteResult:
@@ -98,8 +99,9 @@ def write_html(result: HtmlResult, output: str | os.PathLike[str], *, force: boo
     payload = result.html.encode("utf-8")
     digest = digest_bytes(payload)
     staged_page = staging_path(output)
-    staged_checksum = staging_path(checksum)
+    staged_checksum = None
     try:
+        staged_checksum = staging_path(checksum)
         staged_page.write_bytes(payload)
         report = verify_html_file(staged_page, digest)
         if not report.ok:
@@ -111,6 +113,8 @@ def write_html(result: HtmlResult, output: str | os.PathLike[str], *, force: boo
         publish_files([(staged_page, output), (staged_checksum, checksum)], overwrite=force)
     finally:
         for staged in (staged_page, staged_checksum):
+            if staged is None:
+                continue
             try:
                 staged.unlink(missing_ok=True)
             except OSError:

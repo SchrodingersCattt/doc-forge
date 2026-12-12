@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -29,6 +30,7 @@ from ..contracts import (
     ATTR_OCCURRENCE,
     ATTR_REF,
     ATTR_STATE,
+    CLASS_PANEL,
     HANDLE_CLASSES,
     HTML_SCHEMA,
     METADATA_ELEMENT_ID,
@@ -36,10 +38,27 @@ from ..contracts import (
     OccurrenceId,
     ResourceRef,
     handle_attrs,
+    parse_digest,
+    validate_id,
 )
 from ..pipeline.models import Diagnostic, ValidationReport
-from .metadata import METADATA_SECTIONS, absolute_path_problems, is_path_text, metadata_entries
-from .render import ATTR_DOCUMENT, DOCUMENT_ELEMENT_ID, RESOURCE_ELEMENT_ID
+from .assets import INSPECTOR_JS
+from .media import check_portable_image_url, local_image_path
+from .metadata import (
+    METADATA_SECTIONS,
+    RESERVED_KEYS,
+    SECTION_OCCURRENCES,
+    SOURCE_REVISION,
+    absolute_path_problems,
+    build_metadata,
+    is_path_text,
+    metadata_entries,
+    resolve_state,
+    stated_states,
+)
+from .render import (
+    ATTR_DOCUMENT, DOCUMENT_ELEMENT_ID, INSPECTOR_ELEMENT_ID, RESOURCE_ELEMENT_ID, panel_matches_figure,
+)
 from .sanitize import check_link, css_external_reference
 
 # Elements that load or run something, or change how URLs resolve.
@@ -53,6 +72,7 @@ _URL_ATTRIBUTES = frozenset({
     "longdesc", "ping",
 })
 _DATA_IMAGE = re.compile(r"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}\Z")
+_DATA_GIF = re.compile(r"data:image/gif;base64,[A-Za-z0-9+/]+={0,2}\Z")
 _SCHEME = re.compile(r"\s*([A-Za-z][A-Za-z0-9+.-]*):")
 _HASH_SOURCE = re.compile(r"'sha256-([A-Za-z0-9+/=]+)'")
 
@@ -66,16 +86,6 @@ class _Findings:
 
     def warning(self, code: str, message: str, **details: object) -> None:
         self.items.append(Diagnostic("warning", code, message, details=details))
-
-
-def _load(source: str | bytes | os.PathLike[str]) -> bytes:
-    if isinstance(source, bytes):
-        return source
-    if isinstance(source, str) and source.lstrip("﻿ \t\r\n").startswith("<"):
-        return source.encode("utf-8")
-    if isinstance(source, (str, os.PathLike)):
-        return Path(source).read_bytes()
-    raise TypeError(f"check_html_contract takes a path, HTML text or bytes, got {type(source).__name__}")
 
 
 def check_html_contract(source: str | bytes | os.PathLike[str]) -> ValidationReport:
@@ -126,8 +136,18 @@ def check_html_contract(source: str | bytes | os.PathLike[str]) -> ValidationRep
     Document text is not checked for paths: a source may mention one.
     """
 
+    if isinstance(source, bytes):
+        return _check_html_payload(source)
+    if isinstance(source, str) and source.lstrip("﻿ \t\r\n").startswith("<"):
+        return _check_html_payload(source.encode("utf-8"))
+    if isinstance(source, (str, os.PathLike)):
+        path = Path(source)
+        return _check_html_payload(path.read_bytes(), asset_root=path.parent)
+    raise TypeError(f"check_html_contract takes a path, HTML text or bytes, got {type(source).__name__}")
+
+
+def _check_html_payload(payload: bytes, *, asset_root: Path | None = None) -> ValidationReport:
     findings = _Findings()
-    payload = _load(source)
     metrics: dict[str, Any] = {"schema": HTML_SCHEMA}
     try:
         text = payload.decode("utf-8")
@@ -147,7 +167,8 @@ def check_html_contract(source: str | bytes | os.PathLike[str]) -> ValidationRep
     _check_root(root, metadata, findings)
     _check_ids(elements, findings, metrics)
     _check_handles(elements, metadata, findings, metrics)
-    _check_active_content(elements, findings)
+    _check_active_content(elements, findings, asset_root=asset_root)
+    _check_inspector(root, findings)
     _check_csp(root, findings)
     return _report(findings, metrics)
 
@@ -160,6 +181,26 @@ def _report(findings: _Findings, metrics: Mapping[str, Any]) -> ValidationReport
     else:
         status = "pass"
     return ValidationReport(status, tuple(findings.items), dict(metrics))
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    record: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError(f"duplicate metadata key {key!r}")
+        record[key] = value
+    return record
+
+
+def _reject_constant(token: str) -> None:
+    raise ValueError(f"{token} is not a JSON number")
+
+
+def _parse_float(token: str) -> float:
+    value = float(token)
+    if Decimal(token) != Decimal(repr(value)):
+        raise ValueError("a JSON number loses precision in the inspector; supply its exact decimal text")
+    return value
 
 
 def _check_metadata(root: Any, findings: _Findings) -> dict[str, Any]:
@@ -176,8 +217,10 @@ def _check_metadata(root: Any, findings: _Findings) -> dict[str, Any]:
         findings.error("html.contract.metadata", f"#{METADATA_ELEMENT_ID} must be a <script type=\"application/json\"> element")
         return {}
     try:
-        data = json.loads(node.text or "")
-    except ValueError as error:
+        data = json.loads(
+            node.text or "", object_pairs_hook=_unique_keys, parse_constant=_reject_constant, parse_float=_parse_float,
+        )
+    except (ValueError, InvalidOperation, RecursionError) as error:
         findings.error("html.contract.metadata", f"#{METADATA_ELEMENT_ID} does not hold valid JSON: {error}")
         return {}
     if not isinstance(data, dict):
@@ -187,11 +230,28 @@ def _check_metadata(root: Any, findings: _Findings) -> dict[str, Any]:
         findings.error(
             "html.contract.metadata", f"#{METADATA_ELEMENT_ID} schema is {data.get('schema')!r}, expected {HTML_SCHEMA!r}",
         )
-    for name in METADATA_SECTIONS:
-        if not isinstance(data.get(name, {}), dict):
-            findings.error("html.contract.metadata", f"#{METADATA_ELEMENT_ID} section {name!r} must be a JSON object")
-            data[name] = {}
-    problems = absolute_path_problems(data)
+    try:
+        for name in METADATA_SECTIONS:
+            if not isinstance(data.get(name), dict):
+                raise ValueError(f"section {name!r} must be present and a JSON object")
+        if "snapshot" not in data:
+            raise ValueError("snapshot must be present (a digest or null)")
+        if ("document" in data) == ("resource" in data):
+            raise ValueError("provide exactly one document id or resource reference")
+        if "document" in data:
+            validate_id(data["document"], label="metadata document")
+        else:
+            ResourceRef.parse(data["resource"])
+        if SOURCE_REVISION in data:
+            if "document" not in data:
+                raise ValueError("source_revision is only allowed on a document page")
+            parse_digest(data[SOURCE_REVISION], label="source revision")
+        problems = absolute_path_problems(data)
+        if not problems:
+            build_metadata({key: value for key, value in data.items() if key not in RESERVED_KEYS})
+    except (ValueError, TypeError, RecursionError) as error:
+        findings.error("html.contract.metadata", f"invalid inspection metadata: {error}")
+        return {}
     if problems:
         findings.error(
             "html.contract.absolute_path",
@@ -293,16 +353,39 @@ def _check_handles(elements: list[Any], metadata: Mapping[str, Any], findings: _
             )
             continue
         counts[state] += 1
-        if state != "unknown" and not metadata_entries(metadata, ref):
+        if classes == [CLASS_PANEL]:
+            _check_panel_version(node, ref, findings)
+        entries = metadata_entries(metadata, ref)
+        occurrence_entry = metadata.get(SECTION_OCCURRENCES, {}).get(occurrence_text)
+        recorded = stated_states([occurrence_entry, *(entry for _, entry in entries)])
+        expected, _ = resolve_state(state, recorded, has_entry=bool(entries))
+        if state != expected:
             findings.error(
                 "html.contract.unverified_state",
-                f"{where}: handle {ref} shows {state!r} but the page has no metadata entry for it; it must show 'unknown'",
+                f"{where}: handle {ref} shows {state!r} but the inspection metadata requires {expected!r}",
             )
     metrics["states"] = counts
     metrics["handles"] = sum(counts.values())
 
 
-def _check_active_content(elements: list[Any], findings: _Findings) -> None:
+def _check_panel_version(node: Any, panel: ResourceRef, findings: _Findings) -> None:
+    for ancestor in node.iterancestors("figure"):
+        figure_text = ancestor.get(ATTR_REF)
+        if figure_text is None:
+            continue
+        try:
+            figure = ResourceRef.parse(figure_text)
+        except ValueError:
+            return  # The enclosing figure is checked independently.
+        if figure.kind == "figure" and figure.version and not panel_matches_figure(figure, str(panel)):
+            findings.error(
+                "html.contract.figure_fragment_mismatch",
+                f"a panel inside pinned figure {figure.without_selector()} identifies a different figure or version",
+            )
+        return
+
+
+def _check_active_content(elements: list[Any], findings: _Findings, *, asset_root: Path | None) -> None:
     for node in elements:
         tag = node.tag.lower()
         where = f"<{tag}>" + (f" #{node.get('id')}" if node.get("id") else "")
@@ -324,12 +407,14 @@ def _check_active_content(elements: list[Any], findings: _Findings) -> None:
             elif lowered == "style":
                 findings.error("html.contract.active_content", f"{where} has a style attribute")
             elif lowered in _URL_ATTRIBUTES:
-                _check_url(where, tag, lowered, value, findings)
-            elif lowered.startswith("data-df-") and is_path_text(value):
+                _check_url(where, tag, lowered, value, findings, asset_root=asset_root)
+            elif (lowered.startswith(("data-", "aria-")) or lowered == "title") and is_path_text(value):
                 findings.error("html.contract.absolute_path", f"{where}: {name} holds a machine path")
 
 
-def _check_url(where: str, tag: str, name: str, value: str, findings: _Findings) -> None:
+def _check_url(
+    where: str, tag: str, name: str, value: str, findings: _Findings, *, asset_root: Path | None,
+) -> None:
     if name != "href" or tag != "a":
         if "".join(value.split()).startswith(("//", "\\\\")):
             findings.error("html.contract.url", f"{where}: {name} is a network reference")
@@ -343,8 +428,24 @@ def _check_url(where: str, tag: str, name: str, value: str, findings: _Findings)
             findings.error("html.contract.url", f"{where}: link target is not allowed: {decision.reason}")
         return
     target = "".join(value.split())
-    if target.startswith("#") or _DATA_IMAGE.match(target):
+    html_image = tag == "img" and name == "src"
+    if (target.startswith("#") and not html_image) or _DATA_IMAGE.fullmatch(target):
         return
+    if html_image and _DATA_GIF.fullmatch(target):
+        return
+    if html_image:
+        try:
+            if not target or target != value or target.startswith("#"):
+                raise ValueError("image path is empty or is not a portable relative URL")
+            if asset_root is not None:
+                local_image_path(asset_root, value)
+            else:
+                # In-memory pages have no destination at which to check existence.
+                check_portable_image_url(value)
+        except ValueError as error:
+            findings.error("html.contract.image", f"{where}: {error}")
+        # Also apply the general URL rules so callers can distinguish a bad
+        # scheme or traversal from a missing otherwise portable asset.
     if _SCHEME.match(value) is not None or target.startswith(("/", "\\")) or "\\" in target:
         findings.error("html.contract.url", f"{where}: {name} must be a fragment, a relative path or a PNG/JPEG data: URL")
         return
@@ -356,6 +457,36 @@ def _sha256_source(text: str) -> str:
     return base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii")
 
 
+def _check_inspector(root: Any, findings: _Findings) -> None:
+    scripts = [node for node in root.iter("script")
+               if (node.get("type") or "").strip().lower() != "application/json"]
+    if (
+        len(scripts) != 1
+        or scripts[0].text != INSPECTOR_JS
+        or scripts[0].attrib
+        or scripts[0].getparent() is not root.find("body")
+    ):
+        findings.error("html.contract.inspector", "the page must carry exactly one copy of the trusted offline inspector")
+    panel_id = INSPECTOR_ELEMENT_ID
+    for key, tag in (("", "aside"), ("-title", "h2"), ("-close", "button"), ("-body", "div"), ("-status", "p")):
+        nodes = root.xpath("//*[@id=$name]", name=panel_id + key)
+        if len(nodes) != 1 or nodes[0].tag != tag:
+            findings.error("html.contract.inspector", f"the inspector requires one <{tag}> with id {panel_id + key!r}")
+        elif key in ("-title", "-close", "-body") and not nodes[0].xpath("ancestor::*[@id=$id]", id=panel_id):
+            findings.error("html.contract.inspector", f"#{panel_id + key} must be inside the inspector panel")
+        elif key == "-close" and (nodes[0].get("type") != "button" or nodes[0].get("disabled") is not None):
+            findings.error("html.contract.inspector", "the inspector requires an enabled close button")
+        elif key in ("", "-status") and nodes[0].getparent() is not root.find("body"):
+            findings.error("html.contract.inspector", f"#{panel_id + key} must be in the page body")
+    metadata = root.xpath("//*[@id=$name]", name=METADATA_ELEMENT_ID)
+    if len(metadata) == 1 and metadata[0].getparent() is not root.find("body"):
+        findings.error("html.contract.inspector", "the inspector metadata must be in the page body")
+    if len(scripts) == 1:
+        after = {node.get("id") for node in scripts[0].itersiblings() if isinstance(node.tag, str)}
+        if after.intersection({METADATA_ELEMENT_ID, panel_id, panel_id + "-status"}):
+            findings.error("html.contract.inspector", "the inspector script must follow its metadata and controls")
+
+
 def _check_csp(root: Any, findings: _Findings) -> None:
     metas = [
         node for node in root.iter("meta")
@@ -364,6 +495,8 @@ def _check_csp(root: Any, findings: _Findings) -> None:
     if len(metas) != 1:
         findings.error("html.contract.csp", f"the page must have exactly one Content-Security-Policy meta element, found {len(metas)}")
         return
+    if metas[0].getparent() is not root.find("head"):
+        findings.error("html.contract.csp", "the policy must be in the page head before the executable content")
     policy = metas[0].get("content") or ""
     directives: dict[str, list[str]] = {}
     for part in policy.split(";"):
@@ -382,6 +515,7 @@ def _check_csp(root: Any, findings: _Findings) -> None:
             if not _HASH_SOURCE.fullmatch(token) and token.lower() not in allowed:
                 findings.error("html.contract.csp", f"the policy directive {name} allows {token!r}")
     for tag, directive in (("style", "style-src"), ("script", "script-src")):
+        directive = directive + "-elem" if directive + "-elem" in directives else directive
         listed = {match for token in directives.get(directive, []) for match in _HASH_SOURCE.findall(token)}
         for node in root.iter(tag):
             if tag == "script" and (node.get("type") or "").strip().lower() == "application/json":

@@ -40,7 +40,10 @@ assert check_html_contract("site/main.html").ok
 ```
 
 - `render_document(document, *, document_id, inspection=None, fragments=None,
-  title=None, theme=None) -> HtmlResult` builds the page in memory.
+  title=None, theme=None, asset_root=None, source_revision=None) -> HtmlResult`
+  builds the page in memory. Provide `asset_root` to embed its local raster
+  images, or place relative image files beside the output before writing.
+  `source_revision` accepts a `sha256:<hex>` source digest.
   Problems in the content (an unusable reference, an unsafe link, a refused
   fragment, a block kind with no HTML form) are diagnostics in the result,
   never exceptions. A caller mistake raises `ValueError`: an invalid
@@ -61,7 +64,10 @@ assert check_html_contract("site/main.html").ok
   reader's diagnostics are kept in front of the render's, so a reader error
   (for example a missing image) makes the result not `ok`. Without
   `document_id` the id is the file stem in lower case with other characters
-  replaced by `-` (`document_id_from_name`).
+  replaced by `-` (`document_id_from_name`). The page records the source
+  reader's digest and embeds local PNG, JPEG and GIF images from the source
+  directory. If the reader supplied an image digest, docforge verifies
+  the image bytes against it before embedding.
 - `write_html(result, output, *, force=False) -> HtmlWriteResult` publishes
   the page and a `.sha256` sidecar (`page.html` gives `page.sha256`, one
   line `<hex>  page.html`). It refuses (`VerificationError`) a result with
@@ -74,7 +80,9 @@ assert check_html_contract("site/main.html").ok
 - `check_html_contract(path_or_text) -> ValidationReport` checks a page (a
   path, HTML text starting with `<`, or bytes) against the rules in
   [What the check enforces](#what-the-check-enforces). It is usable as a
-  pipeline gate.
+  pipeline gate. A file check also resolves relative image URLs beside the
+  page and rejects missing files or paths that leave that directory.
+  A check of HTML text or bytes has no directory context.
 
 The example below shows a hostile fragment and a hostile link being
 neutralized, with the removals reported:
@@ -184,7 +192,8 @@ The `df-metadata` element holds one JSON object:
 | --- | --- |
 | `schema` | `docforge.html.v1` (written by the renderer) |
 | `document` / `resource` | the document id, or the reference of a resource page (written by the renderer) |
-| `snapshot` | a `sha256:<hex>` digest or `null` |
+| `snapshot` | a caller's build snapshot as a `sha256:<hex>` digest, or `null` |
+| `source_revision` | the reader's source digest as `sha256:<hex>`, when supplied on a document page |
 | `resources` | object keyed by `ResourceRef` text |
 | `occurrences` | object keyed by `OccurrenceId` text |
 | `relations` | object keyed by `relation:` references |
@@ -201,7 +210,7 @@ are an inspector convention, not part of the contract.
 
 `build_metadata` refuses (`ValueError`, naming the key or JSON path):
 non-JSON values (NaN, non-string keys), the reserved keys `schema`,
-`document`, `resource`, sections that are not objects, keys that do not parse
+`document`, `resource`, `source_revision`, sections that are not objects, keys that do not parse
 as the section's reference type, an invalid `state`, a `snapshot` that is not
 a digest, and any string, value or key, that is or contains a machine path
 (`is_path_text`: starts like an absolute path, is a `file:` URL, or contains
@@ -209,7 +218,10 @@ a drive path, UNC share, `~/` path, `file:/` URL, or a POSIX path under a
 common root such as `/home/`, `/Users/` or `/tmp/`). A POSIX path under any
 other root inside a sentence is not recognized, and a selector stored on its
 own (`/rows/3`) is refused because it starts like an absolute path: keep
-selectors inside reference text.
+selectors inside reference text. Integer JSON values must be within
+±9,007,199,254,740,991. Keep larger integers and measurements that need
+more decimal precision as exact decimal strings, including values in nested
+plot-data records.
 
 The text of the element is written with `<`, `>`, `&` and every non-ASCII
 character (U+2028 and U+2029 included) as `\uXXXX` escapes, so no value can
@@ -227,8 +239,13 @@ not count):
   `html.handle_without_metadata` (what the tree claims is not enough);
 - nothing states a state: `unknown`, warning `html.state_unstated`;
 - all statements agree: that state;
-- they disagree: the first statement that is not `current`, warning
-  `html.state_conflict`.
+- they disagree: the first non-current state in tree, occurrence,
+  exact-reference and whole-resource order, with warning `html.state_conflict`.
+
+The inspector uses the same exact-reference and whole-resource states
+when opening an upstream link. It applies an occurrence's state when the
+reader selects that occurrence. “Used in this page” lists other handles
+for the same full reference, including its version and selector.
 
 `current` is therefore shown only when a metadata entry exists and nothing
 contradicts it. States are shown as text (CSS markers and the inspector), not
@@ -243,7 +260,9 @@ codes:
   `<!DOCTYPE html>` first.
 - `html.contract.metadata`: exactly one `#df-metadata`, a
   `<script type="application/json">` holding a JSON object with the schema
-  above.
+  above. The check requires the snapshot and mapping sections, rejects
+  duplicate keys and non-finite numbers, and validates the reference
+  keys and entry fields before the inspector can use them.
 - `html.contract.root`: exactly one `#df-document` (an `article` whose
   `data-df-document` is the metadata `document`) or `#df-resource` (whose
   `data-df-ref` is the metadata `resource`).
@@ -252,27 +271,32 @@ codes:
   class that fits the reference; `data-df-occurrence` parses, is unique and
   belongs to the document; `data-df-state` is present and valid; no handle
   attribute or class without `data-df-ref`.
-- `html.contract.unverified_state`: a handle without a metadata entry shows
+- `html.contract.unverified_state`: a handle's displayed state must agree
+  with the state rules above. A handle without a resource entry shows
   `unknown`.
+- `html.contract.figure_fragment_mismatch`: panels inside a pinned figure
+  must identify its figure version.
+- `html.contract.inspector`: the trusted executable inspector is present
+  once, after the metadata and the panel controls it needs at startup.
+- `html.contract.image`: a relative image URL is portable and, for file
+  checks and publication, resolves to a file inside the page directory.
 - `html.contract.active_content`: no `script src`, no script type other than
   JSON or classic, no event-handler or `style` attribute, no `iframe`,
   `object`, `embed`, `link`, `base`, `form`, `foreignObject`, animation or
   media element, no `meta http-equiv` other than the policy.
 - `html.contract.url`: links are `http`, `https`, `mailto`, `#fragment` or
   relative; everything that loads is a fragment, a relative path inside the
-  page's directory, or a PNG/JPEG `data:` URL; no network reference; no
+  page's directory, or a supported raster `data:` URL; no network reference; no
   `style` element text that could load something (the theme rule above).
 - `html.contract.absolute_path`: no machine path in a URL attribute, a
-  `data-df-*` attribute or the metadata.
+  `data-*`, `aria-*` or `title` attribute, or the metadata.
 - `html.contract.csp`: one `Content-Security-Policy` meta element with
   `default-src 'none'`, no `'unsafe-inline'`, `'unsafe-eval'`,
   `'unsafe-hashes'` or `'strict-dynamic'`, no host source (only `'self'`
   and `data:` in `img-src`), and a `sha256` hash listed for the exact text
   of every `style` and classic `script` element.
 
-Document text (paragraphs, code, alt text, labels) is not searched for
-paths: a source may legitimately mention one, and the page shows what the
-source says.
+Document text and image alt text can include paths written by the author.
 
 ## Sanitization
 
@@ -285,9 +309,12 @@ refuses `script`/`style` text containing `</script`, `</style` or `<!--`.
   newlines, `data:`, `file:`, `vbscript:`, rooted `/` and network `//`
   paths, backslashes) keeps its text in a `span.df-unsafe-link` and gives
   warning `html.unsafe_url`. External links get `rel="noopener noreferrer"`.
-- Images: a relative path that stays under the page's directory, written
-  percent-encoded; absolute, `..`, and scheme paths are refused
-  (`html.image_path_rejected`).
+- Images: `render_source` embeds PNG, JPEG and GIF bytes using the source's
+  directory as the asset root. With no asset root, `render_document` writes
+  percent-encoded URLs relative to the page. Absolute, `..` and scheme
+  paths give `html.image_path_rejected`. When embedding, missing files,
+  unsupported raster signatures and digest mismatches give
+  `html.image_unavailable` and block publication.
 - Fragments (`fragments=` and `render_resource_page`): parsed with lxml as
   XML without DTD loading, network or entity expansion; a fragment that
   declares entities, is not well-formed, or whose root is not `svg` or an
@@ -304,7 +331,15 @@ refuses `script`/`style` text containing `</script`, `</style` or `<!--`.
   attribute is rewritten as presentation attributes; other properties are
   dropped. Ids get the container prefix, local `#id` references follow.
   Fragment classes that start with `df-` are dropped unless they are handle
-  classes.
+  classes. Metadata attributes that contain a machine path are removed and
+  reported.
+- A pinned figure uses the fragment keyed by its full reference or that
+  reference with only the selector removed. The exact versioned key binds
+  a fragment without panel handles. Embedded and standalone fragments
+  with panel handles must use the same figure id and version. Missing or
+  conflicting fragment identity gives `html.figure_fragment_missing` or
+  `html.figure_fragment_mismatch` and blocks publication. Unpinned figures
+  can also use a fragment keyed by the block's resource id.
 - Raw HTML in a Markdown source is text: the reader keeps it as text, and
   `opaque` nodes are shown as text in `.df-unrepresented`.
 - The inspector script uses `createElement` and `textContent` only: no
@@ -330,7 +365,7 @@ capabilities a page actually exercised are added to its diagnostics:
 | `crossref.numbering` | unsupported: a cross-reference links to its label and shows the key |
 | `citation.formatting` | degraded: keys, linked to a reference entry with the same key |
 | `table.headers` | degraded: header cells only where the tree marks `header=true` |
-| `media.embedding` | unsupported: images are referenced by relative path, not copied or embedded |
+| `media.embedding` | degraded: PNG, JPEG and GIF can be embedded; other formats require a relative link or fragment |
 | `style.profile` | unsupported |
 
 ## What is not fixed
@@ -342,28 +377,21 @@ These may change without a new contract version:
   (`df-crossref`, `df-citation`, `df-label`, `df-caption`,
   `df-unsafe-link`, `df-invalid-handle`, `df-missing`, `df-summary`,
   `language-*`, `df-align-*`, `df-role-*`, ...);
-- the inspector: its element ids (`df-inspector*`), markup, wording,
-  keyboard handling and visuals;
+- the inspector's implementation, markup, wording and visuals. The checker
+  verifies the executable and its startup elements against the implementation
+  bundled with the same release;
 - the summary paragraph, footer text, `title`/`aria-label` wording,
   attribute order and white space;
 - which tag a block uses beyond the semantic choices above.
 
 ## Limitations
 
-- The inspector script was executed once, by hand, in a Chromium-based
-  browser pane that loaded the generated page as a snapshot (not as a
-  `file:` URL): click, Enter and Escape opened and closed the panel, focus
-  returned to the handle, metadata text (including `</script>` and `<!--`)
-  appeared as text, and an extra inline script added to a copy of the page
-  did not run, so the policy hashes were accepted and enforced there. It
-  was not run in Firefox or Safari, not from a `file:` URL, and no test
-  runs it. Whether `img-src 'self'` admits relative images on a `file:`
-  page differs between browsers and was not verified.
-- `check_html_contract` uses lxml's HTML parser (libxml2), not an HTML5
-  parser. Its rules look at ids, attributes and raw script/style text,
-  which do not depend on tree repair, but it is not a browser.
-- Images are not embedded; the page shows them only when it sits next to
-  them at the same relative path.
+- The automated inspector test exercises direct selection, upstream
+  navigation and Escape in a DOM fixture. Relative images depend on
+  the browser's handling of `img-src 'self'` under `file:` URLs. Pages
+  generated from Markdown or LaTeX use embedded raster image data.
+- The checker uses lxml's HTML parser. Raster embedding checks the file
+  signature and any digest supplied by the reader.
 - Math is TeX text, cross-references show label keys, citations show keys.
 - Path detection in metadata is a pattern match (see above), not a proof
   that no private path is present. Document text is not searched.
