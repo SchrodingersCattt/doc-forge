@@ -7,7 +7,7 @@ Its ``parameters`` name the obligation, the requirement, the policy id and the
 policy digest.  A receipt is therefore evidence for one requirement of one
 policy at one set of versions, and for nothing else.
 
-A receipt records; it does not prove.  ``docforge.audit.evaluate`` decides
+A receipt records; it does not prove.  ``docforge.obligations.evaluate`` decides
 whether a stored receipt still satisfies its requirement.
 """
 
@@ -60,7 +60,7 @@ EXCEPTION_KIND = "audit.exception"
 RECEIPT_KIND_BY_REQUIREMENT = {"coverage": CHECK_KIND, "check": CHECK_KIND, "view": VIEW_KIND, "review": REVIEW_KIND}
 VIEW_ROLE = "view"
 REVIEW_DECISIONS = {"approve": "pass", "reject": "fail"}
-VIEW_RECORDER = Actor("tool", "docforge.audit.view", "1")
+VIEW_RECORDER = Actor("tool", "docforge.obligations.view", "1")
 
 _DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
 _TIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:Z|([+-])(\d{2}):(\d{2}))", re.ASCII)
