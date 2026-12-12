@@ -200,17 +200,13 @@ def test_preview_reads_relative_assets_from_the_staged_workspace_root(workspace:
 def test_preview_uses_the_same_programmatic_scene_provider_as_standalone_export(workspace: Path) -> None:
     from docforge.contracts import Capability, CapabilityReport
     from docforge.data import read_lock
-    from docforge.figures import ProviderRender
+    from docforge.figures import FigureProvider, ProviderRender
     from docforge.workspace import preview
 
-    class RasterCapture:
-        id = "saved-scene"
-        version = digest_bytes(b"saved-scene renderer v1")
-
-        def render(self, context):
-            return ProviderRender(context.inputs["raster"], CapabilityReport(
-                self.id, (Capability("scene.capture", "supported"),),
-            ))
+    def render(context):
+        return ProviderRender(context.inputs["raster"], CapabilityReport(
+            "saved-scene", (Capability("scene.capture", "supported"),),
+        ))
 
     Image.new("RGB", (24, 20), color="#336699").save(workspace / "scene.png")
     figure_path = workspace / "trend.json"
@@ -220,7 +216,7 @@ def test_preview_uses_the_same_programmatic_scene_provider_as_standalone_export(
         {"id": "overview", "kind": "scene", "provider": "saved-scene", "inputs": {"raster": "scene.png"}},
     )
     _write(workspace, "trend.json", figure_spec)
-    providers = {"saved-scene": RasterCapture()}
+    providers = {"saved-scene": FigureProvider("saved-scene", digest_bytes(b"saved-scene renderer v1"), render)}
     standalone = resolve_figure(
         load_figure(figure_path), workspace=workspace, lock=read_lock(workspace), providers=providers,
     )
