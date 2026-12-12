@@ -14,12 +14,49 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..contracts import Binding, Digest, Receipt, ResourceRef, digest_bytes, read_receipt, version_id
+from ..contracts import (
+    Binding, Digest, Receipt, ResourceRef, digest_bytes, digest_file, parse_digest, portable_path, read_receipt,
+    version_id,
+)
 from ..pipeline.models import confined_path
 from .errors import DataError
 from .formats import parse_payload
 from .model import DataArtifact
 from .registry import DataRegistry
+
+
+RECORDED_RUN_ACTOR = "docforge.data.recorded_run"
+
+
+@dataclass(frozen=True)
+class LocalFilePin:
+    """A code or raw input file declared by a local recorded run."""
+
+    role: str
+    path: str
+    digest: Digest
+
+
+def _is_recorded_run(receipt: Receipt) -> bool:
+    return receipt.evidence == "recorded" and receipt.actor.type == "tool" and receipt.actor.id == RECORDED_RUN_ACTOR
+
+
+def _local_file_pins(receipt: Receipt) -> tuple[LocalFilePin, ...]:
+    if not _is_recorded_run(receipt):
+        return ()
+    pins = []
+    for role, name in (("input", "unregistered_inputs"), ("code", "code")):
+        values = receipt.parameters.get(name, {})
+        if not isinstance(values, dict):
+            raise ValueError(f"{name} is not a file-to-digest mapping")
+        for path, digest in sorted(values.items()):
+            try:
+                relative = portable_path(path, label="declared local input")
+                version = parse_digest(digest, label="declared local input digest")
+            except ValueError:
+                raise ValueError(f"{name} has an invalid file pin") from None
+            pins.append(LocalFilePin(role, relative, version))
+    return tuple(pins)
 
 
 @dataclass(frozen=True)
@@ -44,6 +81,7 @@ class Observation:
     version: Digest | None = None
     content: Any = None
     error: DataError | None = None
+    local_files: tuple[LocalFilePin, ...] = ()
 
 
 def _binds_payload(receipt: Receipt, artifact_id: str, payload_digest: Digest) -> bool:
@@ -116,10 +154,18 @@ def observe(workspace: str | os.PathLike[str], artifact: DataArtifact, *, parse:
                 artifact=artifact.id, details={"receipt": artifact.receipt},
             )
             return Observation(artifact, "corrupt", error=error, **base)
+    try:
+        local_files = _local_file_pins(receipt) if receipt is not None else ()
+    except ValueError as exc:
+        error = DataError(
+            "data.receipt_invalid", f"{label}: receipt has invalid declared inputs: {exc}", artifact=artifact.id,
+        )
+        return Observation(artifact, "corrupt", error=error, **base)
     receipt_digest = receipt.digest if receipt is not None else None
     version = version_id(payload_digest, provenance_digest=receipt_digest, schema=artifact.version_schema())
     return Observation(
-        artifact, "present", receipt=receipt, receipt_digest=receipt_digest, version=version, content=content, **base,
+        artifact, "present", receipt=receipt, receipt_digest=receipt_digest, version=version, content=content,
+        local_files=local_files, **base,
     )
 
 
@@ -140,11 +186,21 @@ class Observations:
         self.artifacts = {artifact.id: artifact for artifact in registry.artifacts}
         self._read: dict[str, Observation] = {}
         self._problems: dict[str, str] = {}
+        self._file_digests: dict[str, Digest | None] = {}
 
     def get(self, artifact_id: str) -> Observation:
         if artifact_id not in self._read:
             self._read[artifact_id] = observe(self.workspace, self.artifacts[artifact_id])
         return self._read[artifact_id]
+
+    def matches_local_file(self, pin: LocalFilePin) -> bool:
+        if pin.path not in self._file_digests:
+            try:
+                path = confined_path(Path(self.workspace), pin.path, allow_missing=False)
+                self._file_digests[pin.path] = digest_file(path) if path.is_file() else None
+            except (OSError, ValueError):
+                self._file_digests[pin.path] = None
+        return self._file_digests[pin.path] == pin.digest
 
     def stale_dependency(self, artifact_id: str, visiting: tuple[str, ...] = ()) -> str:
         """First mismatched materialized input, including transitive dependencies."""
@@ -153,8 +209,12 @@ class Observations:
         if artifact_id in visiting:
             cycle = (*visiting[visiting.index(artifact_id):], artifact_id)
             return "cyclic dependencies " + " -> ".join(cycle)
-        receipt = self.get(artifact_id).receipt
-        problem = ""
+        observation = self.get(artifact_id)
+        receipt = observation.receipt
+        problem = next((item.path for item in observation.local_files if not self.matches_local_file(item)), "")
+        if problem:
+            self._problems[artifact_id] = problem
+            return problem
         for binding in receipt.inputs if receipt else ():
             ref = ResourceRef.parse(binding.ref)
             if ref.kind != "data" or ref.part:
@@ -162,7 +222,7 @@ class Observations:
             if ref.id not in self.artifacts:
                 # A local producer bound a registered input. An imported
                 # receipt may instead refer to observations archived elsewhere.
-                if receipt.actor.id == "docforge.data.recorded_run":
+                if _is_recorded_run(receipt):
                     problem = str(ref)
                     break
                 continue

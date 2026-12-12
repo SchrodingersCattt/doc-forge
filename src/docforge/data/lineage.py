@@ -149,8 +149,9 @@ class TraceInput:
     not registered (then ``ref`` holds the reference the receipt names, or
     ``path`` the workspace-relative path of an unregistered file).
     ``digest`` is what the producer read.  ``current`` says whether that is
-    still the input's current payload digest; ``None`` when it cannot be
-    known (unregistered or missing input).
+    verified against the current workspace. A recorded local file that is
+    missing or mismatched yields ``False``. Archived input with no local
+    declaration yields ``None``.
     """
 
     role: str
@@ -243,8 +244,12 @@ class Lineage:
                 ))
             else:
                 inputs.append(TraceInput(binding.role, binding.digest, ref=binding.ref))
+        inputs.extend(
+            TraceInput(item.role, item.digest, path=item.path, current=self._snapshot.matches_local_file(item))
+            for item in observation.local_files
+        )
         extra = receipt.parameters.get("unregistered_inputs")
-        if isinstance(extra, dict):
+        if not observation.local_files and isinstance(extra, dict):
             for path, digest in sorted(extra.items()):
                 if isinstance(path, str) and is_digest(digest):
                     inputs.append(TraceInput("input", digest, path=path))
@@ -263,7 +268,7 @@ class Lineage:
 
     def _upstream(self, artifact_id: str) -> tuple[str, ...]:
         hop = self._hops.get(artifact_id)
-        return tuple(item.artifact for item in hop.inputs if item.artifact) if hop else ()
+        return tuple(item.artifact for item in hop.inputs if item.artifact and item.current is True) if hop else ()
 
     def _check_cycles(self) -> None:
         state: dict[str, int] = {}
@@ -299,7 +304,7 @@ class Lineage:
         return ref
 
     def trace(self, ref: ResourceRef | str) -> "Trace":
-        """The upstream lineage of *ref*'s artifact: one hop per artifact, nearest first."""
+        """The upstream lineage of the queried version, nearest first."""
 
         target = self._target(ref)
         hops: list[TraceHop] = []
