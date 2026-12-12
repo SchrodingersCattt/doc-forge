@@ -50,13 +50,15 @@ class BoundOccurrence:
     ref: ResourceRef | None
     state: str
     display: str
-    line: int
+    line: int | None
     code: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "occurrence": str(self.occurrence), "ref": str(self.ref) if self.ref else None,
-            "state": self.state, "display": self.display, "line": self.line, "code": self.code or None,
+            "state": self.state, "display": self.display,
+            **({"line": self.line} if self.line is not None else {}),
+            "code": self.code or None,
         }
 
 
@@ -199,7 +201,7 @@ def _slot_counts(document: SemanticDocument, pattern: re.Pattern[str]) -> Counte
 
 def _rewrite_document(
     document: SemanticDocument, source: Path, pattern: re.Pattern[str], resolved: list[BoundOccurrence | None],
-    *, placeholder: str = _UNAVAILABLE,
+    *, placeholder: str = _UNAVAILABLE, single_source: bool = True,
 ) -> SemanticDocument:
     def inlines(node: InlineNode) -> tuple[InlineNode, ...]:
         if node.kind == "text" and pattern.search(node.text):
@@ -226,7 +228,14 @@ def _rewrite_document(
         return (replace(node, children=children, text=pattern.sub(placeholder, node.text), attrs=attrs),)
 
     def block(node: BlockNode) -> BlockNode:
-        provenance = replace(node.provenance, source=source.name) if node.provenance else None
+        provenance = node.provenance
+        if provenance is not None:
+            if single_source:
+                provenance = replace(provenance, source=source.name)
+            else:
+                # The native TeX reader supplies no authored range for an
+                # expanded block. Its logical anchor can still be retained.
+                provenance = replace(provenance, source="", start=None, end=None) if provenance.anchor else None
         return replace(
             node, children=tuple(block(child) for child in node.children),
             inlines=tuple(child for item in node.inlines for child in inlines(item)), provenance=provenance,
@@ -397,6 +406,7 @@ def read_bound_source(
     required: Iterable[OccurrenceId | str] = (), exemptions: Iterable[Receipt] = (),
     authorize: Callable[[ResourceRef], bool] | None = None,
     _source_revision: Digest | None = None,
+    _source_location: Callable[[int, int], tuple[str, Digest, int] | None] | None = None,
 ) -> BindingResult:
     """Resolve this document's explicit scalar occurrences against the caller's data snapshot.
 
@@ -440,10 +450,21 @@ def read_bound_source(
         except ValueError:
             identities.append(None)
     repeated = Counter(occurrence for occurrence in identities if occurrence is not None)
-    newlines = [match.start() for match in re.finditer("\n", text)]
-    for index, (marker, occurrence) in enumerate(zip(markers, identities)):
-        line = bisect_right(newlines, marker.start) + 1
-        details: dict[str, Any] = {"line": line}
+    newlines = [match.start() for match in re.finditer("\n", text)] if _source_location is None else []
+
+    def coordinates(marker: Marker) -> dict[str, Any]:
+        if _source_location is None:
+            return {"line": bisect_right(newlines, marker.start) + 1}
+        origin = _source_location(marker.start, marker.end)
+        if origin is None:
+            return {}
+        name, file_revision, authored_line = origin
+        return {"source": name, "source_file_revision": file_revision, "line": authored_line}
+
+    locations = [coordinates(marker) for marker in markers]
+    for index, (marker, occurrence, location) in enumerate(zip(markers, identities, locations, strict=True)):
+        line = location.get("line")
+        details = dict(location)
         if occurrence is not None:
             details["occurrence"] = str(occurrence)
 
@@ -541,7 +562,7 @@ def read_bound_source(
             diagnostics.append(Diagnostic(
                 severity, _STAGE_ERROR,
                 "this value changes native Markdown parsing at this location; move the binding to ordinary prose or a table cell",
-                details={"line": item.line, "occurrence": str(item.occurrence)},
+                details={**locations[index], "occurrence": str(item.occurrence)},
             ))
             continue
         if item.state == "current":
@@ -549,7 +570,7 @@ def read_bound_source(
         references[str(item.ref)] = record
         occurrence_metadata[str(item.occurrence)] = {
             "ref": str(item.ref), "state": item.state, "display": item.display, "display_unit": unit,
-            "source_revision": revision, "line": item.line,
+            "source_revision": revision, **locations[index],
         }
         usage.append(UsageRecord(str(item.occurrence), (str(item.ref),)).to_dict())
 
@@ -564,7 +585,7 @@ def read_bound_source(
     if payload.startswith(b"\xef\xbb\xbf"):
         rendered_source = "\ufeff" + rendered_source
     return BindingResult(
-        _rewrite_document(document, path, pattern, resolved, placeholder=placeholder),
+        _rewrite_document(document, path, pattern, resolved, placeholder=placeholder, single_source=_source_location is None),
         {"resources": references, "occurrences": occurrence_metadata},
         tuple(usage), tuple(item for item in resolved if item is not None),
         tuple(diagnostics), revision, rendered_source, fmt,

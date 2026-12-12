@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from bisect import bisect_right
 from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 from io import BytesIO
 from platform import python_version
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
-from typing import TYPE_CHECKING, Any, Collection, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping
 
 from ..arguments import ArgumentGraph, annotate_document, check_arguments, load_graph, to_usage_records
 from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import expand_confined_tex, implicit_files, materialized_inputs, tex_graphic_paths
-from ..contracts import InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
+from ..contracts import Digest, InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
 from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
@@ -341,28 +342,36 @@ def _tex_assets(
 
 def _stage_tex_includes(
     inputs: WorkspaceInputs, target: str, source: str, staged: Path, *, draft: bool,
-) -> tuple[str | None, str | None, tuple[Diagnostic, ...]]:
+) -> tuple[str | None, str | None, tuple[Diagnostic, ...], Callable[[int, int], tuple[str, Digest, int] | None] | None]:
     original = confined_path(inputs.root, source, allow_missing=False)
     primary = staged.read_bytes()
-    fragments: dict[str, tuple[bytes, str]] = {}
+    canonical = digest_bytes(primary)
+    files: dict[Path, tuple[str, Digest, tuple[int, ...]]] = {}
+    fragments: dict[str, Digest] = {}
+    spans: list[tuple[Path, int, int, int]] = []
     problems: set[str] = set()
 
     def read(path: Path) -> str:
+        if path in files:
+            return files[path][0]
         if path == original:
-            payload = primary
+            payload, digest = primary, canonical
         else:
             relative = path.relative_to(inputs.root).as_posix()
-            if relative not in fragments:
-                pin = inputs.add(f"tex-fragment.{target}.{len(fragments)}", relative)
-                payload = confined_path(inputs.root, relative, allow_missing=False).read_bytes()
-                digest = digest_bytes(payload)
-                if digest != pin.digest:
-                    raise ValueError(f"TeX fragment {relative!r} changed after its bytes were pinned")
-                fragments[relative] = (payload, digest)
-            payload = fragments[relative][0]
-        return payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            pin = inputs.add(f"tex-fragment.{target}.{len(fragments)}", relative)
+            payload = confined_path(inputs.root, relative, allow_missing=False).read_bytes()
+            digest = digest_bytes(payload)
+            if digest != pin.digest:
+                raise ValueError(f"TeX fragment {relative!r} changed after its bytes were pinned")
+            fragments[relative] = digest
+        text = payload.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        files[path] = text, digest, tuple(index for index, char in enumerate(text) if char == "\n")
+        return text
 
-    expanded = expand_confined_tex(inputs.root, original, read, report=problems.add)
+    def record_span(path: Path, source_offset: int, expanded_start: int, expanded_end: int) -> None:
+        spans.append((path, source_offset, expanded_start, expanded_end))
+
+    expanded = expand_confined_tex(inputs.root, original, read, report=problems.add, record_span=record_span)
     messages = {
         "missing": "a TeX input file is missing; supply the referenced local .tex file",
         "cycle": "a cycle in the TeX inputs prevents expansion; remove the cyclic include",
@@ -373,13 +382,30 @@ def _stage_tex_includes(
                    f"target {target}: {messages[code]}", details={"target": target})
         for code in sorted(problems)
     )
-    if fragments or problems:
-        staged.write_bytes(expanded.encode("utf-8"))
+    if not (fragments or problems):
+        return None, None, findings, None
+
+    staged.write_bytes(expanded.encode("utf-8"))
+    starts = [span[2] for span in spans]
+    # The binding reader strips an initial UTF-8 BOM when decoding the stage.
+    leading_bom = int(expanded.startswith("\ufeff"))
+
+    def locate(start: int, end: int) -> tuple[str, Digest, int] | None:
+        start += leading_bom
+        end += leading_bom
+        index = bisect_right(starts, start) - 1
+        if index < 0:
+            return None
+        path, source_offset, expanded_start, expanded_end = spans[index]
+        if end > expanded_end:
+            return None  # The declaration crosses an include or generated text.
+        _, digest, newlines = files[path]
+        return path.name, digest, bisect_right(newlines, source_offset + start - expanded_start) + 1
+
     if not fragments:
-        return None, None, findings
-    canonical = digest_bytes(primary)
-    revision = digest_json({"source": canonical, "includes": {path: digest for path, (_, digest) in fragments.items()}})
-    return revision, canonical, findings
+        return None, None, findings, locate
+    revision = digest_json({"source": canonical, "includes": fragments})
+    return revision, canonical, findings, locate
 
 
 def _prepare_document(
@@ -420,6 +446,7 @@ def _prepare_document(
         exemptions.append(read_receipt(inputs.root, path))
     declared_paths = {}
     tex_revision = canonical_revision = None
+    source_location = None
     include_findings = ()
     with materialized_inputs(inputs.root, build.pins) as scratch:
         for asset in staged:
@@ -428,13 +455,14 @@ def _prepare_document(
             output.write_bytes(asset.payload)
         staged_source = confined_path(scratch, source, allow_missing=False)
         if build.source.format == "latex":
-            tex_revision, canonical_revision, include_findings = _stage_tex_includes(
+            tex_revision, canonical_revision, include_findings, source_location = _stage_tex_includes(
                 inputs, build.target, source, staged_source, draft=draft,
             )
         result = read_bound_source(
             staged_source, document_id=build.target,
             resolver=_StagedSourceResolver(scratch, resolver), strict=resolver.mode == "pinned", required=policy.required,
             exemptions=exemptions, authorize=authorize, _source_revision=tex_revision,
+            _source_location=source_location,
         )
 
         if build.source.format == "markdown" and any(figure.payload is None for figure in figures.values()):

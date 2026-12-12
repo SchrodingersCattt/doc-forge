@@ -156,7 +156,8 @@ def test_nested_tex_includes_share_resolved_figures_bindings_and_source_revision
         r"\documentclass{article}" "\n"
         r"\begin{document}" "\n"
         r"% \input{unused-comment.tex}" "\n"
-        r"\input{sections/results}" "\n"
+        r"\input{sections/results}" "\n\n"
+        r"Canonical reading: \dfbind[decimals=1]{canonical-reading}{data:value#/reading}." "\n"
         r"\end{document}" "\n",
         encoding="utf-8",
     )
@@ -193,7 +194,17 @@ def test_nested_tex_includes_share_resolved_figures_bindings_and_source_revision
         metadata = json.loads(page.get_element_by_id("df-metadata").text)
         assert metadata["source_revision"] == provenance["source_revision"]
         assert metadata["canonical_source_revision"] == provenance["canonical_source_revision"]
-        assert metadata["occurrences"]["occurrence:main/reading"]["display"] == "2.5"
+        for occurrence, name, raw, line in (
+            ("reading", "details.tex", details_bytes, 1),
+            ("canonical-reading", "main.tex", source_bytes, 6),
+        ):
+            entry = metadata["occurrences"][f"occurrence:main/{occurrence}"]
+            assert entry["display"] == "2.5" and entry["source_revision"] == provenance["source_revision"]
+            assert (entry["source"], entry["source_file_revision"], entry["line"]) == (name, digest_bytes(raw), line)
+            paragraph, = page.xpath("//p[.//*[@data-df-occurrence=$anchor]]", anchor=f"occurrence:main/{occurrence}")
+            assert paragraph.get("id", "").startswith("df-b-")
+            assert paragraph.get("data-df-source") is None
+        assert "paper/sections/details.tex" not in page.get_element_by_id("df-metadata").text
         uri, = page.xpath("//figure/img/@src")
         assert b64decode(uri.split(",", 1)[1]) == payload
         pinned_paths = {pin.path for pin in result.plan.scientific.files}
@@ -204,6 +215,7 @@ def test_nested_tex_includes_share_resolved_figures_bindings_and_source_revision
     assert details.read_bytes() == details_bytes
     word = first.manifest.parent / "main.docx"
     assert any("Result: 2.5." in paragraph.text for paragraph in Document(word).paragraphs)
+    assert any("Canonical reading: 2.5." in paragraph.text for paragraph in Document(word).paragraphs)
     with ZipFile(word) as archive:
         assert [archive.read(name) for name in archive.namelist() if name.startswith("word/media/")] == [payload]
 
@@ -218,6 +230,73 @@ def test_nested_tex_includes_share_resolved_figures_bindings_and_source_revision
     assert changed.plan.snapshot.digest != draft.plan.snapshot.digest
     assert changed.plan.scientific.targets["main"].revision != draft.plan.scientific.targets["main"].revision
     assert changed.plan.scientific.targets["main"].canonical_revision == draft.plan.scientific.targets["main"].canonical_revision
+
+
+@pytest.mark.parametrize("include_arguments", [False, True])
+def test_tex_binding_preserves_single_file_locator_and_omits_cross_file_marker_locator(
+    tmp_path: Path, include_arguments: bool,
+) -> None:
+    arguments = "{reading}{data:value#/reading}"
+    (tmp_path / "arguments.tex").write_text(arguments, encoding="utf-8")
+    command = r"\input{arguments}" if include_arguments else arguments
+    (tmp_path / "main.tex").write_text(
+        r"\begin{document}" "\n"
+        r"Value: \dfbind[decimals=1]" + command + ".\n"
+        r"\end{document}" "\n",
+        encoding="utf-8",
+    )
+    with recorded_run(tmp_path, id="observe") as run:
+        run.write_json("value", "value.json", {"reading": 2.5})
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    _declare(tmp_path, "main.tex", public_evidence=("data:value#/reading",), required=("reading",))
+    result = compile_targets(tmp_path, load_spec(tmp_path), BuildRequest(strict=True))
+    assert result.success, result.pipeline.report
+    page = html.fromstring((result.manifest.parent / "main.html").read_bytes())
+    metadata = json.loads(page.get_element_by_id("df-metadata").text)
+    entry = metadata["occurrences"]["occurrence:main/reading"]
+    paragraph, = page.xpath("//p[.//*[@data-df-occurrence='occurrence:main/reading']]")
+    assert paragraph.text_content() == "Value: 2.5."
+    assert paragraph.get("id", "").startswith("df-b-")
+    assert "source" not in entry and "source_file_revision" not in entry
+    if include_arguments:
+        assert "line" not in entry
+        assert paragraph.get("data-df-source") is None
+    else:
+        assert entry["line"] == 2
+        assert paragraph.get("data-df-source") == "main.tex"
+    native = Document(result.manifest.parent / "main.docx")
+    assert any("Value: 2.5." in paragraph.text for paragraph in native.paragraphs)
+
+
+def test_repeated_tex_include_reports_both_duplicates_at_the_authored_location(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{document}" "\n"
+        r"\input{measurements}" "\n\n"
+        r"\input{measurements}" "\n"
+        r"\end{document}" "\n",
+        encoding="utf-8",
+    )
+    fragment = b"\xef\xbb\xbf% Comment\r\n" + rb"Reading: \dfbind{reading}{data:value#/reading}." + b"\r\n"
+    (tmp_path / "measurements.tex").write_bytes(fragment)
+    with recorded_run(tmp_path, id="observe") as run:
+        run.write_json("value", "value.json", {"reading": 2.5})
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    _declare(tmp_path, "main.tex", public_evidence=("data:value#/reading",))
+    spec = load_spec(tmp_path)
+
+    failed = compile_targets(tmp_path, spec, BuildRequest(strict=True))
+    assert not failed.success
+    draft = preview(tmp_path, spec, ("main",))
+    assert draft.success, draft.pipeline.report
+    for result, severity in ((failed, "error"), (draft, "warning")):
+        duplicates = [item for item in result.pipeline.diagnostics if item.code == "binding.duplicate"]
+        assert len(duplicates) == 2
+        assert all(item.severity == severity and item.details == {
+            "source": "measurements.tex", "source_file_revision": digest_bytes(fragment), "line": 2,
+            "occurrence": "occurrence:main/reading",
+        } for item in duplicates)
+    page = html.fromstring((draft.manifest.parent / "main.html").read_bytes())
+    assert not page.xpath("//*[@data-df-occurrence='occurrence:main/reading']")
 
 
 @pytest.mark.parametrize(("command", "code"), [

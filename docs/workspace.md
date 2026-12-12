@@ -66,6 +66,9 @@ search paths. Use workspace-relative paths and literal filenames. Missing files,
 include cycles and unsupported include syntax block publication and produce
 draft diagnostics. The manifest and HTML distinguish the canonical file digest
 from the source revision that also binds all included file bytes.
+For a binding authored in one source range, HTML identifies that file by its
+basename and digest and reports the authored line. Bindings composed across
+include boundaries keep their occurrence IDs and omit the authored locator.
 
 The local CLI resolves saved
 plots and raster assets. Python callers may pass explicit scene providers with

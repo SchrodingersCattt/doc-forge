@@ -13,7 +13,7 @@ without pulling in python-docx.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -26,18 +26,26 @@ _TEX_INPUT_TOKEN = re.compile(
 )
 
 
-def substitute_tex_inputs(text: str, include: Callable[[str, str], str]) -> str:
-    """Visit literal native include commands and report unsupported spellings to the caller."""
-    def replace(match: re.Match[str]) -> str:
-        original = match[0]
+def tex_input_commands(text: str) -> Iterator[tuple[int, int, str]]:
+    """Yield source intervals of include commands, with empty names for unsupported spellings."""
+    for match in _TEX_INPUT_TOKEN.finditer(text):
         if match["literal"] is not None:
-            return original
+            continue
         name = (match["name"] or "").strip()
         if name and not name.endswith(".tex"):
             name += ".tex"
-        return include(name, original)
+        yield match.start(), match.end(), name
 
-    return _TEX_INPUT_TOKEN.sub(replace, text)
+
+def substitute_tex_inputs(text: str, include: Callable[[str, str], str]) -> str:
+    """Replace native include commands while preserving surrounding text."""
+    parts = []
+    cursor = 0
+    for start, end, name in tex_input_commands(text):
+        parts.extend((text[cursor:start], include(name, text[start:end])))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 @dataclass(frozen=True)
@@ -167,5 +175,6 @@ __all__ = [
     "parse_column_alignments",
     "split_citation_keys",
     "substitute_tex_inputs",
+    "tex_input_commands",
     "unsupported_citation_commands",
 ]

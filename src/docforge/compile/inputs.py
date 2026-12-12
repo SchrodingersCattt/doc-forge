@@ -12,7 +12,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, cast
 
 from ..contracts import InputPin, digest_file, portable_path
-from ..latex_syntax import substitute_tex_inputs
+from ..latex_syntax import tex_input_commands
 from ..pipeline.models import confined_path
 from .config import MarkdownDocxConfig, TexDocxConfig
 from .source import DocumentSource, PlanningError
@@ -166,40 +166,63 @@ def tex_graphic_paths(
 def expand_confined_tex(
     root: Path, source: Path, read: Callable[[Path], str], *, declared_only: bool = False,
     report: Callable[[str], None] | None = None,
+    record_span: Callable[[Path, int, int, int], None] | None = None,
 ) -> str:
-    """Expand confined fragments using the native literal include syntax."""
+    """Expand literal includes and optionally record source and expanded character offsets."""
     resolve = _existing_resource if declared_only else _local
     seen: set[Path] = set()
+    parts: list[str] = []
+    offset = 0
 
-    def problem(code: str, original: str) -> str:
-        if report is not None:
-            report(code)
-            return " "
-        return original
+    def append(text: str) -> None:
+        nonlocal offset
+        parts.append(text)
+        offset += len(text)
 
-    def expand(path: Path, active: frozenset[Path]) -> str:
-        def include(name: str, original: str) -> str:
+    def expand(path: Path, active: frozenset[Path]) -> None:
+        def authored(start: int, end: int) -> None:
+            if start < end:
+                if record_span is not None:
+                    record_span(path, start, offset, offset + end - start)
+                append(text[start:end])
+
+        def problem(code: str, start: int, end: int) -> None:
+            if report is None:
+                authored(start, end)
+            else:
+                report(code)
+                append(" ")
+
+        def include(start: int, end: int, name: str) -> None:
             if not name or (report is not None and any(char in name for char in "\\%#{}$~^")):
-                return problem("unsupported", original)
-            fragment = resolve(root, path.parent, name)
-            if fragment is None or not fragment.is_file():
-                return problem("missing", original)
-            if fragment in active:
-                return problem("cycle", original)
-            if report is None and fragment in seen:
-                return original
-            seen.add(fragment)
-            return expand(fragment, active | {fragment})
+                problem("unsupported", start, end)
+            else:
+                fragment = resolve(root, path.parent, name)
+                if fragment is None or not fragment.is_file():
+                    problem("missing", start, end)
+                elif fragment in active:
+                    problem("cycle", start, end)
+                elif report is None and fragment in seen:
+                    authored(start, end)
+                else:
+                    seen.add(fragment)
+                    expand(fragment, active | {fragment})
 
         try:
             text = read(path)
         except (OSError, UnicodeError):
             if not declared_only:
                 raise
-            return ""
-        return substitute_tex_inputs(text, include)
+            return
+        cursor = 0
+        for start, end, name in tex_input_commands(text):
+            authored(cursor, start)
+            include(start, end, name)
+            cursor = end
+        authored(cursor, len(text))
 
-    return expand(source, frozenset({source}) if report is not None else frozenset())
+    expand(source, frozenset({source}) if report is not None else frozenset())
+    return "".join(parts)
 
 
 def _tex_files(root: Path, source: DocumentSource, config: TexDocxConfig, *, declared_only: bool = False) -> set[Path]:
