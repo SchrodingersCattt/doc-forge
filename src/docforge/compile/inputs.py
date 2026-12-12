@@ -21,32 +21,36 @@ _TEX_GRAPHIC = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
 _TEX_LISTING = re.compile(r"\\lstinputlisting(?:\[.*?\])?\s*\{([^}]+)\}", re.DOTALL)
 
 
+def _confined_resource(root: Path, path: Path) -> Path:
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError:
+        raise PlanningError("a source resource is outside the workspace") from None
+    return confined_path(root, relative)
+
+
 def _local(root: Path, base: Path, name: str) -> Path:
     # A relative reference must work both in the authoring workspace and in
     # the independent render tree, even when it uses ".." within that tree.
     path = Path(name)
     if path.anchor:
         raise PlanningError("source resource references must use workspace-relative files")
-    try:
-        relative = Path(os.path.abspath(base / path)).relative_to(root).as_posix()
-    except ValueError:
-        raise PlanningError("a source resource is outside the workspace") from None
-    return confined_path(root, relative)
+    return _confined_resource(root, Path(os.path.abspath(base / path)))
 
 
 def _markdown_files(root: Path, source: DocumentSource, config: MarkdownDocxConfig) -> set[Path]:
-    from ..markdown.launcher import IMAGE_RE, clean_markdown
+    from ..markdown.launcher import parse_markdown
 
     images: set[Path] = set()
     if config.skip_images:
         return images
     for name in source.inputs:
         path = confined_path(root, name, allow_missing=False)
-        text = clean_markdown(path.read_text(encoding="utf-8-sig"), not config.keep_comments)
-        for line in text.splitlines():
-            match = IMAGE_RE.fullmatch(line.strip())
-            if match is not None:
-                images.add(_local(root, path.parent, match["path"].strip()))
+        blocks = parse_markdown(
+            path, strip_comments=not config.keep_comments, table_notes=config.table_notes,
+            table_note_diagnostics=config.table_note_diagnostics,
+        )
+        images.update(_confined_resource(root, Path(block.path)) for block in blocks if block.kind == "image")
     return images
 
 

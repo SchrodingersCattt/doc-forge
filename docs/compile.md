@@ -201,7 +201,10 @@ the failed build is kept as `.docforge-failed-<run-id>` beside it.
 in the workspace root (none or more than one is an error). YAML needs PyYAML.
 Use `load_spec` for a file-backed build so an edit or removal between planning
 and execution fails with `compile.spec_changed`. For declarations created in
-Python, the snapshot binds the normalized in-memory spec.
+Python, planning copies the nested declaration and binds it to the snapshot.
+Subsequent edits to the caller's mapping apply to a new plan. If the generated
+pipeline declaration has been edited, `run_plan` raises `PlanningError` before
+execution.
 
 ## Citation handoff
 
@@ -285,8 +288,9 @@ or as path-typed input options. Extra output files use the role
 ## Limitations
 
 - The built-in adapters pin local Markdown images and TeX includes, graphics
-  and listings recognized by their source grammars. References in document
-  text must be relative to the source and remain within the workspace. Use
+  and listings recognized by their source grammars. Markdown examples in
+  fenced code blocks are literal text. References in document text must be
+  relative to the source and remain within the workspace. Use
   `source.resources` for any additional files.
 - The DOCX backends wrap the legacy renderers, which do not measure fidelity
   losses; none are reported, and that is stated in each build's
