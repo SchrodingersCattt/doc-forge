@@ -42,7 +42,7 @@ SYMMETRIC_RELATION_TYPES = ("association", "contrast", "contradiction")
 # For these two the source may be free text instead of a claim.
 TEXT_SOURCE_RELATION_TYPES = ("condition", "assumption")
 
-_ANCHOR_FIELDS = frozenset({"document", "block", "label", "quote"})
+_ANCHOR_FIELDS = frozenset({"document", "block", "label", "quote", "block_digest"})
 _RELATION_ANCHOR_FIELDS = _ANCHOR_FIELDS | {"connective", "occurrence", "of"}
 _EVIDENCE_FIELDS = frozenset({"ref", "role", "version"})
 _REVIEW_FIELDS = frozenset({"path", "digest"})
@@ -97,7 +97,7 @@ def _items(value: object, *, label: str) -> tuple[Any, ...]:
 
 def _validate_anchor(anchor: "Anchor | RelationAnchor") -> None:
     validate_id(anchor.document, label="anchor document id")
-    for name in ("block", "label", "quote"):
+    for name in ("block", "label", "quote", "block_digest"):
         if not isinstance(getattr(anchor, name), str):
             raise ValueError(f"anchor {name} in document {anchor.document!r} must be a string")
     if bool(anchor.block) == bool(anchor.label):
@@ -111,6 +111,10 @@ def _validate_anchor(anchor: "Anchor | RelationAnchor") -> None:
         _line(anchor.label, label=f"anchor label in document {anchor.document!r}")
     if anchor.quote:
         _text(anchor.quote, label=f"anchor quote in document {anchor.document!r}", allow_blank=False)
+    if anchor.block_digest:
+        if not anchor.block:
+            raise ValueError("anchor block_digest requires a block id")
+        parse_digest(anchor.block_digest, label=f"digest of {anchor.target} in document {anchor.document!r}")
 
 
 def _anchor_dict(anchor: "Anchor | RelationAnchor") -> dict[str, Any]:
@@ -121,6 +125,8 @@ def _anchor_dict(anchor: "Anchor | RelationAnchor") -> dict[str, Any]:
         payload["label"] = anchor.label
     if anchor.quote:
         payload["quote"] = anchor.quote
+    if anchor.block_digest:
+        payload["block_digest"] = anchor.block_digest
     return payload
 
 
@@ -132,17 +138,16 @@ class Anchor:
     alternative: a label written in the source (``\\label{...}``), which
     resolves to the block that holds it.  Exactly one of the two is given.
 
-    ``quote`` is an optional short piece of the block's text.  The ids the
-    Markdown and TeX readers assign are positional (``b1``, ``b2``, ...), so
-    inserting a paragraph moves every later id.  With a quote, a block id
-    that now names other text is reported as unresolved instead of being
-    accepted.
+    ``quote`` is an optional excerpt used to check the anchor and suggest
+    candidate blocks. For positional ids (such as ``b1``), ``block_digest``
+    verifies the complete block independently of its position.
     """
 
     document: str
     block: str = ""
     label: str = ""
     quote: str = ""
+    block_digest: str = ""
 
     def __post_init__(self) -> None:
         _validate_anchor(self)
@@ -161,7 +166,7 @@ class Anchor:
         value = _record(value, label="anchor", allowed=_ANCHOR_FIELDS, required=("document",))
         return cls(
             document=value["document"], block=value.get("block", ""), label=value.get("label", ""),
-            quote=value.get("quote", ""),
+            quote=value.get("quote", ""), block_digest=value.get("block_digest", ""),
         )
 
 
@@ -184,6 +189,7 @@ class RelationAnchor:
     quote: str = ""
     occurrence: int | None = None
     of: int | None = None
+    block_digest: str = ""
 
     def __post_init__(self) -> None:
         _validate_anchor(self)
@@ -222,7 +228,7 @@ class RelationAnchor:
         return cls(
             document=value["document"], connective=value["connective"], block=value.get("block", ""),
             label=value.get("label", ""), quote=value.get("quote", ""), occurrence=value.get("occurrence"),
-            of=value.get("of"),
+            of=value.get("of"), block_digest=value.get("block_digest", ""),
         )
 
 
@@ -494,6 +500,37 @@ def _evidence_cycle(claims: Mapping[str, Claim]) -> tuple[str, ...]:
     return ()
 
 
+def _circular_evidence_pin(claims: Mapping[str, Claim], relations: tuple[Relation, ...]) -> tuple[str, ...]:
+    """Return a cycle involving an explicit evidence pin and a dependence relation."""
+
+    citations = {
+        claim.id: [entry.ref[6:] for entry in claim.evidence if entry.ref.startswith("claim:")]
+        for claim in claims.values()
+    }
+    dependencies = {claim: list(cited) for claim, cited in citations.items()}
+    for relation in relations:
+        if relation.carries_dependence and relation.source:
+            dependencies[relation.target].append(relation.source)
+    for dependent, cited in citations.items():
+        for source in cited:
+            trail: dict[str, str | None] = {source: None}
+            pending = [source]
+            while pending:
+                current = pending.pop()
+                if current == dependent:
+                    path = [current]
+                    previous = trail[current]
+                    while previous is not None:
+                        path.append(previous)
+                        previous = trail[previous]
+                    return (dependent, *reversed(path))
+                for following in dependencies[current]:
+                    if following not in trail:
+                        trail[following] = current
+                        pending.append(following)
+    return ()
+
+
 @dataclass(frozen=True)
 class ArgumentGraph:
     """A ``docforge.arguments.v1`` graph: claims and the relations between them.
@@ -558,6 +595,9 @@ class ArgumentGraph:
                 if key in directed:
                     raise ValueError(f"relation {relation.id}: repeats relation {directed[key]}")
                 directed[key] = relation.id
+        circular_pin = _circular_evidence_pin(by_id, relations)
+        if circular_pin:
+            raise ValueError(f"claim evidence pin creates a cycle with dependence relations: {' -> '.join(circular_pin)}")
 
     def claim(self, claim_id: str) -> Claim:
         """Return the claim with *claim_id*; raise ``ValueError`` when there is none."""

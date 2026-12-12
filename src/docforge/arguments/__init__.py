@@ -13,7 +13,7 @@ connective word and does not judge whether evidence supports a claim.  See
 
 from __future__ import annotations
 
-from .anchors import BlockResolution, ConnectiveLocation, block_text, locate_connective, resolve_block
+from .anchors import BlockResolution, ConnectiveLocation, block_anchor_digest, block_text, locate_connective, resolve_block
 from .annotate import ATTR_CLAIMS, ATTR_REF, ATTR_RELATIONS, ATTR_STATE, annotate_document, claim_state
 from .impact import AffectedClaim, ImpactStep, claims_affected_by, ref_affects, to_usage_records
 from .model import (
@@ -66,7 +66,7 @@ __all__ = [
     "AffectedClaim", "Anchor", "ArgumentGraph", "BlockResolution", "Claim", "ClaimAssessment",
     "ConnectiveLocation", "Evidence", "EvidenceState", "ImpactStep", "Relation", "RelationAnchor", "ReviewRef",
     "ReviewState", "UpstreamIssue",
-    "annotate_document", "assess_claims", "block_text", "check_arguments", "claim_content_digest", "claim_state",
+    "annotate_document", "assess_claims", "block_anchor_digest", "block_text", "check_arguments", "claim_content_digest", "claim_state",
     "claim_version", "claims_affected_by", "current_versions", "dumps_graph", "load_evidence_versions",
     "load_graph", "locate_connective", "lookup_version", "premise_bindings", "premise_sources", "read_sources", "record_review", "ref_affects",
     "resolve_block", "to_usage_records", "write_graph",

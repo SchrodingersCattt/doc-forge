@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from docforge.api import read
 from docforge.arguments import (
     Anchor,
     ArgumentGraph,
@@ -14,6 +15,7 @@ from docforge.arguments import (
     Evidence,
     Relation,
     RelationAnchor,
+    block_anchor_digest,
     record_review,
     write_graph,
 )
@@ -38,11 +40,12 @@ def workspace(tmp_path: Path) -> Path:
     (tmp_path / "discussion.tex").write_text(TEX, encoding="utf-8")
     (tmp_path / "versions.json").write_text(json.dumps({"data:series#/rows/3": V1}), encoding="utf-8")
     (tmp_path / "changed.json").write_text(json.dumps({"data:series#/rows/3": V2}), encoding="utf-8")
+    digest = block_anchor_digest(read(tmp_path / "main.md").document.blocks[1])
     graph = ArgumentGraph(
         (
             Claim(
                 "rise", "The signal rises.", "observation",
-                anchors=(Anchor("main", block="b2", quote="signal rises"),),
+                anchors=(Anchor("main", block="b2", quote="signal rises", block_digest=digest),),
                 evidence=(Evidence("data:series#/rows/3", "supports"),),
             ),
             Claim(
@@ -52,7 +55,7 @@ def workspace(tmp_path: Path) -> Path:
         ),
         (
             Relation("r1", "explanation", "barrier", source="rise",
-                     anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises")),
+                     anchor=RelationAnchor("main", "therefore", block="b2", quote="signal rises", block_digest=digest)),
         ),
     )
     graph = record_review(graph, "rise", actor=Actor("human", "reviewer-a"), verdict="accepted",

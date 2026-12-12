@@ -16,11 +16,13 @@ import re
 from dataclasses import dataclass
 from typing import Iterator
 
+from ..contracts import Digest, digest_json
 from ..semantic import BlockNode, InlineNode, SemanticDocument
 from .model import Anchor, RelationAnchor
 
 
 _WHITESPACE = re.compile(r"\s+")
+_POSITIONAL_BLOCK_ID = re.compile(r"b[1-9][0-9]*")
 _MAX_CANDIDATES = 5
 # Block kinds whose text lives in an attribute instead of in inline nodes.
 _TEXT_ATTR = {"math": "tex", "code": "code", "reference_entry": "text"}
@@ -40,6 +42,12 @@ def block_text(block: BlockNode) -> str:
     if block.inlines:
         return "".join(_inline_text(node) for node in block.inlines)
     return block.attr(_TEXT_ATTR.get(block.kind, ""))
+
+
+def block_anchor_digest(block: BlockNode) -> Digest:
+    """Digest a block's complete semantic content, excluding ids and source positions."""
+
+    return digest_json(block.project())
 
 
 def _squash(text: str) -> str:
@@ -68,10 +76,9 @@ class BlockResolution:
     """Result of resolving the block of an anchor.
 
     ``state`` is ``resolved``, ``unresolved`` or ``ambiguous``.  ``reason``
-    is ``missing`` (no such block or label), ``duplicate`` (more than one) or
-    ``quote`` (the block exists but does not hold the quoted text).
-    ``candidates`` lists up to five ids of blocks whose own text holds the
-    quote; it is a hint for the author and is never used as the answer.
+    identifies a missing or duplicate target, an unverified positional id,
+    or content that differs from the stored quote or block digest.
+    ``candidates`` lists up to five matching ids as hints for the author.
     """
 
     state: str
@@ -119,10 +126,29 @@ def resolve_block(document: SemanticDocument, anchor: Anchor | RelationAnchor) -
                 "it may be a different block than the one that was anchored"
             ),
         )
-    if anchor.block and anchor.quote and len(candidates) > 1:
+    positional = bool(_POSITIONAL_BLOCK_ID.fullmatch(anchor.block))
+    if anchor.block_digest:
+        if block_anchor_digest(block) != anchor.block_digest:
+            return BlockResolution(
+                "unresolved", reason="content", candidates=tuple(item for item in candidates if item != block.id),
+                detail=f"{anchor.target} of document {anchor.document} differs from the recorded block content",
+            )
+        if positional:
+            same_content = [item.id for item in blocks if block_anchor_digest(item) == anchor.block_digest]
+            if len(same_content) > 1:
+                return BlockResolution(
+                    "ambiguous", reason="content", candidates=tuple(same_content[:_MAX_CANDIDATES]),
+                    detail=f"the content at {anchor.target} occurs in multiple blocks of document {anchor.document}",
+                )
+    elif positional:
+        if len(candidates) > 1:
+            return BlockResolution(
+                "ambiguous", reason="quote", candidates=candidates,
+                detail=f"the quote at {anchor.target} occurs in multiple blocks of document {anchor.document}",
+            )
         return BlockResolution(
-            "ambiguous", reason="quote", candidates=candidates,
-            detail=f"the quote at {anchor.target} occurs in multiple blocks of document {anchor.document}",
+            "unresolved", reason="unpinned",
+            detail=f"positional {anchor.target} of document {anchor.document} needs a block_digest or a source label",
         )
     return BlockResolution("resolved", block=block)
 
@@ -213,6 +239,6 @@ def reserve_connective(cuts: ConnectiveCuts, block_id: str, location: Connective
 
 
 __all__ = [
-    "BlockResolution", "ConnectiveLocation", "block_text", "connective_pattern", "locate_connective",
+    "BlockResolution", "ConnectiveLocation", "block_anchor_digest", "block_text", "connective_pattern", "locate_connective",
     "resolve_block",
 ]
