@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, Sequence
 
 from ..adapters.protocol import require_valid_document
@@ -36,14 +37,14 @@ from ..contracts import (
     ResourceRef,
     digest_bytes,
     handle_attrs,
-    is_absolute_path,
     validate_id,
 )
 from ..pipeline.models import Diagnostic
 from ..semantic import BlockNode, InlineNode, SemanticDocument
 from .assets import BASE_CSS, INSPECTOR_JS, THEME_CSS
 from .markup import SVG, Element, el, serialize_document
-from .metadata import SECTION_OCCURRENCES, build_metadata, metadata_entries, resolve_state, stated_states
+from .media import embed_image
+from .metadata import SECTION_OCCURRENCES, build_metadata, is_path_text, metadata_entries, resolve_state, stated_states
 from .sanitize import check_image_path, check_link, css_external_reference, sanitize_fragment, script_json
 
 
@@ -127,8 +128,8 @@ def html_capabilities() -> CapabilityReport:
             "header cells are written only where the tree marks a row or cell with header=true",
         ),
         Capability(
-            "media.embedding", "unsupported",
-            "images are referenced by their relative path; the backend does not copy or embed them",
+            "media.embedding", "degraded",
+            "local PNG, JPEG and GIF images can be embedded; other formats require a relative image link or a fragment",
         ),
         Capability("style.profile", "unsupported", "StyleProfile and template styles are not applied"),
     ))
@@ -288,7 +289,7 @@ class _Page:
         if button:
             shown = " ".join(label.split())[:120]
             element.attrs["role"] = "button"
-            element.attrs["aria-label"] = f"{shown} ({description})" if shown else description
+            element.attrs["aria-label"] = f"{shown} ({description})" if shown and not is_path_text(shown) else description
         else:
             element.attrs["title"] = description
         self.handles.append(HandleInfo(attrs[ATTR_REF], css_class, state, occurrence))
@@ -374,10 +375,17 @@ def _walk_inlines(nodes: Sequence[InlineNode]):
 class _DocumentRenderer:
     """Walks one semantic tree and builds the ``article`` element."""
 
-    def __init__(self, document: SemanticDocument, page: _Page, fragments: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        document: SemanticDocument,
+        page: _Page,
+        fragments: Mapping[str, str | bytes],
+        asset_root: Path | None,
+    ) -> None:
         self.document = document
         self.page = page
         self.fragments = fragments
+        self.asset_root = asset_root
         self.used_fragments: set[str] = set()
         self.labels: dict[str, str] = {}
         self.citation_targets: dict[str, str] = {}
@@ -457,7 +465,7 @@ class _DocumentRenderer:
         if method is None:
             return self.unrepresented(block)
         element = method(block)
-        if block.attr(NODE_ATTR_REF) and block.kind != "table_cell":
+        if block.kind != "table":
             self.block_handle(element, block)
         return element
 
@@ -484,7 +492,7 @@ class _DocumentRenderer:
                 block=block.id,
             )
         anchor = provenance.anchor
-        if anchor and (is_absolute_path(anchor) or "\\" in anchor or ".." in anchor.split("/")):
+        if anchor and (is_path_text(anchor) or "\\" in anchor or ".." in anchor.split("/")):
             self.page.add(
                 "warning", "html.source_reduced",
                 f"block {block.id}: the anchor of its provenance looks like a path outside the source and was not written",
@@ -493,11 +501,12 @@ class _DocumentRenderer:
             anchor = ""
         return (name + ("#" + anchor if anchor else "")) or None
 
-    def block_handle(self, element: Element, block: BlockNode) -> None:
-        self.page.apply_handle(
-            element, block.attr(NODE_ATTR_REF), block.attr(NODE_ATTR_OCCURRENCE), block.attr(NODE_ATTR_STATE),
-            where=f"block {block.id}", button=False,
-        )
+    def block_handle(self, element: Element, block: BlockNode, *, button: bool = False) -> None:
+        if any(name == NODE_ATTR_REF for name, _ in block.attrs):
+            self.page.apply_handle(
+                element, block.attr(NODE_ATTR_REF), block.attr(NODE_ATTR_OCCURRENCE), block.attr(NODE_ATTR_STATE),
+                where=f"block {block.id}", button=button, label=element.text_content() if button else "",
+            )
 
     def unrepresented(self, block: BlockNode, reason: str = "") -> Element:
         text = block.plain() or next(
@@ -511,7 +520,9 @@ class _DocumentRenderer:
         )
         attrs = self.base_attrs(block, **{"class": CLASS_UNREPRESENTED, ATTR_KIND: block.kind, "role": "note"})
         attrs["aria-label"] = f"{block.kind} content shown as plain text"
-        return el("div", attrs, el("pre", None, text or f"[{block.kind} block without text]"))
+        element = el("div", attrs, el("pre", None, text or f"[{block.kind} block without text]"))
+        self.block_handle(element, block)
+        return element
 
     def _stray_children(self, block: BlockNode, element: Element) -> None:
         """Blocks nested under a kind that holds only inline content are shown as marked text."""
@@ -561,8 +572,7 @@ class _DocumentRenderer:
             item = el("li", self.base_attrs(child))
             self.inlines(child.inlines, item, child)
             self.children(child.children, item)
-            if child.attr(NODE_ATTR_REF):
-                self.block_handle(item, child)
+            self.block_handle(item, child)
             element.append(item)
         return element
 
@@ -575,8 +585,7 @@ class _DocumentRenderer:
             if index == 0:
                 node = el("caption", self.base_attrs(item))
                 self.inlines(item.inlines, node, item)
-                if item.attr(NODE_ATTR_REF):
-                    self.block_handle(node, item)
+                self.block_handle(node, item)
                 element.append(node)
             else:
                 element.children[0].append(self.unrepresented(item, "a table can carry one caption"))  # type: ignore[union-attr]
@@ -598,6 +607,7 @@ class _DocumentRenderer:
                     written = self.cell(cell, in_header=tag == "thead")
                     marked = marked or written.tag == "th"
                     line.append(written)
+                self.block_handle(line, row)
                 section.append(line)
             element.append(section)
         strays = [child for child in block.children if child.kind not in {"table_row", "caption"}]
@@ -608,6 +618,7 @@ class _DocumentRenderer:
             element.append(section)
         if not marked:
             self.page.exercised.add("table.headers")
+        self.block_handle(element, block)
         return element
 
     def cell(self, cell: BlockNode, *, in_header: bool) -> Element:
@@ -624,19 +635,15 @@ class _DocumentRenderer:
         if alignment in {"left", "center", "right"}:
             attrs["class"] = f"df-align-{alignment}"
         element = el("th" if header else "td", attrs)
-        if cell.attr(NODE_ATTR_REF) and not cell.children:
+        if any(name == NODE_ATTR_REF for name, _ in cell.attrs) and not cell.children:
             # The handle is a button inside the cell, so the cell keeps its table role.
             content = el("span")
             self.inlines(cell.inlines, content, cell)
-            self.page.apply_handle(
-                content, cell.attr(NODE_ATTR_REF), cell.attr(NODE_ATTR_OCCURRENCE), cell.attr(NODE_ATTR_STATE),
-                where=f"block {cell.id}", button=True, label=content.text_content(),
-            )
+            self.block_handle(content, cell, button=True)
             return element.append(content)
         self.inlines(cell.inlines, element, cell)
         self.children(cell.children, element)
-        if cell.attr(NODE_ATTR_REF):
-            self.block_handle(element, cell)
+        self.block_handle(element, cell)
         return element
 
     def figure(self, block: BlockNode) -> Element:
@@ -644,12 +651,11 @@ class _DocumentRenderer:
         captions = [child for child in block.children if child.kind == "caption"]
         alt = block.attr("alt") or (_plain(captions[0].inlines) if captions else "")
         element.append(self._figure_content(block, element.attrs.get("id") or block_dom_id(block.id), alt))
-        for index, child in enumerate(block.children):
+        for child in block.children:
             if child.kind == "caption" and child is captions[0]:
                 caption = el("figcaption", self.base_attrs(child))
                 self.inlines(child.inlines, caption, child)
-                if child.attr(NODE_ATTR_REF):
-                    self.block_handle(caption, child)
+                self.block_handle(caption, child)
                 element.append(caption)
             else:
                 element.append(self.block(child))
@@ -657,33 +663,56 @@ class _DocumentRenderer:
 
     def _figure_content(self, block: BlockNode, dom_id: str, alt: str) -> Element:
         where = f"block {block.id}"
-        key = self._fragment_key(block)
+        ref_text = block.attr(NODE_ATTR_REF)
+        try:
+            ref = ResourceRef.parse(ref_text) if ref_text else None
+        except ValueError:
+            ref = None  # The block handle reports the malformed reference.
+        pinned = ref if ref is not None and ref.kind == "figure" and ref.version else None
+        key = self._fragment_key(block, ref)
         if key is not None:
             self.used_fragments.add(key)
-            root = embed_fragment(self.page, self.fragments[key], id_prefix=dom_id + FRAGMENT_ID_SEPARATOR, where=where)
+            root = embed_fragment(
+                self.page, self.fragments[key], id_prefix=dom_id + FRAGMENT_ID_SEPARATOR, where=where, pinned=pinned,
+            )
             if root is not None:
                 return root
-        resource = self.document.resource(block.attr("resource"))
-        path = block.attr("path") or (resource.path if resource is not None else "")
-        if path and key is None:
-            decision = check_image_path(path)
-            if decision.url is not None:
-                self.page.exercised.add("media.embedding")
-                return el("img", {"src": decision.url, "alt": alt})
-            self.page.loss(
-                "html.image_path_rejected", f"{where}: the image path was not written: {decision.reason}", block=block.id,
+        elif pinned is not None:
+            self.page.add(
+                "error", "html.figure_fragment_missing",
+                f"{where}: pinned figure {pinned.without_selector()} has no matching versioned fragment",
+                block=block.id,
             )
-        elif key is None:
-            self.page.add("warning", "html.figure_without_content", f"{where}: the figure has no fragment and no image path", block=block.id)
+        else:
+            resource = self.document.resource(block.attr("resource"))
+            path = block.attr("path") or (resource.path if resource is not None else "")
+            if path:
+                decision = check_image_path(path)
+                if self.asset_root is None:
+                    self.page.exercised.add("media.embedding")
+                if decision.url is None:
+                    severity = "error" if self.asset_root is not None else "warning"
+                    self.page.add(
+                        severity, "html.image_path_rejected",
+                        f"{where}: the image path was not written: {decision.reason}", block=block.id, category="loss",
+                    )
+                elif self.asset_root is None:
+                    return el("img", {"src": decision.url, "alt": alt})
+                else:
+                    try:
+                        image = embed_image(self.asset_root, decision.url, resource.sha256 if resource else "")
+                    except ValueError as error:
+                        self.page.add("error", "html.image_unavailable", f"{where}: {error}", block=block.id)
+                    else:
+                        return el("img", {"src": image, "alt": alt})
+            else:
+                self.page.add("warning", "html.figure_without_content", f"{where}: the figure has no fragment and no image path", block=block.id)
         return el("p", {"class": "df-missing"}, "[Figure content is not available in this page.]")
 
-    def _fragment_key(self, block: BlockNode) -> str | None:
-        candidates = [block.attr(NODE_ATTR_REF)]
-        try:
-            candidates.append(str(ResourceRef.parse(block.attr(NODE_ATTR_REF)).unpinned().without_selector()))
-        except ValueError:
-            pass
-        candidates.append(block.attr("resource"))
+    def _fragment_key(self, block: BlockNode, ref: ResourceRef | None) -> str | None:
+        candidates = [] if ref is None else [str(ref), str(ref.without_selector())]
+        if ref is None or not (ref.kind == "figure" and ref.version):
+            candidates.append(block.attr("resource"))
         return next((key for key in candidates if key and key in self.fragments), None)
 
     def caption(self, block: BlockNode) -> Element:
@@ -696,7 +725,7 @@ class _DocumentRenderer:
     def math(self, block: BlockNode) -> Element:
         self.page.exercised.add("math.typesetting")
         tex = block.attr("tex") or _plain(block.inlines)
-        attrs = self.base_attrs(block, **{"class": "df-math df-math-display", "role": "math", "aria-label": tex})
+        attrs = self.base_attrs(block, **{"class": "df-math df-math-display", "role": "math", "aria-label": "TeX source" if is_path_text(tex) else tex})
         element = el("div", attrs, tex)
         self._stray_children(block, element)
         return element
@@ -745,8 +774,7 @@ class _DocumentRenderer:
             element.append(block.attr("text"))
         if tag == "li":
             self.children(block.children, element)
-            if block.attr(NODE_ATTR_REF):
-                self.block_handle(element, block)
+            self.block_handle(element, block)
         else:
             self._stray_children(block, element)
         return element
@@ -759,7 +787,7 @@ class _DocumentRenderer:
 
     def inline(self, node: InlineNode, block: BlockNode, *, in_link: bool) -> Element | str:
         rendered = self._inline(node, block, in_link=in_link)
-        if not node.attr(NODE_ATTR_REF):
+        if not any(name == NODE_ATTR_REF for name, _ in node.attrs):
             return rendered
         if not isinstance(rendered, Element) or rendered.tag != "span" or rendered.attrs:
             rendered = el("span", None, rendered)
@@ -782,7 +810,7 @@ class _DocumentRenderer:
         if kind == "math":
             self.page.exercised.add("math.typesetting")
             css = "df-math df-math-display" if node.attr("display") == "true" else "df-math"
-            return el("span", {"class": css, "role": "math", "aria-label": node.text}, node.text)
+            return el("span", {"class": css, "role": "math", "aria-label": "TeX source" if is_path_text(node.text) else node.text}, node.text)
         if kind == "span":
             label = node.attr("label")
             if label:
@@ -851,7 +879,25 @@ def _is_table_caption(block: BlockNode) -> bool:
     return block.kind == "caption" and block.attr("kind") == "table"
 
 
-def embed_fragment(page: _Page, fragment: str | bytes, *, id_prefix: str, where: str) -> Element | None:
+def panel_matches_figure(figure: ResourceRef, ref_text: str | None) -> bool:
+    """Check a fragment panel against the enclosing pinned figure before it is shown."""
+
+    if ref_text is None:
+        return True
+    try:
+        ref = ResourceRef.parse(ref_text)
+    except ValueError:
+        return True  # The handle validator reports the malformed reference.
+    if ref.kind != "figure" or not ref.part:
+        return True
+    return ref.id == figure.id and ref.version == figure.version and (
+        not figure.part or ref.part == figure.part or ref.part.startswith(figure.part + "/")
+    )
+
+
+def embed_fragment(
+    page: _Page, fragment: str | bytes, *, id_prefix: str, where: str, pinned: ResourceRef | None = None,
+) -> Element | None:
     """Sanitize *fragment*, validate its handles and report what was removed."""
 
     result = sanitize_fragment(fragment, id_prefix=id_prefix)
@@ -864,8 +910,16 @@ def embed_fragment(page: _Page, fragment: str | bytes, *, id_prefix: str, where:
     if result.root is None:
         page.add("error", "html.fragment_rejected", f"{where}: the fragment was not embedded: {result.error}")
         return None
+    if pinned is not None:
+        for element in result.root.iter():
+            if not panel_matches_figure(pinned, element.attrs.get(ATTR_REF)):
+                page.add(
+                    "error", "html.figure_fragment_mismatch",
+                    f"{where}: a panel does not identify the pinned figure {pinned.without_selector()}; the fragment was not written",
+                )
+                return None
     for element in result.root.iter():
-        ref = element.attrs.pop(ATTR_REF, "")
+        ref = element.attrs.pop(ATTR_REF, None)
         occurrence = element.attrs.pop(ATTR_OCCURRENCE, "")
         declared = element.attrs.pop(ATTR_STATE, "")
         tokens = element.attrs.get("class", "").split()
@@ -876,7 +930,7 @@ def embed_fragment(page: _Page, fragment: str | bytes, *, id_prefix: str, where:
         else:
             element.attrs.pop("class", None)
         if not ref:
-            if occurrence or declared or classes:
+            if ref is not None or occurrence or declared or classes:
                 page.add(
                     "error", "html.invalid_handle",
                     f"{where}: a fragment <{element.tag}> has handle attributes or a handle class but no {ATTR_REF}; they were not written",
@@ -1009,9 +1063,11 @@ def render_document(
     *,
     document_id: str,
     inspection: Mapping[str, Any] | None = None,
-    fragments: Mapping[str, str] | None = None,
+    fragments: Mapping[str, str | bytes] | None = None,
     title: str | None = None,
     theme: str | None = None,
+    asset_root: str | os.PathLike[str] | None = None,
+    source_revision: str | None = None,
 ) -> HtmlResult:
     """Render *document* as one static inspection page.
 
@@ -1019,9 +1075,12 @@ def render_document(
     page and every occurrence handle must belong to it.  ``inspection`` is
     the metadata mapping described in ``docforge.html.metadata``.
     ``fragments`` maps a figure block to pre-rendered SVG or XHTML text; a
-    figure looks for its ``df-ref`` text, then that reference without version
-    and selector, then its ``resource`` attribute.  ``title`` overrides the
-    document title.  ``theme`` replaces the default theme CSS.
+    figure looks for its ``df-ref`` text, then the reference without its
+    selector while retaining its version. Unpinned figures also look up
+    their ``resource`` attribute. With ``asset_root``, relative raster images
+    are embedded from that directory. ``source_revision`` records the source
+    digest beside the anchors. ``title`` overrides the document title.
+    ``theme`` replaces the default theme CSS.
 
     Problems in the content are returned as diagnostics, never raised: an
     unusable ``df-ref``, an unsafe link, a fragment that was refused, a block
@@ -1030,7 +1089,7 @@ def render_document(
     (``SemanticDocument.validate``), or inspection metadata that
     ``build_metadata`` refuses.
 
-    The same arguments always give the same bytes.
+    The same inputs, including any embedded image bytes, give the same HTML.
     """
 
     validate_id(document_id, label="document id")
@@ -1038,8 +1097,8 @@ def render_document(
     for key, value in (fragments or {}).items():
         if not isinstance(key, str) or not isinstance(value, (str, bytes)):
             raise ValueError(f"fragments maps reference text to SVG or XHTML text; got {key!r}: {type(value).__name__}")
-    page = _Page(build_metadata(inspection, document_id=document_id), document_id)
-    renderer = _DocumentRenderer(document, page, dict(fragments or {}))
+    page = _Page(build_metadata(inspection, document_id=document_id, source_revision=source_revision), document_id)
+    renderer = _DocumentRenderer(document, page, dict(fragments or {}), Path(asset_root) if asset_root is not None else None)
     shown_title = title if title is not None else document.metadata.title
     article = el("article", {"id": DOCUMENT_ELEMENT_ID, ATTR_DOCUMENT: document_id}, "\n")
     page.ids.add(DOCUMENT_ELEMENT_ID)
@@ -1086,7 +1145,8 @@ def render_resource_page(
     figure = el("figure", {"id": RESOURCE_ELEMENT_ID})
     where = f"resource {name}"
     page.apply_handle(figure, str(resource), "", "", where=where, button=False)
-    root = embed_fragment(page, fragment, id_prefix=RESOURCE_ELEMENT_ID + FRAGMENT_ID_SEPARATOR, where=where)
+    pinned = resource if resource.kind == "figure" and resource.version else None
+    root = embed_fragment(page, fragment, id_prefix=RESOURCE_ELEMENT_ID + FRAGMENT_ID_SEPARATOR, where=where, pinned=pinned)
     figure.append(root if root is not None else el("p", {"class": "df-missing"}, "[Figure content is not available in this page.]"))
     shown_title = title if title is not None else name
     figure.append(el("figcaption", None, shown_title))

@@ -21,6 +21,7 @@ from lxml import etree
 
 from ..contracts import ATTR_OCCURRENCE, ATTR_REF, ATTR_STATE, HANDLE_CLASSES, is_absolute_path
 from .markup import HTML, SVG, Element
+from .metadata import is_path_text
 
 
 LINK_SCHEMES = frozenset({"http", "https", "mailto"})
@@ -293,6 +294,9 @@ class _Sanitizer:
         return attrs
 
     def attribute(self, name: str, value: str, kind: str) -> str | None:
+        if (name.startswith(("data-", "aria-")) or name == "title") and is_path_text(value):
+            self.note("attribute", name, active=False)
+            return None
         if name in _CONTRACT_ATTRIBUTES:
             return value
         if name == "id":

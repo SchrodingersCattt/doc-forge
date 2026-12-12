@@ -57,7 +57,11 @@ def render_source(
         raise ValueError(f"HTML projection reads Markdown or LaTeX sources, not {fmt}: {path.name}")
     resolved_id = document_id if document_id is not None else document_id_from_name(path)
     loaded = read(path)
-    result = render_document(loaded.document, document_id=resolved_id, inspection=inspection, title=title)
+    result = render_document(
+        loaded.document, document_id=resolved_id, inspection=inspection, title=title,
+        source_revision=f"sha256:{loaded.source.sha256}" if loaded.source else None,
+        asset_root=path.parent,
+    )
     return replace(result, diagnostics=tuple(loaded.diagnostics) + result.diagnostics)
 
 

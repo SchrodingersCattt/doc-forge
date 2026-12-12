@@ -108,12 +108,13 @@ INSPECTOR_JS = """\
   function own(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
   function isObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
   function section(name) { return own(meta, name) && isObject(meta[name]) ? meta[name] : {}; }
-  function entryFor(key) {
-    if (own(resources, key) && isObject(resources[key])) { return resources[key]; }
-    if (own(relations, key) && isObject(relations[key])) { return relations[key]; }
-    return null;
+  function entriesFor(key) {
+    return [resources, relations].filter(function (section) {
+      return own(section, key) && isObject(section[key]);
+    }).map(function (section) { return section[key]; });
   }
   function withoutSelector(ref) { var cut = ref.indexOf("#"); return cut < 0 ? ref : ref.slice(0, cut); }
+  function knownEntry(ref) { return entriesFor(ref).length || entriesFor(withoutSelector(ref)).length; }
   function withoutVersion(ref) {
     var head = withoutSelector(ref);
     var at = head.indexOf("@");
@@ -139,9 +140,11 @@ INSPECTOR_JS = """\
   }
   function render(value, depth) {
     if (value === null || value === undefined) { return make("span", "(none)"); }
-    if (typeof value === "string") { return entryFor(value) ? refButton(value) : make("span", value); }
-    if (typeof value !== "object") { return make("span", String(value)); }
-    if (depth > 5) { return make("span", JSON.stringify(value)); }
+    if (typeof value === "string") { return knownEntry(value) ? refButton(value) : make("span", value); }
+    if (typeof value !== "object") { return make("span", Object.is(value, -0) ? "-0" : String(value)); }
+    if (depth > 5) {
+      return make("span", JSON.stringify(value, function (key, item) { return Object.is(item, -0) ? "-0" : item; }));
+    }
     if (Array.isArray(value)) {
       if (!value.length) { return make("span", "(none)"); }
       var list = make("ul");
@@ -175,7 +178,7 @@ INSPECTOR_JS = """\
       var list = make("ul");
       entry.upstream.forEach(function (item) {
         var line = list.appendChild(make("li"));
-        if (typeof item === "string" && entryFor(item)) { line.appendChild(refButton(item)); }
+        if (typeof item === "string" && knownEntry(item)) { line.appendChild(refButton(item)); }
         else { line.appendChild(make("span", String(item) + " (no metadata in this page)")); }
       });
       block("Upstream", entry.upstream.length ? list : make("p", "(none recorded)"));
@@ -188,12 +191,17 @@ INSPECTOR_JS = """\
   }
   function show(ref, element) {
     var whole = withoutSelector(ref);
-    var exact = entryFor(ref);
-    var base = whole === ref ? null : entryFor(whole);
-    var known = exact || base;
-    var state = element ? element.getAttribute("data-df-state") : (known && known.state);
-    if (typeof state !== "string" || !own(STATES, state)) { state = "unknown"; }
+    var exact = entriesFor(ref);
+    var base = whole === ref ? [] : entriesFor(whole);
+    var entries = exact.concat(base);
     var occurrence = element ? element.getAttribute("data-df-occurrence") : null;
+    var local = occurrence && own(occurrences, occurrence) ? occurrences[occurrence] : null;
+    var states = [element && element.getAttribute("data-df-state"), local && local.state]
+      .concat(entries.map(function (entry) { return entry.state; }))
+      .filter(function (state) { return typeof state === "string" && own(STATES, state); });
+    var state = entries.length && states.length
+      ? states.find(function (state) { return state !== "current"; }) || "current"
+      : "unknown";
     clear(body);
     select(element);
     heading.textContent = withoutVersion(ref);
@@ -207,13 +215,13 @@ INSPECTOR_JS = """\
     if (occurrence && own(occurrences, occurrence) && isObject(occurrences[occurrence])) {
       block("This occurrence", fields(occurrences[occurrence], 0));
     }
-    if (!known) {
+    if (!entries.length) {
       body.appendChild(make("p", "No inspection metadata was supplied for this reference, so its state is unknown."));
     }
-    if (exact) { describe("Recorded for this reference", exact); }
-    if (base) { describe("Recorded for " + whole, base); }
+    exact.forEach(function (entry) { describe("Recorded for this reference", entry); });
+    base.forEach(function (entry) { describe("Recorded for " + whole, entry); });
     var same = handles().filter(function (other) {
-      return other !== element && withoutVersion(other.getAttribute("data-df-ref")) === withoutVersion(ref);
+      return other !== element && other.getAttribute("data-df-ref") === ref;
     });
     if (same.length) {
       var uses = make("ul");

@@ -32,12 +32,19 @@ SECTION_RELATIONS = "relations"
 SECTION_BUILD = "build"
 METADATA_SECTIONS = (SECTION_RESOURCES, SECTION_OCCURRENCES, SECTION_RELATIONS, SECTION_BUILD)
 # Keys the renderer writes itself; a caller may not supply them.
-RESERVED_KEYS = ("schema", "document", "resource")
+SOURCE_REVISION = "source_revision"
+RESERVED_KEYS = ("schema", "document", "resource", SOURCE_REVISION)
 
 _MAX_REPORTED_PATHS = 5
 
 
-def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "", resource: str = "") -> dict[str, Any]:
+def build_metadata(
+    inspection: Mapping[str, Any] | None,
+    *,
+    document_id: str = "",
+    resource: str = "",
+    source_revision: str | None = None,
+) -> dict[str, Any]:
     """Validate *inspection* and return the record to embed.
 
     The result always has ``schema``, ``snapshot`` (a digest or ``None``),
@@ -62,6 +69,7 @@ def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "
         raise ValueError(f"inspection metadata must be a mapping, got {type(inspection).__name__}")
     # canonical_json refuses NaN, non-string keys and non-JSON types and names the JSON path.
     data = json.loads(canonical_json(dict(inspection)))
+    _check_integer_range(data, "$")
     reserved = [key for key in RESERVED_KEYS if key in data]
     if reserved:
         raise ValueError(f"inspection metadata must not set the reserved key(s): {', '.join(reserved)}")
@@ -81,10 +89,10 @@ def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "
         record["document"] = document_id
     if resource:
         record["resource"] = resource
+    if source_revision is not None:
+        record[SOURCE_REVISION] = parse_digest(source_revision, label="source revision")
     for name in METADATA_SECTIONS:
-        section = data.pop(name, None)
-        if section is None:
-            section = {}
+        section = data.pop(name, {})
         if not isinstance(section, dict):
             raise ValueError(f"inspection {name} must be a mapping, got {type(section).__name__}")
         if name != SECTION_BUILD:
@@ -93,6 +101,19 @@ def build_metadata(inspection: Mapping[str, Any] | None, *, document_id: str = "
         record[name] = section
     record.update(data)
     return record
+
+
+def _check_integer_range(value: Any, path: str) -> None:
+    """JSON.parse stores numbers in binary64. Reject integer data it cannot represent reliably."""
+
+    if type(value) is int and abs(value) > (1 << 53) - 1:
+        raise ValueError(f"inspection integer at {path} exceeds the exact browser range; supply its decimal text")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_integer_range(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_integer_range(item, f"{path}[{index}]")
 
 
 def _check_entry(section: str, key: str, entry: Any) -> None:
@@ -111,6 +132,15 @@ def _check_entry(section: str, key: str, entry: Any) -> None:
         raise ValueError(
             f"inspection {section} entry {key!r} has state {entry['state']!r}; expected one of {', '.join(STATES)}"
         )
+    if "upstream" in entry:
+        upstream = entry["upstream"]
+        if not isinstance(upstream, list):
+            raise ValueError(f"inspection {section} entry {key!r} upstream must be an array of resource references")
+        for index, ref_text in enumerate(upstream):
+            try:
+                ResourceRef.parse(ref_text)
+            except ValueError as error:
+                raise ValueError(f"inspection {section} entry {key!r} upstream[{index}] is not a resource reference") from error
 
 
 # A machine path inside a longer string: a drive path, a UNC share, a home
@@ -178,7 +208,6 @@ def metadata_entries(metadata: Mapping[str, Any], ref: ResourceRef) -> tuple[tup
             entry = entries.get(key) if isinstance(entries, Mapping) else None
             if isinstance(entry, Mapping):
                 found.append((key, entry))
-                break
     return tuple(found)
 
 

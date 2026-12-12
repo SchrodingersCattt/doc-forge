@@ -17,7 +17,7 @@ PINNED = f"data:result.metric@{digest_bytes(b'synthetic')}#/value"
 OCCURRENCE = "occurrence:main/p1/d1"
 
 
-def page():
+def page(*, image: bool = False):
     document = SemanticDocument(blocks=(
         BlockNode("p1", "paragraph", inlines=(
             text_node("Value "),
@@ -25,7 +25,7 @@ def page():
             text_node(" and "),
             InlineNode("span", text="7", attrs=(("df-ref", "data:other"),)),
         )),
-        BlockNode("f1", "figure", attrs=(("path", "fig/plot.png"),)),
+        BlockNode("f1", "figure", attrs=(("path", "fig/plot.png"),) if image else ()),
     ))
     result = render_document(document, document_id="main", inspection={"resources": {PINNED: {"state": "current"}}})
     assert result.ok
@@ -89,7 +89,7 @@ def test_rendered_page_passes_and_reports_metrics() -> None:
     ("<!DOCTYPE html>", "", "html.contract.doctype"),
 ])
 def test_each_violated_invariant_is_rejected(old: str, new: str, code: str) -> None:
-    text = page().html
+    text = page(image=True).html
     assert text.count(old) >= 1, old
     tampered = text.replace(old, new, 1)
     assert code in report_codes(tampered)
