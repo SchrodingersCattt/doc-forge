@@ -109,6 +109,12 @@ def convert(
 ) -> WriteResult:
     """Convert between Markdown, LaTeX, and DOCX.
 
+    The loss policy is checked first: the read diagnostics, plus the
+    renderer's citation findings for a Markdown or LaTeX source rendered to
+    DOCX, must pass ``loss_policy`` before anything is rendered or staged. A
+    refusal raises ``ConversionError`` with code ``LOSS_POLICY`` and leaves
+    ``output`` untouched.
+
     A DOCX output is built at a staging path beside ``output`` and
     :func:`audit` runs on the staged file. A ``fail`` status raises
     :class:`~docforge.adapters.protocol.AuditFailedError` (a
@@ -374,10 +380,26 @@ def _patch_findings(summary: dict[str, int | str]) -> tuple[Diagnostic, ...]:
 
 
 def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str, force: bool, style, title, si, bib, target: str) -> WriteResult:
-    from .adapters.legacy import md2docx_namespace, run_md2docx, run_tex2docx, tex2docx_namespace
+    from .adapters.legacy import (
+        md2docx_citation_findings,
+        md2docx_namespace,
+        run_md2docx,
+        run_tex2docx,
+        tex2docx_citation_findings,
+        tex2docx_namespace,
+        tex2docx_rendered_source,
+    )
 
-    loaded = read(source, fidelity="semantic", loss_policy=policy)
-    ensure_publishable(LossReport(policy, loaded.diagnostics))
+    # Read the file the renderer writes: for target="si" that is the SI file.
+    rendered = source if source_format == "markdown" else tex2docx_rendered_source(source, si, target)
+    loaded = read(rendered, fidelity="semantic", loss_policy=policy)
+    # The legacy renderer, not the reader, decides which citations resolve.
+    if source_format == "markdown":
+        renderer_findings = md2docx_citation_findings(loaded.document)
+    else:
+        renderer_findings = tex2docx_citation_findings(loaded.document, bib)
+    diagnostics = loaded.diagnostics + renderer_findings
+    ensure_publishable(LossReport(policy, diagnostics))
     if style is None:
         def build(staged: Path) -> None:
             if source_format == "markdown":
@@ -386,7 +408,7 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
                 run_tex2docx(tex2docx_namespace(source, staged, si=si, bib=bib, target=target, force=True), echo=False)
 
         validation = _publish_audited(build, output, force=force)
-        return WriteResult(output, "REBUILD", LossReport(policy, loaded.diagnostics), validation)
+        return WriteResult(output, "REBUILD", LossReport(policy, diagnostics), validation)
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="docforge-style-") as directory:
@@ -399,8 +421,13 @@ def _legacy_docx(source: Path, output: Path, *, source_format: str, policy: str,
             staged, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
         )
     # The DOCX was rebuilt from Markdown or LaTeX; restyling it afterwards
-    # does not make the conversion a source patch.
-    return replace(result, execution_mode="REBUILD")
+    # does not make the conversion a source patch. The loss report keeps the
+    # read and renderer findings ahead of the style findings.
+    return replace(
+        result,
+        execution_mode="REBUILD",
+        loss_report=LossReport(policy, diagnostics + result.loss_report.diagnostics),
+    )
 
 
 def _write_semantic(
@@ -428,6 +455,10 @@ def _write_semantic(
     else:
         raise ConversionError("unsupported target format", code="UNSUPPORTED_FORMAT")
     plan = replace(plan, origin=origin)
+    if target == "docx":
+        from .adapters.legacy import md2docx_citation_findings
+
+        diagnostics = diagnostics + md2docx_citation_findings(document)
     report = LossReport(policy, diagnostics + plan.loss_report.diagnostics, plan.loss_report.dropped)
     ensure_publishable(report)
     if target == "docx":
@@ -450,7 +481,11 @@ def _write_semantic(
             result = restyle(
                 interim, output, profile=style, loss_policy=policy, force=force, drop_historical_defaults=True,
             )
-            return replace(result, execution_mode="REBUILD")
+        return replace(
+            result,
+            execution_mode="REBUILD",
+            loss_report=LossReport(policy, report.diagnostics + result.loss_report.diagnostics, report.dropped),
+        )
     writer = MarkdownWriter() if target == "markdown" else LatexWriter()
     result = writer.write(replace_plan_report(plan, report), output)
     return WriteResult(result.output, "REBUILD", report, result.validation)

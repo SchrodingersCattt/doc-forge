@@ -175,6 +175,20 @@ DISCARD_COMMANDS = (
 )
 
 
+# Declarations with no visible content. Dropping them loses nothing a Word
+# paragraph can show, so ``tokenize_tex`` does not report them as unknown.
+_SILENT_COMMANDS = frozenset({
+    "noindent", "indent", "par", "centering", "raggedright", "raggedleft",
+    "smallskip", "medskip", "bigskip", "newline", "linebreak", "nolinebreak",
+    "pagebreak", "nopagebreak", "newpage", "clearpage", "cleardoublepage",
+    "hfill", "vfill", "hline", "toprule", "midrule", "bottomrule",
+    "phantomsection", "maketitle", "relax", "nobreak", "allowbreak",
+    "ignorespaces", "unskip", "xspace", "normalsize", "small", "footnotesize",
+    "scriptsize", "tiny", "large", "Large", "LARGE", "huge", "Huge",
+    "texorpdfstring",
+})
+
+
 @dataclass
 class Span:
     """One run of text with formatting flags."""
@@ -187,6 +201,7 @@ class Span:
     color: str | None = None  # hex like "FF0000"
     highlight: str | None = None  # highlight color name for OOXML e.g. "yellow"
     mono: bool = False  # \texttt; rendered as Consolas in DOCX
+    underline: bool = False  # \underline
 
 
 @dataclass
@@ -282,19 +297,35 @@ def tokenize_tex(
     raw: str,
     resolve_ref: Callable[[str], str] | None = None,
     resolve_ref_kind: Callable[[str], str | None] | None = None,
+    *,
+    unknown_commands: list[str] | None = None,
 ) -> list[Span]:
 
     """Parse LaTeX-ish text into a flat list of Span objects.
 
     *resolve_ref* maps ``\\ref{key}``/``\\eqref{key}`` labels to display
     strings; when omitted the label text is kept as-is.
+
+    A text-mode command the tokenizer does not render is dropped and its
+    braced argument, if any, is kept as plain text. When *unknown_commands*
+    is a list, the name of each such command is appended to it (without the
+    backslash) so the caller can report the loss. Layout declarations with
+    no visible content, such as ``\\noindent``, are not reported. Citation
+    commands are not handled here: callers split them out first (see
+    :data:`docforge.latex_syntax.CITATION_RE`), so one that reaches the
+    tokenizer is reported like any other unknown command.
     """
     s = _preprocess(raw, resolve_ref, resolve_ref_kind)
     spans: list[Span] = []
+    underline_depth = 0
 
     def _emit(text: str, **kw) -> None:
         if text:
-            spans.append(Span(text=text, **kw))
+            spans.append(Span(text=text, underline=underline_depth > 0, **kw))
+
+    def _unknown(name: str) -> None:
+        if unknown_commands is not None and name not in _SILENT_COMMANDS:
+            unknown_commands.append(name)
 
     def _parse_math(s: str, bold=False, sup=False, sub=False, color=None, hl=None) -> None:
         """Parse math mode: letters are italic, digits are upright."""
@@ -507,6 +538,7 @@ def tokenize_tex(
         flush()
 
     def _parse(s: str, bold=False, italic=False, sup=False, sub=False, color=None, hl=None, mono=False) -> None:
+        nonlocal underline_depth
         i = 0
         buf = ""
 
@@ -607,7 +639,8 @@ def tokenize_tex(
                 i = brace_end
                 continue
             m_cmd = re.match(
-                r"\\(textsuperscript|emph|textit|textbf|textsc|texttt|textrm|textsf|text|mathrm|mathbf)\{",
+                r"\\(textsuperscript|textsubscript|emph|textit|textbf|textsc|texttt|textrm|textsf|text"
+                r"|mathrm|mathbf|mathit|underline)\{",
                 s[i:],
             )
             if m_cmd:
@@ -618,7 +651,15 @@ def tokenize_tex(
                 inner = s[brace_start + 1 : brace_end - 1]
                 if cmd_name == "textsuperscript":
                     _parse(inner, bold=bold, italic=italic, sup=True, sub=sub, color=color, hl=hl, mono=mono)
-                elif cmd_name in ("emph", "textit"):
+                elif cmd_name == "textsubscript":
+                    _parse(inner, bold=bold, italic=italic, sup=sup, sub=True, color=color, hl=hl, mono=mono)
+                elif cmd_name == "underline":
+                    underline_depth += 1
+                    try:
+                        _parse(inner, bold=bold, italic=italic, sup=sup, sub=sub, color=color, hl=hl, mono=mono)
+                    finally:
+                        underline_depth -= 1
+                elif cmd_name in ("emph", "textit", "mathit"):
                     _parse(inner, bold=bold, italic=True, sup=sup, sub=sub, color=color, hl=hl, mono=mono)
                 elif cmd_name in ("textbf", "mathbf"):
                     _parse(inner, bold=True, italic=italic, sup=sup, sub=sub, color=color, hl=hl, mono=mono)
@@ -679,9 +720,11 @@ def tokenize_tex(
                     if cmd_name in {"vspace", "hspace"} and after < len(s) and s[after] == "{":
                         i = _find_matching_brace(s, after)
                         continue
+                    reported = cmd_name
                     if cmd_name in {"begin", "end"} and after < len(s) and s[after] == "{":
                         brace_end = _find_matching_brace(s, after)
                         env_name = s[after + 1 : brace_end - 1].strip()
+                        reported = f"{cmd_name}{{{env_name}}}"
                         if env_name in {"center", "minipage", "flushleft", "flushright"}:
                             i = brace_end
                             if (
@@ -692,6 +735,7 @@ def tokenize_tex(
                             ):
                                 i = _find_matching_brace(s, i)
                             continue
+                    _unknown(reported)
                     flush()
                     cmd_full = m_unk.group(0)
                     after = i + len(cmd_full)
@@ -740,6 +784,7 @@ def tokenize_tex(
             and merged[-1].color == sp.color
             and merged[-1].highlight == sp.highlight
             and merged[-1].mono == sp.mono
+            and merged[-1].underline == sp.underline
         ):
             merged[-1].text += sp.text
         else:

@@ -66,7 +66,7 @@ def _workspace(root: Path) -> Path:
     (root / "text").mkdir(parents=True)
     (root / "text" / "body.md").write_text(BODY, encoding="utf-8")
     (root / "text" / "main.md").write_text("# Introduction\n\nMain \\citep{shared}.\n", encoding="utf-8")
-    (root / "text" / "si.md").write_text("# Supplement\n\nSupplement \\citep{shared,extra}.\n", encoding="utf-8")
+    (root / "text" / "si.md").write_text("# Supplement\n\nSupplement \\mainref{shared}\\citep{extra}.\n", encoding="utf-8")
     (root / "refs.json").write_text(
         json.dumps({"shared": "Shared. Synthetic Journal. 2020.", "extra": "Extra. Synthetic Journal. 2021."}),
         encoding="utf-8",
@@ -137,6 +137,17 @@ def test_template_backed_build_matches_legacy_and_hands_off_citations(tmp_path: 
     ])
     assert code == 0
     assert _part(out / "main.docx") == _part(legacy)
+
+
+def test_supplement_uses_local_numbers_for_citep_even_for_a_shared_key(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    (root / "text" / "si.md").write_text("# Supplement\n\nLocal \\citep{shared,extra}.\n", encoding="utf-8")
+    result = compile_targets(root, _spec(), BuildRequest(targets=("si",)), output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    paragraphs = [paragraph.text for paragraph in Document(tmp_path / "out" / "si.docx").paragraphs]
+    assert "Local [S1–S2]." in paragraphs
+    assert any(text.startswith("S1.\tShared.") for text in paragraphs)
+    assert any(text.startswith("S2.\tExtra.") for text in paragraphs)
 
 
 def test_manifest_records_resolved_config_and_one_snapshot(tmp_path: Path) -> None:
