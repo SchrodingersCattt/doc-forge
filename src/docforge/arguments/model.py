@@ -644,6 +644,21 @@ def claim_premises(graph: ArgumentGraph, claim_id: str) -> list[list[Any]]:
     return sorted(rows, key=lambda row: [item or "" for item in row])
 
 
+def scientific_basis(graph: ArgumentGraph, claim_id: str) -> list[Claim]:
+    """The claim and every claim on which it depends, once, including in cycles."""
+    pending = [claim_id]
+    seen: dict[str, Claim] = {}
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        claim = graph.claim(current)
+        seen[current] = claim
+        pending.extend(source for _, source, _ in claim_premises(graph, current) if source)
+        pending.extend(entry.ref[6:] for entry in claim.evidence if entry.ref.startswith("claim:"))
+    return [seen[key] for key in sorted(seen)]
+
+
 def claim_version(graph: ArgumentGraph, claim_id: str) -> Digest:
     """Version of a claim, for the claims that cite it or rest on it.
 
@@ -654,11 +669,13 @@ def claim_version(graph: ArgumentGraph, claim_id: str) -> Digest:
     longer match.  Anchors and the review pointer are not part of it.
     """
 
-    claim = graph.claim(claim_id)
-    evidence = sorted([entry.ref, entry.role, entry.version or None] for entry in claim.evidence)
-    return digest_json({
-        "content": claim_content_digest(claim), "evidence": evidence, "premises": claim_premises(graph, claim_id),
-    })
+    basis = {}
+    for claim in scientific_basis(graph, claim_id):
+        evidence = sorted([entry.ref, entry.role, entry.version or None] for entry in claim.evidence)
+        basis[claim.id] = {
+            "content": claim_content_digest(claim), "evidence": evidence, "premises": claim_premises(graph, claim.id),
+        }
+    return digest_json({"claim": claim_id, "basis": basis})
 
 
 __all__ = [

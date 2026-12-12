@@ -119,6 +119,11 @@ def resolve_block(document: SemanticDocument, anchor: Anchor | RelationAnchor) -
                 "it may be a different block than the one that was anchored"
             ),
         )
+    if anchor.block and anchor.quote and len(candidates) > 1:
+        return BlockResolution(
+            "ambiguous", reason="quote", candidates=candidates,
+            detail=f"the quote at {anchor.target} occurs in multiple blocks of document {anchor.document}",
+        )
     return BlockResolution("resolved", block=block)
 
 
@@ -188,6 +193,23 @@ def locate_connective(block: BlockNode, anchor: RelationAnchor) -> ConnectiveLoc
         f"connective {quoted} in {where} lies inside formatted text or spans several inline nodes; "
         "it is not wrapped as a relation anchor"
     ))
+
+
+ConnectiveCuts = dict[tuple[str, int], list[tuple[int, int, list[str]]]]
+
+
+def reserve_connective(cuts: ConnectiveCuts, block_id: str, location: ConnectiveLocation, relation_id: str) -> str:
+    """Share identical spans and return the conflicting relation for a partial overlap."""
+    accepted = cuts.setdefault((block_id, location.inline), [])
+    for start, end, ids in accepted:
+        if (start, end) == (location.start, location.end):
+            ids.append(relation_id)
+            return ""
+        if start < location.end and location.start < end:
+            return ids[0]
+    accepted.append((location.start, location.end, [relation_id]))
+    accepted.sort(key=lambda cut: cut[0])
+    return ""
 
 
 __all__ = [

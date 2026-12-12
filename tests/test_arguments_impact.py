@@ -96,9 +96,6 @@ def test_impact_changes_nothing() -> None:
 
 def test_usage_records() -> None:
     assert to_usage_records(graph()) == [
-        {"consumer": "claim:rise", "uses": ["data:series#/rows/3"]},
-        {"consumer": "claim:fit", "uses": ["figure:fit/panel-a"]},
-        {"consumer": "claim:active", "uses": ["claim:rise", "claim:mech"]},
-        {"consumer": "claim:mech", "uses": ["claim:active"]},
-        {"consumer": "claim:cited", "uses": ["claim:mech"]},
+        {"consumer": "claim:" + name, "uses": [f"data:series@{V1}#/rows/3"]}
+        for name in ("rise", "active", "mech", "cited")
     ]

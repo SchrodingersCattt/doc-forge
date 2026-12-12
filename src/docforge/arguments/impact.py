@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from ..contracts import ResourceRef, parse_ref
-from .model import ArgumentGraph
+from .model import ArgumentGraph, scientific_basis
 
 
 @dataclass(frozen=True)
@@ -157,21 +157,16 @@ def claims_affected_by(graph: ArgumentGraph, refs: Iterable[ResourceRef | str]) 
 
 
 def to_usage_records(graph: ArgumentGraph) -> list[dict[str, Any]]:
-    """Return the graph's dependency edges as plain ``{"consumer", "uses"}`` records.
-
-    One record per claim that depends on something, in graph order:
-    ``consumer`` is ``claim:<id>`` and ``uses`` lists the unversioned
-    evidence references the claim cites, followed by ``claim:<source>`` for
-    every dependence relation that targets it.  Entries are not repeated.
-    """
+    """Return data usage for claims, including data cited by their premises."""
 
     records: list[dict[str, Any]] = []
     for claim in graph.claims:
-        uses = [entry.ref for entry in claim.evidence]
-        uses.extend(
-            f"claim:{relation.source}" for relation in graph.relations
-            if relation.target == claim.id and relation.source and relation.carries_dependence
-        )
+        uses = []
+        for premise in scientific_basis(graph, claim.id):
+            for entry in premise.evidence:
+                ref = parse_ref(entry.ref)
+                if ref.kind == "data":
+                    uses.append(str(ref.with_version(entry.version)) if entry.version else str(ref))
         if uses:
             records.append({"consumer": f"claim:{claim.id}", "uses": list(dict.fromkeys(uses))})
     return records

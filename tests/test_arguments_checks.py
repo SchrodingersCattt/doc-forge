@@ -199,11 +199,11 @@ def evidence_graph(version: str = V1, **extra) -> ArgumentGraph:
 def test_evidence_current_then_stale_without_touching_the_claim() -> None:
     graph = evidence_graph()
     before = graph.to_dict()
-    current = check_arguments(graph, evidence_versions={"data:series.signal": V1})
+    current = check_arguments(graph, evidence_versions={"data:series.signal#/rows/3": V1})
     assert [item.code for item in current.diagnostics] == ["argument.review.missing"]
     assert current.metrics["evidence"]["current"] == 1 and current.metrics["reassess"] == []
 
-    stale = check_arguments(graph, evidence_versions={"data:series.signal": V2})
+    stale = check_arguments(graph, evidence_versions={"data:series.signal#/rows/3": V2})
     assert stale.status == "warn"
     item = next(item for item in stale.diagnostics if item.code == "argument.evidence.stale")
     assert item.severity == "warning" and "candidate for reassessment" in item.message
@@ -212,26 +212,26 @@ def test_evidence_current_then_stale_without_touching_the_claim() -> None:
     assert "<absolute-path>" not in item.message and item.details["ref"] == "data:series.signal"
     assert stale.metrics["reassess"] == ["rise"]
     assert graph.to_dict() == before and graph.claim("rise").statement == "The signal rises with temperature."
-    assessment = assess_claims(graph, evidence_versions={"data:series.signal": V2})["rise"]
+    assessment = assess_claims(graph, evidence_versions={"data:series.signal#/rows/3": V2})["rise"]
     assert assessment.reassess and assessment.evidence[0].state == "stale"
     assert assessment.evidence[0].ref == "data:series.signal#/rows/3"
 
-    strict = check_arguments(graph, evidence_versions={"data:series.signal": V2}, strict=True)
+    strict = check_arguments(graph, evidence_versions={"data:series.signal#/rows/3": V2}, strict=True)
     assert strict.status == "fail" and ("error", "argument.evidence.stale") in codes(strict)
 
 
 def test_evidence_unassessed_and_unknown() -> None:
     assert ("warning", "argument.evidence.unassessed") in codes(
-        check_arguments(evidence_graph(""), evidence_versions={"data:series.signal": V1})
+        check_arguments(evidence_graph(""), evidence_versions={"data:series.signal#/rows/3": V1})
     )
     unknown = check_arguments(evidence_graph(), evidence_versions={})
     assert ("warning", "argument.evidence.unknown") in codes(unknown)
     assert unknown.metrics["evidence"] == {"current": 0, "stale": 0, "unassessed": 0, "unknown": 1}
 
 
-def test_version_lookup_falls_back_from_selector_and_part() -> None:
+def test_version_lookup_requires_the_resolved_selector_or_part() -> None:
     versions = {"data:series": V1, "figure:fit/panel-a": V2}
-    assert lookup_version(versions, "data:series/signal#/rows/3") == (V1, "data:series")
+    assert lookup_version(versions, "data:series/signal#/rows/3") == ("", "")
     assert lookup_version(versions, "figure:fit/panel-a") == (V2, "figure:fit/panel-a")
     assert lookup_version(versions, "figure:fit") == ("", "")
 
@@ -258,10 +258,10 @@ def test_cited_claim_versions_come_from_the_graph() -> None:
         evidence=(Evidence("claim:rise", "supports", claim_version(base, "rise")),),
     )
     graph = ArgumentGraph((upstream, downstream))
-    states = assess_claims(graph, evidence_versions={"data:series.signal": V1})
+    states = assess_claims(graph, evidence_versions={"data:series.signal#/rows/3": V1})
     assert states["active"].evidence[0].state == "current"
     reworded = graph.replace_claim(Claim(
         "rise", "The signal rises.", "observation", evidence=upstream.evidence,
     ))
-    states = assess_claims(reworded, evidence_versions={"data:series.signal": V1})
+    states = assess_claims(reworded, evidence_versions={"data:series.signal#/rows/3": V1})
     assert states["active"].evidence[0].state == "stale"

@@ -251,10 +251,10 @@ Each evidence entry is in one of four states (`EVIDENCE_STATES`):
 | `unassessed` | no assessed version is recorded on the claim |
 | `unknown` | no current version is available for the reference |
 
-The current version of a reference is looked up exactly, then without its
-selector, then for each enclosing part up to the whole artifact
-(`lookup_version`). A version of a whole figure therefore answers for a panel
-that has no entry of its own, which errs on the side of reporting a change.
+The resolver supplies the version of each exact evidence reference. Supply an
+entry for the selected panel or record after confirming that it exists. An
+absent entry makes that evidence unknown. Reviews bind typed premises,
+including conditions and assumptions, and the versions of transitive dependencies.
 
 ### Staleness through relations
 
@@ -298,7 +298,7 @@ A recorded review is in one of five states (`REVIEW_STATES`):
 from docforge.arguments import assess_claims, record_review
 from docforge.contracts import Actor
 
-versions = {"data:series.signal": V1, "figure:fit": F1}
+versions = {"data:series.signal": V1, "figure:fit/panel-a": F1}
 reviewer = Actor("human", "reviewer-a")
 graph = record_review(graph, "rise", actor=reviewer, verdict="accepted", evidence_versions=versions,
                       root=workspace, relative_path="reviews/rise.json", note="checked the raw series")
@@ -310,7 +310,7 @@ report = check_arguments(graph, documents=documents, evidence_versions=versions,
 assert report.status == "pass"
 
 # New data arrives.  Both claims become candidates for reassessment; nothing in the graph changes.
-changed = {"data:series.signal": V2, "figure:fit": F1}
+changed = {"data:series.signal": V2, "figure:fit/panel-a": F1}
 states = assess_claims(graph, evidence_versions=changed, receipts_root=workspace)
 assert states["rise"].evidence[0].state == "stale" and states["rise"].review.state == "stale"
 assert states["active"].evidence[0].state == "current"
@@ -368,10 +368,9 @@ affects a cited panel, a changed panel affects a citation of the whole figure,
 but not a citation of another panel); selectors are opaque text and match when
 they are equal or when either side has none.
 
-`to_usage_records(graph)` emits the dependency edges as
-`{"consumer": "claim:<id>", "uses": [<ref text>, ...]}` records: the evidence
-references, then `claim:<source>` for each dependence relation targeting the
-claim.
+`to_usage_records(graph)` emits data usage for each claim with direct or
+transitive data evidence. Each use retains its assessed version and selector.
+The argument graph carries the full set of typed scientific relationships.
 
 ```python
 from docforge.arguments import claims_affected_by, to_usage_records
@@ -382,7 +381,7 @@ assert [step.describe() for step in affected[1].path] == [
     "claim rise cites data:series.signal",
     "claim active rests on claim rise (inference, relation r1)",
 ]
-assert to_usage_records(graph)[1] == {"consumer": "claim:active", "uses": ["figure:fit/panel-a", "claim:rise"]}
+assert to_usage_records(graph)[1] == {"consumer": "claim:active", "uses": [f"data:series.signal@{V1}"]}
 ```
 
 ## Annotations for the HTML projection
