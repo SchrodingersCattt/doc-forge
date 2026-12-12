@@ -126,9 +126,11 @@ def _check_annotation(hint: Any) -> None:
         for member in arguments:
             _check_annotation(member)
         return
-    if typing.is_typeddict(hint) or (getattr(hint, "_is_protocol", False) and not getattr(hint, "_is_runtime_protocol", False)):
-        raise TypeError(f"unsupported config annotation without a runtime instance check: {hint!r}")
     if _is_plain_class(hint) and hint.__module__ != "collections.abc":
+        try:
+            isinstance(None, hint)
+        except TypeError as error:
+            raise TypeError(f"unsupported config annotation without a runtime instance check: {hint!r}") from error
         return
     raise TypeError(f"unsupported config annotation: {hint!r}")
 

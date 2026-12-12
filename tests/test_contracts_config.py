@@ -30,6 +30,14 @@ def test_ambiguous_or_uncheckable_schema_fails_before_reading_layers(hint):
         resolve_config(schema, [])
 
 
+def test_backported_typed_dict_rejected_before_reading_layers():
+    extensions = pytest.importorskip("typing_extensions")
+    record = extensions.TypedDict("ConfigRecord", {"count": int})
+    schema = make_dataclass("Settings", [("options", record | None, None)], frozen=True)
+    with pytest.raises(TypeError, match="config key 'options'"):
+        resolve_config(schema, [])
+
+
 # The schemas live at module level and use string annotations (see the
 # ``__future__`` import above), which is how backends will declare them.
 @dataclass(frozen=True)
