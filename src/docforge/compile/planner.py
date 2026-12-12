@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from dataclasses import dataclass, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath
 from typing import Any, Mapping
 
@@ -96,6 +97,7 @@ class BuildPlan:
     builds: tuple[PlannedBuild, ...]
     snapshot: Snapshot
     pipeline: PipelineSpec
+    _planned_pipeline: PipelineSpec = field(repr=False, compare=False)
     spec_origin: SpecOrigin | None = None
 
     def build(self, stage_id: str) -> PlannedBuild:
@@ -388,11 +390,13 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
     """
 
     spec_origin = spec.origin if isinstance(spec, FileBackedSpec) else None
-    # Take ownership of the declaration, including its nested mappings.
-    spec = PipelineSpec.from_dict(spec.to_dict() if isinstance(spec, PipelineSpec) else spec)
+    # Take ownership of the declaration, including nested parameters on every gate and stage.
+    declared = spec if isinstance(spec, PipelineSpec) else PipelineSpec.from_dict(spec)
+    spec = deepcopy(declared)
     spec_pin = InputPin("pipeline-spec", "declaration", digest_json(spec.to_dict()))
     if not isinstance(request, BuildRequest):
         raise TypeError(f"plan_build expects a BuildRequest, got {type(request).__name__}")
+    request = BuildRequest.from_dict(deepcopy(request.to_dict()))
     root = Path(workspace).resolve()
     if not root.is_dir():
         raise PlanningError(f"workspace is not a directory: {workspace}")
@@ -509,8 +513,10 @@ def plan_build(spec: PipelineSpec | Mapping[str, Any], request: BuildRequest, *,
     snapshot = Snapshot((*unique.values(), *spec_pins))
     release = replace(spec.release, warnings_as_errors=spec.release.warnings_as_errors or request.strict)
     pipeline = replace(spec, stages=(*spec.stages, *(_stage(item, snapshot) for item in builds)), release=release)
-    return BuildPlan(request=request, targets=order, builds=tuple(builds), snapshot=snapshot, pipeline=pipeline,
-                     spec_origin=spec_origin)
+    return BuildPlan(
+        request=request, targets=order, builds=tuple(builds), snapshot=snapshot, pipeline=pipeline,
+        _planned_pipeline=deepcopy(pipeline), spec_origin=spec_origin,
+    )
 
 
 __all__ = ["PLAN_SCHEMA", "STAGE_KIND", "BuildPlan", "PlannedBuild", "plan_build"]

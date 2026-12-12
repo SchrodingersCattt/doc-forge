@@ -14,6 +14,7 @@ snapshot it does not match.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -297,7 +298,8 @@ def run_plan(
     *workspace* must be the directory the plan was made for; every pinned
     input is checked against it again.  *registry* holds the consumer's own
     stages, gates and validators and is not modified.  ``output_dir``
-    defaults to ``<workspace>/dist`` as for ``docforge pipeline``.
+    defaults to ``<workspace>/dist`` as for ``docforge pipeline``. A modified
+    pipeline declaration raises ``PlanningError`` before execution.
     """
 
     if not isinstance(plan, BuildPlan):
@@ -305,9 +307,12 @@ def run_plan(
     if run_id is not None:
         # The run id becomes part of directory names beside the publication.
         validate_id(run_id, label="run id")
+    pipeline = deepcopy(plan.pipeline)
+    if pipeline != plan._planned_pipeline:
+        raise PlanningError("the executable pipeline declaration changed after planning; create a new plan")
     runner = PipelineRunner(_registry(plan, registry))
     result = runner.run(
-        plan.pipeline,
+        pipeline,
         Path(workspace),
         output_dir=None if output_dir is None else Path(output_dir),
         publish=plan.request.publish,

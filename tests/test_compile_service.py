@@ -484,3 +484,85 @@ def test_compile_cli_preserves_builtin_pipeline_registrations(tmp_path: Path) ->
     (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
     assert main(["compile", "note", "--workspace", str(root), "--strict"]) == 0
     assert (root / "dist" / "copy.md").read_text(encoding="utf-8") == BODY
+
+
+@pytest.mark.parametrize("section", ["gates", "validators"])
+def test_compile_cli_missing_required_artifact_preserves_release(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], section: str,
+) -> None:
+    root = _workspace(tmp_path / "ws")
+    command = ["compile", "note", "--workspace", str(root), "--strict"]
+    assert main(command) == 0
+    prior = _tree(root / "dist")
+    capsys.readouterr()
+    spec = _spec()
+    spec[section] = [{
+        "id": "citation-map",
+        "kind": "artifact-presence",
+        "required": True,
+        "parameters": {"required": ["note.citations"]},
+    }]
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    assert main(command) == 1
+    assert "note.citations" in capsys.readouterr().err
+    assert _tree(root / "dist") == prior
+
+
+@pytest.mark.parametrize("typed_spec", [False, True])
+def test_saved_plan_owns_and_checks_nested_pipeline_parameters(tmp_path: Path, typed_spec: bool) -> None:
+    from docforge.pipeline import ArtifactPresenceValidator, PipelineSpec
+
+    root = _workspace(tmp_path / "ws")
+    required = ["note.citations"]
+    spec = _spec()
+    spec["gates"] = [{
+        "id": "verify",
+        "kind": "consumer-check",
+        "parameters": {"required": required},
+    }]
+    declaration = PipelineSpec.from_dict(spec) if typed_spec else spec
+    request = BuildRequest(targets=("note",), strict=True)
+    saved = plan_build(declaration, request, workspace=root)
+
+    def consumer_check(context):
+        parameters = context.spec.gates[0].parameters
+        return ArtifactPresenceValidator(parameters["required"]).validate(context)
+
+    registry = Registry()
+    registry.register_gate("consumer-check", consumer_check)
+    output = tmp_path / "out"
+
+    required[:] = ["note.docx"]
+    fresh = plan_build(declaration, request, workspace=root)
+    assert fresh.snapshot.digest != saved.snapshot.digest
+    published = run_plan(fresh, root, output_dir=output, registry=registry)
+    assert published.success, published.pipeline.report
+    prior = _tree(output)
+    stale = run_plan(saved, root, output_dir=output, registry=registry)
+    assert not stale.success
+    assert "note.citations" in stale.pipeline.report
+    assert _tree(output) == prior
+
+    saved.pipeline.gates[0].parameters["required"].clear()
+    with pytest.raises(PlanningError, match="executable pipeline declaration changed"):
+        run_plan(saved, root, output_dir=output, registry=registry)
+    assert _tree(output) == prior
+
+
+def test_fenced_markdown_image_example_is_literal(tmp_path: Path) -> None:
+    root = _workspace(tmp_path / "ws")
+    body = root / "text" / "body.md"
+    image = "![Marker](../../assets/example.png)"
+    body.write_text(f"# Example\n\n```markdown\n{image}\n```\n", encoding="utf-8")
+    spec = _spec()
+    request = BuildRequest(targets=("note",), strict=True)
+    plan = plan_build(spec, request, workspace=root)
+    assert not any(pin.role == "implicit-resource" for pin in plan.snapshot.pins)
+    result = run_plan(plan, root, output_dir=tmp_path / "out")
+    assert result.success, result.pipeline.report
+    assert image.encode() in _part(tmp_path / "out" / "note.docx")
+
+    body.write_text(image + "\n", encoding="utf-8")
+    with pytest.raises(PlanningError, match="outside the workspace"):
+        plan_build(spec, request, workspace=root)
