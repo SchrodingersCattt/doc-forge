@@ -1,5 +1,9 @@
 # Auditable pipelines
 
+Each gate and validator receives its own declared `parameters` in
+`StageContext.parameters`. Two checks that share a registered kind may use
+different settings. A required check that fails keeps the previous publication.
+
 `docforge.pipeline` is the project-neutral orchestration layer.  It does not
 know a journal, a manuscript layout, or a consumer repository.  A consumer
 declares a `docforge.pipeline.v1` spec and registers the small stages, gates,
