@@ -240,3 +240,76 @@ def test_inspector_upstream_uses_whole_resource_state_and_exact_text() -> None:
         "handles": [dict(element.attrib) for element in root.xpath("//*[@data-df-ref]")],
     }
     subprocess.run([node, str(FIXTURES / "inspector.cjs")], input=json.dumps(payload), text=True, check=True)
+
+
+@pytest.mark.parametrize("part", ["", "/panel/series"])
+def test_nested_whole_figure_and_series_must_match_the_pinned_version(part: str) -> None:
+    enclosing = f"figure:curve@{FIRST}"
+    correct = f"figure:curve{part}@{FIRST}"
+    wrong = f"figure:curve{part}@{SECOND}"
+    svg = (
+        f'<svg><g data-df-ref="figure:curve/panel@{FIRST}">'
+        f'<circle id="item" data-df-ref="{correct}"/></g></svg>'
+    )
+    data = {"resources": {key: {"state": "current"} for key in (enclosing, correct, wrong)}}
+    good = render_resource_page(svg, ref=enclosing, inspection=data)
+    assert check_html_contract(good.html).ok
+    root = lxml_html.fromstring(good.html)
+    assert root.get_element_by_id("df-resource:item").get("data-df-ref") == correct
+    role = 'data-df-state="current" tabindex="0" role="button"'
+    changed = good.html.replace(f'data-df-ref="{correct}" {role}', f'data-df-ref="{wrong}" {role}')
+    assert "html.contract.figure_fragment_mismatch" in _codes(changed)
+
+    wrong_svg = svg.replace(f'id="item" data-df-ref="{correct}"', f'id="item" data-df-ref="{wrong}"')
+    document = _document(BlockNode("f1", "figure", attrs={"df-ref": enclosing}))
+    embedded = render_document(document, document_id="main", inspection=data, fragments={enclosing: wrong_svg})
+    standalone = render_resource_page(wrong_svg, ref=enclosing, inspection=data)
+    for result in (embedded, standalone):
+        assert [item.code for item in result.errors] == ["html.figure_fragment_mismatch"]
+        assert not lxml_html.fromstring(result.html).xpath("//svg")
+
+
+def test_pinned_metadata_cannot_assert_a_different_version() -> None:
+    resources = {REF: {"version": FIRST, "state": "current", "value": 1.5}}
+    result = _sample({"resources": resources})
+    assert check_html_contract(result.html).ok
+    resources[REF]["version"] = SECOND
+    with pytest.raises(ValueError, match="version disagrees with the pinned version"):
+        _sample({"resources": resources})
+    edited = _metadata_with(result, lambda meta: meta.update(resources=resources))
+    assert "html.contract.metadata" in _codes(edited)
+
+
+def test_source_and_staged_raster_bytes_must_really_decode(tmp_path: Path) -> None:
+    payload = (FIXTURES / "dot.png").read_bytes()
+    truncated = base64.b64encode(payload[:8]).decode("ascii")
+
+    source = tmp_path / "paper.md"
+    source.write_text("![Figure](plot.png)\n", encoding="utf-8")
+    image = tmp_path / "plot.png"
+    image.write_bytes(payload[:8])
+    result = render_source(source)
+    assert [item.code for item in result.errors] == ["html.image_unavailable"]
+    target = tmp_path / "paper.html"
+    assert main(["html", str(source), "-o", str(target)]) == 1
+    assert not target.exists()
+
+    image.write_bytes(payload)
+    rendered = render_source(source)
+    assert check_html_contract(rendered.html).ok
+    good_uri, = lxml_html.fromstring(rendered.html).xpath("//img/@src")
+    write_html(rendered, target)
+    before = target.read_bytes()
+    damaged = replace(rendered, html=rendered.html.replace(good_uri, f"data:image/png;base64,{truncated}"))
+    with pytest.raises(VerificationError) as caught:
+        write_html(damaged, target, force=True)
+    assert "html.contract.image" in {item.code for item in caught.value.diagnostics}
+    assert target.read_bytes() == before
+    assert "html.contract.image" in _codes(rendered.html.replace(good_uri, good_uri.replace("image/png", "image/jpeg")))
+
+
+def test_fragment_raster_validation_runs_before_embedding() -> None:
+    invalid = "data:image/png;base64,iVBORw0KGgo="
+    result = render_resource_page(f'<svg><image href="{invalid}"/></svg>', ref="figure:curve")
+    assert [item.code for item in result.errors] == ["html.image_unavailable"]
+    assert not lxml_html.fromstring(result.html).xpath("//svg")

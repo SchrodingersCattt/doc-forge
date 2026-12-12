@@ -3,11 +3,46 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote
 
+from PIL import Image, ImageSequence
+
 from .sanitize import check_image_path
+
+
+_RASTER_MEDIA = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
+_RASTER_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif"}
+
+
+def raster_media_type(payload: bytes) -> str:
+    """Validate the raster container and decode every frame before accepting its media type."""
+
+    try:
+        with Image.open(BytesIO(payload), formats=list(_RASTER_MEDIA)) as image:
+            media_type = _RASTER_MEDIA[image.format]
+            image.verify()
+        with Image.open(BytesIO(payload), formats=list(_RASTER_MEDIA)) as image:
+            for frame in ImageSequence.Iterator(image):
+                frame.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise ValueError("image bytes do not contain a complete PNG, JPEG or GIF raster") from error
+    return media_type
+
+
+def verify_raster_data_url(url: str) -> None:
+    """Validate a base64 raster data URL's bytes and its declared type."""
+
+    header, _, encoded = url.partition(",")
+    try:
+        payload = base64.b64decode(encoded, validate=True)
+    except binascii.Error as error:
+        raise ValueError("image data URL has invalid base64") from error
+    if header != f"data:{raster_media_type(payload)};base64":
+        raise ValueError("image data URL media type disagrees with its raster bytes")
 
 
 def check_portable_image_url(url: str) -> str:
@@ -45,12 +80,19 @@ def embed_image(root: Path, url: str, expected_sha256: str = "") -> str:
         raise ValueError("image file could not be read") from error
     if expected_sha256 and hashlib.sha256(payload).hexdigest() != expected_sha256.removeprefix("sha256:"):
         raise ValueError("image bytes do not match the digest recorded by the source reader")
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        media_type = "image/png"
-    elif payload.startswith(b"\xff\xd8\xff"):
-        media_type = "image/jpeg"
-    elif payload.startswith((b"GIF87a", b"GIF89a")):
-        media_type = "image/gif"
-    else:
-        raise ValueError("image format is unsupported or unrecognized; use PNG, JPEG or GIF")
+    media_type = raster_media_type(payload)
     return f"data:{media_type};base64,{base64.b64encode(payload).decode('ascii')}"
+
+
+def verify_local_image(root: Path, url: str) -> None:
+    """Check a relative image file, including decoding it if its suffix names a supported raster."""
+
+    path = local_image_path(root, url)
+    expected = _RASTER_SUFFIXES.get(path.suffix.lower())
+    if expected is not None:
+        try:
+            payload = path.read_bytes()
+        except OSError as error:
+            raise ValueError("image file could not be read") from error
+        if raster_media_type(payload) != expected:
+            raise ValueError("image file suffix disagrees with its raster bytes")

@@ -30,7 +30,6 @@ from ..contracts import (
     ATTR_OCCURRENCE,
     ATTR_REF,
     ATTR_STATE,
-    CLASS_PANEL,
     HANDLE_CLASSES,
     HTML_SCHEMA,
     METADATA_ELEMENT_ID,
@@ -43,7 +42,7 @@ from ..contracts import (
 )
 from ..pipeline.models import Diagnostic, ValidationReport
 from .assets import INSPECTOR_JS
-from .media import check_portable_image_url, local_image_path
+from .media import check_portable_image_url, verify_local_image, verify_raster_data_url
 from .metadata import (
     METADATA_SECTIONS,
     RESERVED_KEYS,
@@ -57,7 +56,7 @@ from .metadata import (
     stated_states,
 )
 from .render import (
-    ATTR_DOCUMENT, DOCUMENT_ELEMENT_ID, INSPECTOR_ELEMENT_ID, RESOURCE_ELEMENT_ID, panel_matches_figure,
+    ATTR_DOCUMENT, DOCUMENT_ELEMENT_ID, INSPECTOR_ELEMENT_ID, RESOURCE_ELEMENT_ID, figure_ref_matches,
 )
 from .sanitize import check_link, css_external_reference
 
@@ -353,8 +352,8 @@ def _check_handles(elements: list[Any], metadata: Mapping[str, Any], findings: _
             )
             continue
         counts[state] += 1
-        if classes == [CLASS_PANEL]:
-            _check_panel_version(node, ref, findings)
+        if ref.kind == "figure":
+            _check_figure_version(node, ref, findings)
         entries = metadata_entries(metadata, ref)
         occurrence_entry = metadata.get(SECTION_OCCURRENCES, {}).get(occurrence_text)
         recorded = stated_states([occurrence_entry, *(entry for _, entry in entries)])
@@ -368,21 +367,22 @@ def _check_handles(elements: list[Any], metadata: Mapping[str, Any], findings: _
     metrics["handles"] = sum(counts.values())
 
 
-def _check_panel_version(node: Any, panel: ResourceRef, findings: _Findings) -> None:
+def _check_figure_version(node: Any, actual: ResourceRef, findings: _Findings) -> None:
     for ancestor in node.iterancestors("figure"):
         figure_text = ancestor.get(ATTR_REF)
         if figure_text is None:
             continue
         try:
-            figure = ResourceRef.parse(figure_text)
+            pinned = ResourceRef.parse(figure_text)
         except ValueError:
-            return  # The enclosing figure is checked independently.
-        if figure.kind == "figure" and figure.version and not panel_matches_figure(figure, str(panel)):
+            continue  # The enclosing figure is checked independently.
+        if pinned.kind == "figure" and pinned.version and not figure_ref_matches(pinned, actual):
             findings.error(
                 "html.contract.figure_fragment_mismatch",
-                f"a panel inside pinned figure {figure.without_selector()} identifies a different figure or version",
+                f"figure reference {actual.without_selector()} disagrees with enclosing pinned figure "
+                f"{pinned.without_selector()}",
             )
-        return
+            return
 
 
 def _check_active_content(elements: list[Any], findings: _Findings, *, asset_root: Path | None) -> None:
@@ -429,16 +429,20 @@ def _check_url(
         return
     target = "".join(value.split())
     html_image = tag == "img" and name == "src"
-    if (target.startswith("#") and not html_image) or _DATA_IMAGE.fullmatch(target):
+    if target.startswith("#") and not html_image:
         return
-    if html_image and _DATA_GIF.fullmatch(target):
+    if _DATA_IMAGE.fullmatch(target) or (html_image and _DATA_GIF.fullmatch(target)):
+        try:
+            verify_raster_data_url(target)
+        except ValueError as error:
+            findings.error("html.contract.image", f"{where}: {error}")
         return
     if html_image:
         try:
             if not target or target != value or target.startswith("#"):
                 raise ValueError("image path is empty or is not a portable relative URL")
             if asset_root is not None:
-                local_image_path(asset_root, value)
+                verify_local_image(asset_root, value)
             else:
                 # In-memory pages have no destination at which to check existence.
                 check_portable_image_url(value)
