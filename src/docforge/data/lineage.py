@@ -24,7 +24,7 @@ from ..contracts import Digest, ResourceRef, is_digest, parse_ref
 from ..pipeline.models import confined_path
 from ..publish import publish_file, staged_output
 from .errors import DataError, loads_strict
-from .observe import Observation, observe
+from .observe import Observation, Observations, matches_input
 from .registry import DataRegistry
 from .selectors import selectors_overlap
 
@@ -211,20 +211,13 @@ class Lineage:
 
     def __init__(self, workspace: str | os.PathLike[str], registry: DataRegistry) -> None:
         self.registry = registry
-        self._observations: dict[str, Observation] = {
-            artifact.id: observe(workspace, artifact, parse=False) for artifact in registry.artifacts
-        }
+        self._snapshot = Observations(workspace, registry)
+        self._observations = {artifact.id: self._snapshot.get(artifact.id) for artifact in registry.artifacts}
         self._hops: dict[str, TraceHop] = {}
         for artifact_id, observation in self._observations.items():
             if observation.state != "corrupt":
                 self._hops[artifact_id] = self._hop(observation)
         self._check_cycles()
-
-    def _current(self, artifact_id: str, digest: Digest) -> bool | None:
-        observation = self._observations.get(artifact_id)
-        if observation is None or observation.payload_digest is None:
-            return None
-        return observation.payload_digest == digest
 
     def _hop(self, observation: Observation) -> TraceHop:
         artifact = observation.artifact
@@ -246,7 +239,7 @@ class Lineage:
             if ref.kind == "data" and not ref.part and self.registry.find(ref.id) is not None:
                 inputs.append(TraceInput(
                     binding.role, binding.digest, artifact=ref.id, ref=binding.ref,
-                    current=self._current(ref.id, binding.digest),
+                    current=matches_input(binding, self._observations[ref.id]),
                 ))
             else:
                 inputs.append(TraceInput(binding.role, binding.digest, ref=binding.ref))
@@ -301,6 +294,8 @@ class Lineage:
         if ref.kind != "data" or ref.part:
             raise DataError("data.ref_kind", f"{ref} is not a reference to a data artifact")
         self.registry.get(ref.id)
+        if ref.version and self._observations[ref.id].version != ref.version:
+            raise DataError("data.version_mismatch", f"{ref}: requested version is unavailable", artifact=ref.id)
         return ref
 
     def trace(self, ref: ResourceRef | str) -> "Trace":
@@ -309,6 +304,7 @@ class Lineage:
         target = self._target(ref)
         hops: list[TraceHop] = []
         seen: set[str] = set()
+        unavailable: set[tuple[str, str]] = set()
         queue = [target.id]
         while queue:
             current = queue.pop(0)
@@ -317,7 +313,18 @@ class Lineage:
             seen.add(current)
             hop = self._node(current)
             hops.append(hop)
-            queue.extend(item.artifact for item in hop.inputs if item.artifact and item.artifact not in seen)
+            for item in hop.inputs:
+                if not item.artifact:
+                    continue
+                if item.current:
+                    queue.append(item.artifact)
+                elif (item.ref, item.digest) not in unavailable:
+                    unavailable.add((item.ref, item.digest))
+                    hops.append(TraceHop(
+                        item.artifact, self.registry.get(item.artifact).path, "unavailable", "unavailable",
+                        payload_digest=item.digest, version=ResourceRef.parse(item.ref).version or None,
+                        note="the recorded input version is unavailable in this workspace",
+                    ))
         return Trace(str(target), tuple(hops))
 
     def impact(self, ref: ResourceRef | str, usage: Iterable["UsageSet | UsageRecord"] = ()) -> "Impact":
@@ -347,7 +354,7 @@ class Lineage:
                 depth[artifact_id] = depth[upstream] + 1
                 derived.append(DerivedArtifact(
                     artifact_id, upstream, hop.receipt_kind, hop.evidence, depth[artifact_id],
-                    any(item.current is False for item in links),
+                    bool(self._snapshot.stale_dependency(artifact_id)),
                 ))
                 queue.append(artifact_id)
         records: list[UsageRecord] = []
@@ -369,7 +376,7 @@ class Lineage:
                         continue
                 observation = self._observations.get(use.id)
                 current_version = observation.version if observation is not None else None
-                outdated = bool(use.version) and use.version != current_version
+                outdated = bool(self._snapshot.stale_dependency(use.id)) or (bool(use.version) and use.version != current_version)
                 consumers.append(Consumer(record.consumer, text, use.id, outdated))
         return Impact(str(target), tuple(derived), tuple(consumers))
 

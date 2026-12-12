@@ -221,7 +221,7 @@ def test_recomputed_input_marks_downstream_outdated(ws: Path) -> None:
     (ws / "raw" / "samples.csv").write_text(RAW.replace("1.20", "1.2000001"), encoding="utf-8")
     import_artifact(ws, id="raw.samples", path="raw/samples.csv", format="table", key=["sample"])
     stale = impact(ws, read_registry(ws), "data:raw.samples", [usage])
-    assert [(item.id, item.outdated) for item in stale.derived] == [("table.normalized", True), ("result.summary", False)]
+    assert [(item.id, item.outdated) for item in stale.derived] == [("table.normalized", True), ("result.summary", True)]
     assert trace(ws, read_registry(ws), "data:table.normalized").hops[0].outdated
     _analyse(ws, note="second run")
     rerun = impact(ws, read_registry(ws), "data:raw.samples", [usage])

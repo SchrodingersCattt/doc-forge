@@ -22,17 +22,19 @@ evidence and raises ``data.version_mismatch``.
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..contracts import Digest, Receipt, ResourceRef, parse_ref
+from ..contracts import Digest, Receipt, ResourceRef, is_absolute_path, parse_ref
+from ..pipeline.models import _redact_text
 from .errors import DataError
 from .formats import Table
 from .lock import DataLock, LockEntry, artifact_status
 from .model import DataArtifact
-from .observe import Observation, observe
+from .observe import Observation, Observations
 from .quantity import Conversion, Quantity, decimal_text
 from .registry import DataRegistry
 from .selectors import parse_pointer, parse_table_selector, select_pointer, select_table
@@ -71,6 +73,19 @@ def json_safe(value: Any) -> Any:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def _contains_private_path(value: Any) -> bool:
+    if isinstance(value, str):
+        return (
+            is_absolute_path(value.strip()) or _redact_text(value) != value
+            or "file:/" in value.lower() or value.startswith(("~/", "~\\"))
+        )
+    if isinstance(value, Mapping):
+        return any(_contains_private_path(key) or _contains_private_path(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_private_path(item) for item in value)
+    return False
 
 
 @dataclass(frozen=True)
@@ -141,17 +156,24 @@ class ResolvedDatum:
 
         quantity = self.value if self.kind == "quantity" else None
         receipt = self.receipt
+        value = json_safe(self.value)
+        metadata = (receipt.parameters, receipt.limitations, receipt.actor.to_dict()) if receipt else ()
+        if _contains_private_path((value, self.keys, metadata)):
+            raise DataError(
+                "data.inspection_private", f"data:{self.artifact.id} contains a machine path in inspection data",
+                artifact=self.artifact.id,
+            )
         return {
             "ref": str(self.ref),
             "artifact": self.artifact.id,
             "role": self.artifact.role,
             "path": self.artifact.path,
             "kind": self.kind,
-            "value": json_safe(self.value),
+            "value": value,
             "unit": quantity.unit if quantity is not None else None,
             "uncertainty": decimal_text(quantity.uncertainty) if quantity and quantity.uncertainty is not None else None,
             "keys": [dict(item) for item in self.keys],
-            "selector": self.selector or None,
+            "selector": "#" + self.selector if self.selector.startswith("/") else self.selector or None,
             "version": self.version,
             "locked_version": self.locked_version,
             "payload_digest": self.payload_digest,
@@ -236,7 +258,7 @@ class DataResolver:
         self.registry = registry
         self.lock = lock
         self.mode = mode
-        self._cache: dict[str, Observation] = {}
+        self._observations = Observations(self.workspace, registry)
 
     @property
     def conversions(self) -> tuple[Conversion, ...]:
@@ -256,11 +278,6 @@ class DataResolver:
             )
         return self.registry.conversions
 
-    def _observe(self, artifact: DataArtifact) -> Observation:
-        if artifact.id not in self._cache:
-            self._cache[artifact.id] = observe(self.workspace, artifact)
-        return self._cache[artifact.id]
-
     def _load(self, ref: ResourceRef) -> _Loaded:
         text = str(ref)
         if ref.kind != "data":
@@ -271,12 +288,12 @@ class DataResolver:
                 artifact=ref.id,
             )
         artifact = self.registry.get(ref.id)
-        observation = self._observe(artifact)
+        observation = self._observations.get(artifact.id)
         if observation.error is not None:
             error = observation.error
             raise DataError(error.code, f"{text}: {error}", artifact=artifact.id, details=error.diagnostic.details)
         entry = self.lock.get(artifact.id) if self.lock is not None else None
-        status = artifact_status(observation, entry)
+        status = artifact_status(observation, entry, self._observations.stale_dependency(artifact.id))
         if self.mode == "pinned" and status.state != "current":
             hint = (
                 "accept the current data with 'docforge data lock --accept' or resolve in draft mode"
@@ -347,13 +364,13 @@ class DataResolver:
             tokens = parse_pointer(ref.selector, label=label)
             selected = select_pointer(content, tokens, label=label)
             kind, value = _classify(selected, unit=artifact.units.get(ref.selector, ""), label=label, artifact=artifact)
-        return ResolvedDatum(
+        return deepcopy(ResolvedDatum(
             ref=ResourceRef("data", artifact.id, version=observation.version, selector=ref.selector),
             artifact=artifact, kind=kind, value=value, selector=ref.selector,
             payload_digest=observation.payload_digest, version=observation.version, state=loaded.state,
             locked_version=loaded.entry.version if loaded.entry is not None else None,
             receipt=observation.receipt, keys=keys,
-        )
+        ))
 
     def resolve_table(self, ref: ResourceRef | str) -> ResolvedTable:
         """Resolve a whole table artifact (a reference without a selector) to its keyed records."""
@@ -374,12 +391,12 @@ class DataResolver:
                 "data.value_kind", f"{label}: data:{artifact.id} is {artifact.format}, not a table", artifact=artifact.id,
             )
         records = tuple((table.key_of(row), table.record(row)) for row in table.rows)
-        return ResolvedTable(
+        return deepcopy(ResolvedTable(
             ref=ResourceRef("data", artifact.id, version=observation.version), artifact=artifact,
             columns=table.columns, key=table.key, records=records, units=dict(artifact.units),
             payload_digest=observation.payload_digest, version=observation.version, state=loaded.state,
             locked_version=loaded.entry.version if loaded.entry is not None else None, receipt=observation.receipt,
-        )
+        ))
 
 
 def _classify(value: Any, *, unit: str, label: str, artifact: DataArtifact) -> tuple[str, Any]:

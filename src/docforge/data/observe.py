@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..contracts import Digest, Receipt, ResourceRef, digest_bytes, read_receipt, version_id
+from ..contracts import Binding, Digest, Receipt, ResourceRef, digest_bytes, read_receipt, version_id
 from ..pipeline.models import confined_path
 from .errors import DataError
 from .formats import parse_payload
 from .model import DataArtifact
+from .registry import DataRegistry
 
 
 @dataclass(frozen=True)
@@ -122,4 +123,57 @@ def observe(workspace: str | os.PathLike[str], artifact: DataArtifact, *, parse:
     )
 
 
-__all__ = ["Observation", "observe"]
+def matches_input(binding: Binding, observation: Observation) -> bool:
+    """Match the producer's bytes and, when provided, its complete input version."""
+    ref = ResourceRef.parse(binding.ref)
+    return (
+        observation.state == "present" and observation.payload_digest == binding.digest
+        and (not ref.version or ref.version == observation.version)
+    )
+
+
+class Observations:
+    """Read each materialized dependency once during a resolution or lock check."""
+
+    def __init__(self, workspace: str | os.PathLike[str], registry: DataRegistry) -> None:
+        self.workspace = workspace
+        self.artifacts = {artifact.id: artifact for artifact in registry.artifacts}
+        self._read: dict[str, Observation] = {}
+        self._problems: dict[str, str] = {}
+
+    def get(self, artifact_id: str) -> Observation:
+        if artifact_id not in self._read:
+            self._read[artifact_id] = observe(self.workspace, self.artifacts[artifact_id])
+        return self._read[artifact_id]
+
+    def stale_dependency(self, artifact_id: str, visiting: tuple[str, ...] = ()) -> str:
+        """First mismatched materialized input, including transitive dependencies."""
+        if artifact_id in self._problems:
+            return self._problems[artifact_id]
+        if artifact_id in visiting:
+            cycle = (*visiting[visiting.index(artifact_id):], artifact_id)
+            return "cyclic dependencies " + " -> ".join(cycle)
+        receipt = self.get(artifact_id).receipt
+        problem = ""
+        for binding in receipt.inputs if receipt else ():
+            ref = ResourceRef.parse(binding.ref)
+            if ref.kind != "data" or ref.part:
+                continue
+            if ref.id not in self.artifacts:
+                # A local producer bound a registered input. An imported
+                # receipt may instead refer to observations archived elsewhere.
+                if receipt.actor.id == "docforge.data.recorded_run":
+                    problem = str(ref)
+                    break
+                continue
+            if not matches_input(binding, self.get(ref.id)):
+                problem = str(ref)
+                break
+            problem = self.stale_dependency(ref.id, (*visiting, artifact_id))
+            if problem:
+                break
+        self._problems[artifact_id] = problem
+        return problem
+
+
+__all__ = ["Observation", "Observations", "matches_input", "observe"]

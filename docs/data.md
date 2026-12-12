@@ -163,21 +163,24 @@ receipt.  A registry entry written by hand without a receipt has evidence
 `recorded_run(workspace, *, id, kind="data.transform", parameters=None,
 code=(), registry=...)` wraps one analysis step:
 
-- `run.input(ref_or_path, role="input")` declares a read and returns the
-  digest of the bytes now.  A registered artifact (by `data:` reference or
-  by its payload path) is bound as `data:<id>@<version>`; another file in
-  the workspace is recorded by relative path and digest under
-  `unregistered_inputs`.
+- `run.input(ref_or_path, role="input")` reads the bytes and returns their
+  digest. For a registered input it parses the declared format, verifies
+  the receipt when present, and binds `data:<id>@<version>`. An explicit
+  version must match the observed version or the call raises
+  `data.version_mismatch`. Other files are recorded by workspace-relative
+  path and digest under `unregistered_inputs`.
 - `run.write_json(id, path, payload, role=..., description=..., units=...)`
   and `run.write_table(id, path, rows, key=..., columns=None, ...)` queue
   outputs.  Table rows are mappings; key cells are non-empty text; other
   cells are numbers, text or `None`.  Each table is parsed back before the
   run may finish, and a cell that would not read back as written (text that
   looks like a number, an empty string, a boolean) is refused.
-- On a clean exit: the code files and inputs are digested again (a change
-  during the run fails it with `data.input_changed`); then each output, a
-  `recorded` receipt per output at `<path>.receipt.json`, and finally the
-  registry entries are written.  The receipt binds the declared inputs, the
+- On a clean exit, the helper stages the payloads, a `recorded` receipt per
+  output at `<path>.receipt.json`, and the updated registry. Before installing
+  them it checks the code files, unregistered input digests, and each
+  registered input's declared format, payload, receipt and version against
+  the current registry. A changed input fails the run with `data.input_changed`.
+  The receipt binds the declared inputs, the
   one output and its digest, actor `docforge.data.recorded_run` with the
   docforge version, and parameters `{"run", "arguments", "code", "python",
   "unregistered_inputs"}`.
@@ -211,14 +214,22 @@ assert not (workspace / "results" / "broken.json").exists()
 assert read_registry(workspace).ids == ("raw.samples", "result.summary")
 ```
 
-Limits: the receipt lists the inputs the step declared.  A file the Python
-code reads without declaring it is not detected; `recorded_run` is workflow
-separation, not a sandbox, and it does not isolate or replay anything.
-`recorded` means the helper observed these digests while the step ran; it
-does not mean the analysis is correct.  Files are written one by one with
-best-effort rollback (`docforge.publish.publish_files`), not as one
-transaction; the registry is written last.  The Python version is part of
-the parameters, so the same run on another interpreter is another version.
+`recorded_run`, `import_artifact` and `write_registry` coordinate through
+an operating-system lock on `.docforge-data-writer.lock` in the workspace.
+The file stays in place across runs. Closing the writer releases the lock.
+Overlapping analyses can publish disjoint registrations. A simultaneous
+publication returns `data.registry_busy`, and a run whose output declaration
+was concurrently registered or changed returns `data.registry_changed`.
+Retry the operation against the updated workspace.
+
+Payloads, receipts and the registry participate in one `publish_files`
+operation, with the registry installed last. A replacement error triggers
+best-effort rollback of the entire group. A reader or an interrupted process
+can observe intermediate files during the sequential replacements.
+
+The receipt covers the inputs the analysis declared. Python can also read
+undeclared files. The Python version forms part of the receipt parameters,
+so running the same step on another interpreter gives a different version.
 
 ## Versions and the lock
 
@@ -421,6 +432,15 @@ provenance unknown"; an input the registry does not hold is reported with
 its reference or path and `registered: false`; a missing payload has
 evidence `unavailable`.
 
+Pinned resolution, lock verification and candidate locks walk registered
+receipt inputs transitively. They compare both payload digests and any
+recorded versions, so importing the same bytes with changed provenance can
+invalidate a derived result. Recompute the affected results before accepting
+a release lock. Draft resolution exposes their old values with a stale state.
+When the recorded input version is unavailable, trace ends that edge with an
+`unavailable` hop containing the recorded identity. An explicitly requested
+unavailable version raises `data.version_mismatch`.
+
 `impact(ref, usage)` returns an `Impact`: the `derived` artifacts reachable
 through receipt inputs (with depth, and `outdated` when the receipt recorded
 an older input digest), and the `consumers` from usage records that use the
@@ -517,6 +537,7 @@ selector that starts with `/`; read the artifact id from
 - A resolver or lineage graph reads the whole payload of each artifact it
   touches; there is no streaming or remote payload fetching, and an external
   archived asset is not fetched.
-- `inputs current` in lineage compares payload bytes; a re-import of the same
-  bytes with a new receipt changes the version but not that flag.
+- Inspection refuses values, keys or producer metadata containing recognized
+  machine paths with `data.inspection_private`. JSON pointer selectors appear
+  in inspection records as URI fragments, for example `#/mean`.
 - `register_format` is per process.

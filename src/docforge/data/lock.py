@@ -26,7 +26,7 @@ from ..pipeline.models import confined_path
 from ..publish import publish_file, staged_output
 from .errors import DataError, loads_strict
 from .model import version_schema
-from .observe import Observation, observe
+from .observe import Observation, Observations
 from .registry import DataRegistry
 
 
@@ -209,12 +209,17 @@ def candidate_lock(workspace: str | os.PathLike[str], registry: DataRegistry) ->
 
     entries: list[LockEntry] = []
     problems: list[DataError] = []
+    observations = Observations(workspace, registry)
     for artifact in registry.artifacts:
-        observation = observe(workspace, artifact)
+        observation = observations.get(artifact.id)
         if observation.error is not None:
             problems.append(observation.error)
             continue
-        entries.append(LockEntry.from_observation(observation))
+        dependency = observations.stale_dependency(artifact.id)
+        if dependency:
+            problems.append(DataError("data.stale", f"data:{artifact.id} requires {dependency}", artifact=artifact.id))
+        else:
+            entries.append(LockEntry.from_observation(observation))
     if problems:
         raise DataError(
             "data.lock_blocked",
@@ -373,7 +378,7 @@ class ArtifactStatus:
         }
 
 
-def artifact_status(observation: Observation, entry: LockEntry | None) -> ArtifactStatus:
+def artifact_status(observation: Observation, entry: LockEntry | None, dependency: str = "") -> ArtifactStatus:
     """Compare what is on disk (*observation*) with the accepted *entry* of the same artifact."""
 
     artifact = observation.artifact
@@ -382,6 +387,11 @@ def artifact_status(observation: Observation, entry: LockEntry | None) -> Artifa
         return ArtifactStatus(
             artifact.id, observation.state, artifact.path, locked, None, (), observation.error.code,
             str(observation.error),
+        )
+    if dependency:
+        return ArtifactStatus(
+            artifact.id, "stale", artifact.path, locked, observation.version, ("dependency",), "data.stale",
+            f"data:{artifact.id} was produced from a different or unavailable input: {dependency}",
         )
     if entry is None:
         return ArtifactStatus(
@@ -433,7 +443,11 @@ def verify_lock(workspace: str | os.PathLike[str], registry: DataRegistry, lock:
     """
 
     lock = lock or DataLock(conversions=registry.conversions_digest)
-    statuses = [artifact_status(observe(workspace, artifact), lock.get(artifact.id)) for artifact in registry.artifacts]
+    observations = Observations(workspace, registry)
+    statuses = [
+        artifact_status(observations.get(artifact.id), lock.get(artifact.id), observations.stale_dependency(artifact.id))
+        for artifact in registry.artifacts
+    ]
     for entry in lock.entries:
         if registry.find(entry.id) is None:
             statuses.append(ArtifactStatus(
