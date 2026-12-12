@@ -96,8 +96,10 @@ page = render_document(result.document, document_id="main", inspection=result.in
 assert check_html_contract(page.html).ok
 ```
 
-@read_bound_source(source, *, document_id, resolver, strict=True,
-required=(), exemptions=(), authorize=None)` returns a `BindingResult@.
+`read_bound_source(source, *, document_id, resolver, strict=True, required=(), exemptions=(), authorize=None)`
+returns a `BindingResult`. Resolved Markdown uses an inline literal for a
+categorical value's list marker or thematic-break prefix. This keeps that
+value in its authored paragraph on native readback.
 Use `document` for the projected tree, `inspection` for HTML metadata,
 `source_revision` for the digest of the original bytes, and `resolved_source`
 for staged native Markdown or LaTeX text. Each resolved occurrence has its

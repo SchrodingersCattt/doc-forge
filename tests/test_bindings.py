@@ -38,6 +38,22 @@ def _resolver(root: Path, mode: str = "pinned") -> DataResolver:
     return DataResolver(root, read_registry(root), read_lock(root), mode=mode)
 
 
+@pytest.mark.parametrize("label", ["- recorded remark", "1. regular note", "---", "+ note"])
+def test_native_markdown_readback_preserves_literal_block_prefix(tmp_path, label):
+    from docforge.api import read
+
+    with recorded_run(tmp_path, id="capture") as run:
+        run.write_json("category", "category.json", {"label": label})
+    write_lock(tmp_path, candidate_lock(tmp_path, read_registry(tmp_path)))
+    source = tmp_path / "main.md"
+    source.write_text("{{df label data:category#/label}}\n", encoding="utf-8")
+    result = read_bound_source(source, document_id="main", resolver=_resolver(tmp_path))
+    assert result.ok
+    staged = tmp_path / "resolved.md"
+    staged.write_text(result.resolved_source, encoding="utf-8")
+    assert [(b.kind, b.plain()) for b in read(staged).document.blocks] == [("paragraph", label)]
+
+
 @pytest.mark.parametrize(
     ("filename", "text", "stage_math"),
     [

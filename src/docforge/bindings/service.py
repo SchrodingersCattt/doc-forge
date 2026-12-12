@@ -249,7 +249,15 @@ def _replace_markers(text: str, markers: list[Marker], replacements: Iterable[st
 def _escape_source(value: str, fmt: str) -> str:
     if fmt == "latex":
         return "{" + "".join(_TEX_ESCAPE.get(char, char) for char in value) + "}"
-    return "".join(f"&#{ord(char)};" if char in _MARKDOWN_ESCAPE else char for char in value)
+    # The native Markdown reader recognizes block prefixes before inline
+    # escapes. A literal span keeps a categorical marker in its paragraph.
+    prefix = re.match(r"^(\s*)([-+*](?=\s)|\d+[.)](?=\s)|(?:[-*_][ ]*){3,}$)", value)
+    literal = ""
+    if prefix:
+        marker = prefix[2].rstrip()
+        value = value[prefix.start(2) + len(marker):]
+        literal = prefix[1] + "`" + marker + "`"
+    return literal + "".join(f"&#{ord(char)};" if char in _MARKDOWN_ESCAPE else char for char in value)
 
 
 def _private_ref(ref: ResourceRef) -> bool:
