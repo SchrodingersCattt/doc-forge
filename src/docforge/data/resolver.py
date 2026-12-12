@@ -90,10 +90,19 @@ def _contains_private_path(value: Any) -> bool:
 
 def _selector_contains_path(ref: ResourceRef) -> bool:
     selector = ref.selector
+    if ref.kind != "data":
+        return _contains_private_path(selector)
     if selector.startswith("/"):
-        return _contains_private_path(parse_pointer(selector))
+        try:
+            return _contains_private_path(parse_pointer(selector))
+        except DataError:
+            return _contains_private_path(selector)
     if selector.startswith(("row[", "column/")):
-        selected = parse_table_selector(selector)
+        try:
+            selected = parse_table_selector(selector)
+        except DataError:
+            # An external receipt may use a format-specific selector.
+            return _contains_private_path(selector)
         return _contains_private_path((selected.conditions, selected.column))
     return _contains_private_path(selector)
 
