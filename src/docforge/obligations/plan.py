@@ -5,8 +5,7 @@ requirement, what is missing and what to do about it.  It reads nothing and
 writes nothing.
 
 ``run_checks`` is the only function here that writes.  It runs the
-validators of ``coverage`` and ``check`` requirements, records ``view``
-requirements whose artifact exists, and stores one receipt per requirement.
+validators of ``coverage`` and ``check`` requirements and stores one receipt per check.
 It is never called by ``evaluate``, by the gate or by rendering; a caller
 runs it on purpose.  The only code it calls on behalf of a policy is the
 validator callables registered in the registry it is given.
@@ -27,7 +26,6 @@ from .receipts import (
     check_receipt,
     current_bindings,
     execute_check,
-    record_view,
     resource_name,
 )
 from .resolver import EvidenceError, EvidenceResolver
@@ -82,7 +80,7 @@ def action(policy: AuditPolicy, obligation: Obligation, requirement: Requirement
             + " reviews the current versions and records it (record_review)"
         )
     if kind == "view":
-        return "write the view artifact from the current inputs, then record it (docforge obligations run)"
+        return "produce or inspect the view at the required grain, then use its evidence receipt with record_view"
     if status == "failed":
         if kind == "coverage":
             return "give every expected case an observation, or an exclusion with a reason; remove duplicates and unrelated cases; then run the check again"
@@ -195,17 +193,16 @@ def run_checks(
     store: ReceiptStore,
     only: Iterable[str] | None = None,
     registry: CheckRegistry | None = None,
-    views: bool = True,
 ) -> tuple[RunOutcome, ...]:
-    """Run the ``coverage`` and ``check`` requirements and, with *views*, record existing views.
+    """Run the ``coverage`` and ``check`` requirements and write their receipts.
 
     *only* limits the run to those obligation ids.  A check whose validator
     is not in *registry* (default: the process-wide registry) is reported
     ``unavailable`` and nothing is written for it.  A passing and a failing
     check both write a receipt; a failing one never satisfies its
     requirement.  An input that cannot be read, or is not the version the
-    policy pins, writes nothing.  Review requirements are not touched: a
-    review is given by a person or an agent with ``record_review``.
+    policy pins, writes nothing. View and review requirements use
+    ``record_view`` and ``record_review``, respectively.
     """
 
     registry = registry or DEFAULT_REGISTRY
@@ -220,14 +217,9 @@ def run_checks(
             def outcome(result: str, message: str, path: str = "") -> RunOutcome:
                 return RunOutcome(obligation.id, index, requirement.kind, result, message, path)
 
-            if isinstance(requirement, ReviewRequirement) or (isinstance(requirement, ViewRequirement) and not views):
+            if not isinstance(requirement, (CoverageRequirement, CheckRequirement)):
                 continue
             try:
-                if isinstance(requirement, ViewRequirement):
-                    path = store.write(record_view(policy, obligation.id, index, resolver))
-                    outcomes.append(outcome("pass", "view recorded", path))
-                    continue
-                assert isinstance(requirement, (CoverageRequirement, CheckRequirement))
                 registered = registry.get(requirement.check)
                 current = current_bindings(obligation, requirement, resolver)
                 result = execute_check(requirement, current, resolver, registered)

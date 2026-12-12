@@ -38,10 +38,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from ..contracts import Digest, Receipt, ResourceRef, digest_json, is_digest, parse_ref
+from ..contracts import Binding, Digest, Receipt, ResourceRef, digest_json, is_digest, parse_ref
 from .checks import DEFAULT_REGISTRY, CheckExecutionError, CheckRegistry, RegisteredCheck, UnknownCheckError
 from .model import (
     MET_STATUSES,
+    TARGET_ROLE,
     AuditPolicy,
     CheckRequirement,
     CoverageRequirement,
@@ -54,12 +55,14 @@ from .model import (
 from .receipts import (
     EXCEPTION_KIND,
     RECEIPT_KIND_BY_REQUIREMENT,
+    REVIEW_DECISIONS,
     REVIEW_KIND,
     CurrentBindings,
     ReceiptStore,
     StoredReceipt,
     WrongVersionError,
     authorization_problem,
+    check_view_evidence,
     current_bindings,
     execute_check,
     parse_expiry,
@@ -241,10 +244,6 @@ def _subject(receipt: Receipt) -> ResourceRef:
     return parse_ref(receipt.subject)
 
 
-def _same_resource(first: ResourceRef, second: ResourceRef) -> bool:
-    return (first.kind, first.id, first.part) == (second.kind, second.id, second.part)
-
-
 def _check_envelope(
     policy: AuditPolicy, obligation: Obligation, index: int, requirement: Requirement, stored: StoredReceipt,
 ) -> Receipt:
@@ -273,7 +272,7 @@ def _check_envelope(
     if receipt.status not in ("pass", "fail"):
         raise _Verdict("invalid", f"{where} has status {receipt.status!r}; only pass or fail is meaningful here")
     subject = _subject(receipt)
-    if not _same_resource(subject, obligation.target):
+    if subject.unpinned() != obligation.target.unpinned():
         raise _Verdict(
             "wrong-version", f"{where} is about {resource_name(subject)}, not the target {resource_name(obligation.target)}",
         )
@@ -293,6 +292,11 @@ def _check_envelope(
         problem = authorization_problem(policy, receipt.actor, _parameter(receipt, "role"), requirement.roles)
         if problem:
             raise _Verdict("invalid", f"{where} is a review by {actor_text(receipt.actor)}, which does not count: {problem}")
+        decision = _parameter(receipt, "decision")
+        if not isinstance(decision, str) or REVIEW_DECISIONS.get(decision) != receipt.status:
+            raise _Verdict("invalid", f"{where} has a review decision that disagrees with its status")
+        if receipt.evidence != "imported" or not isinstance(_parameter(receipt, "statement"), str):
+            raise _Verdict("invalid", f"{where} needs imported review evidence and a text statement")
     return receipt
 
 
@@ -329,6 +333,8 @@ def _check_current(
             "wrong-version",
             f"{where} is for target version {recorded_target}; the target is now at {current.target_digest}",
         )
+    if receipt.policy != policy.label or _parameter(receipt, "policy_version") != policy.version:
+        raise _Verdict("invalid", f"{where} records inconsistent policy versions")
     _compare_bindings("inputs", receipt.inputs, current.inputs, where)
     _compare_bindings("outputs", receipt.outputs, current.outputs, where)
     if registered is not None:
@@ -341,8 +347,17 @@ def _check_current(
         assert isinstance(requirement, (CoverageRequirement, CheckRequirement))
         if _parameter(receipt, "parameters_digest") != digest_json(requirement.check_parameters()):
             raise _Verdict("stale", f"{where} was made with other check parameters")
-    if isinstance(requirement, ViewRequirement) and _parameter(receipt, "grain") != requirement.grain:
-        raise _Verdict("stale", f"{where} records grain {_parameter(receipt, 'grain')!r}, the policy asks for {requirement.grain!r}")
+    if isinstance(requirement, ViewRequirement):
+        try:
+            evidence = Receipt.from_dict(_parameter(receipt, "view_evidence"))
+            check_view_evidence(evidence, requirement, current)
+        except ValueError as exc:
+            raise _Verdict("invalid", f"{where} lacks matching producer or inspection evidence: {exc}") from exc
+        if (
+            _parameter(receipt, "grain") != requirement.grain or receipt.actor != evidence.actor
+            or receipt.evidence != evidence.evidence or receipt.status != evidence.status
+        ):
+            raise _Verdict("invalid", f"{where} disagrees with its producer or inspection evidence")
 
 
 def _recorded_findings(receipt: Receipt) -> tuple[str, ...]:
@@ -453,7 +468,7 @@ def _judge_exception(
         return verdict("invalid", f"exception {where} names obligation {receipt.parameters.get('obligation')!r}")
     if not obligation.exceptions.allowed:
         return verdict("invalid", f"policy {policy.id!r} does not permit exceptions for obligation {obligation.id!r}")
-    if receipt.status != "not_applicable" or receipt.evidence in ("unknown", "unavailable"):
+    if receipt.status != "not_applicable" or receipt.evidence != "imported":
         return verdict("invalid", f"exception {where} has status {receipt.status!r} and evidence {receipt.evidence!r}")
     if receipt.parameters.get("policy_id") != policy.id:
         return verdict("invalid", f"exception {where} was given under policy {receipt.parameters.get('policy_id')!r}")
@@ -468,16 +483,23 @@ def _judge_exception(
     versions = scope.get("versions") if isinstance(scope, Mapping) else None
     if (
         not isinstance(scope, Mapping) or scope.get("target") != target or not isinstance(versions, list)
-        or not versions or not all(is_digest(item) for item in versions)
+        or not versions or not all(is_digest(item) for item in versions) or len(versions) != len(set(versions))
     ):
         return verdict("invalid", f"exception {where} does not scope itself to target {resource_name(obligation.target)} and listed versions")
     subject = _subject(receipt)
-    if not _same_resource(subject, obligation.target) or subject.version not in versions:
+    if subject.unpinned() != obligation.target.unpinned() or subject.version not in versions:
         return verdict("invalid", f"exception {where} has a subject that does not match its scope")
+    expected = {(TARGET_ROLE, str(subject.unpinned().with_version(version)), version) for version in versions}
+    bindings = {(binding.role, binding.ref, binding.digest) for binding in receipt.inputs}
+    single = len(versions) == 1 and receipt.inputs == (Binding(TARGET_ROLE, target, subject.version),)
+    if receipt.outputs or (bindings != expected and not single):
+        return verdict("invalid", f"exception {where} does not bind the target and versions named in its scope")
     if receipt.parameters.get("policy_digest") != policy.digest:
         return verdict("stale", f"exception {where} was given under another version of policy {policy.id!r}")
+    if receipt.policy != policy.label or receipt.parameters.get("policy_version") != policy.version:
+        return verdict("invalid", f"exception {where} records inconsistent policy versions")
     expires = receipt.parameters.get("expires", "")
-    if expires:
+    if expires != "":
         try:
             expiry = parse_expiry(expires)
         except ValueError as exc:

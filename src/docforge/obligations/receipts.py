@@ -28,6 +28,7 @@ from ..contracts import (
     ResourceRef,
     digest_json,
     parse_digest,
+    parse_ref,
     portable_path,
     read_receipt,
     utc_timestamp,
@@ -60,7 +61,6 @@ EXCEPTION_KIND = "audit.exception"
 RECEIPT_KIND_BY_REQUIREMENT = {"coverage": CHECK_KIND, "check": CHECK_KIND, "view": VIEW_KIND, "review": REVIEW_KIND}
 VIEW_ROLE = "view"
 REVIEW_DECISIONS = {"approve": "pass", "reject": "fail"}
-VIEW_RECORDER = Actor("tool", "docforge.obligations.view", "1")
 
 _DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
 _TIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:Z|([+-])(\d{2}):(\d{2}))", re.ASCII)
@@ -203,35 +203,72 @@ def check_receipt(
     )
 
 
-def record_view(
-    policy: AuditPolicy, obligation_id: str, index: int, resolver: EvidenceResolver, *, recorder: Actor = VIEW_RECORDER,
-) -> Receipt:
-    """Record that a view requirement's artifact exists now, with the versions of its inputs.
+def check_view_evidence(evidence: Receipt, requirement: ViewRequirement, current: CurrentBindings) -> None:
+    """Check an independent view receipt against the required grain and bindings."""
 
-    Raises ``EvidenceError`` when the view artifact or an input cannot be
-    read: a view that does not exist is not recorded.  The receipt says the
-    artifact exists at the stated grain; it does not say what the view shows.
+    if evidence.status != "pass" or evidence.kind in RECEIPT_KIND_BY_REQUIREMENT.values() or evidence.kind == EXCEPTION_KIND:
+        raise ValueError("view evidence must come from a successful producer or inspection")
+    if evidence.evidence in ("recorded", "replayed"):
+        if evidence.actor.type != "tool" or not evidence.actor.version:
+            raise ValueError("produced view evidence needs a versioned tool actor")
+    else:
+        statement = evidence.parameters.get("statement")
+        if (
+            evidence.evidence != "imported" or evidence.kind != "view.inspect"
+            or evidence.actor.type not in REVIEWER_TYPES or not isinstance(statement, str) or not statement.strip()
+        ):
+            raise ValueError("inspected view evidence needs an attributable view.inspect receipt with a statement")
+    if evidence.parameters.get("grain") != requirement.grain:
+        raise ValueError(f"view evidence must attest to the required grain {requirement.grain!r}")
+
+    def binding_key(binding: Binding) -> tuple[str, Digest]:
+        ref = parse_ref(binding.ref)
+        if ref.version and ref.version != binding.digest:
+            raise ValueError("view evidence pins a reference to a version different from its binding")
+        return str(ref.unpinned()), binding.digest
+
+    output_ref, output_digest = binding_key(current.outputs[0])
+    subject = parse_ref(evidence.subject)
+    if str(subject.unpinned()) != output_ref or (subject.version and subject.version != output_digest):
+        raise ValueError("view evidence must name the view artifact at the bound version")
+    if (output_ref, output_digest) not in {binding_key(binding) for binding in evidence.outputs}:
+        raise ValueError("view evidence must bind the current view output")
+    required = {binding_key(binding) for binding in current.inputs if binding.role != TARGET_ROLE}
+    if not required.issubset(binding_key(binding) for binding in evidence.inputs):
+        raise ValueError("view evidence must bind every declared input at its current version")
+
+
+def record_view(
+    policy: AuditPolicy, obligation_id: str, index: int, resolver: EvidenceResolver, *, evidence: Receipt,
+) -> Receipt:
+    """Bind an existing producer or attributable inspection receipt to a view requirement.
+
+    The caller supplies evidence captured when producing or inspecting the view.
+    The evidence must identify the view output, its inputs and its grain.
+    This function compares the evidence with the resolver's current versions.
     """
 
     obligation = policy.obligation(obligation_id)
     requirement = obligation.requirement(index)
     if not isinstance(requirement, ViewRequirement):
         raise ValueError(f"obligation {obligation.id!r} requirement {index} is a {requirement.kind}, not a view")
-    if recorder.type != "tool":
-        raise ValueError("a view is recorded by a tool actor")
+    if not isinstance(evidence, Receipt):
+        raise ValueError("view evidence must be a producer or inspection Receipt")
     current = current_bindings(obligation, requirement, resolver)
+    check_view_evidence(evidence, requirement, current)
     return Receipt(
         kind=VIEW_KIND,
         subject=_subject(obligation, current),
-        actor=recorder,
-        evidence="recorded",
+        actor=evidence.actor,
+        evidence=evidence.evidence,
         status="pass",
         inputs=current.inputs,
         outputs=current.outputs,
-        parameters={**_slot(policy, obligation, index, requirement), "grain": requirement.grain},
+        parameters={**_slot(policy, obligation, index, requirement), "grain": requirement.grain,
+                    "view_evidence": evidence.to_dict()},
         policy=policy.label,
         limitations=(
-            "records that the view artifact exists and which input versions it is bound to, not what it shows",
+            "the declared grain and production or inspection are attributed to the actor in the supplied evidence",
         ),
         created_at=utc_timestamp(),
     )
@@ -254,8 +291,10 @@ def record_review(
     requirement = obligation.requirement(index)
     if not isinstance(requirement, ReviewRequirement):
         raise ValueError(f"obligation {obligation.id!r} requirement {index} is a {requirement.kind}, not a review")
-    if decision not in REVIEW_DECISIONS:
+    if not isinstance(decision, str) or decision not in REVIEW_DECISIONS:
         raise ValueError(f"review decision must be one of {', '.join(REVIEW_DECISIONS)}: {decision!r}")
+    if not isinstance(statement, str):
+        raise ValueError("review statement must be text")
     _authorize(policy, reviewer, role, requirement.roles, what=f"review obligation {obligation.id!r}")
     current = current_bindings(obligation, requirement, resolver)
     return Receipt(
@@ -294,7 +333,7 @@ def record_exception(
     _authorize(policy, approver, role, obligation.exceptions.roles, what=f"waive obligation {obligation.id!r}")
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError(f"an exception for obligation {obligation.id!r} needs a reason")
-    if expires:
+    if expires != "":
         parse_expiry(expires)
     target_digest = target_version(obligation, resolver)
     target = str(obligation.target.unpinned())
@@ -473,7 +512,7 @@ class ReceiptStore:
 
 __all__ = [
     "CHECK_KIND", "DEFAULT_RECEIPTS_DIR", "EXCEPTION_KIND", "RECEIPT_KIND_BY_REQUIREMENT", "REVIEW_DECISIONS",
-    "REVIEW_KIND", "VIEW_KIND", "VIEW_RECORDER", "VIEW_ROLE", "CurrentBindings", "ReceiptStore", "StoredReceipt",
+    "REVIEW_KIND", "VIEW_KIND", "VIEW_ROLE", "CurrentBindings", "ReceiptStore", "StoredReceipt",
     "WrongVersionError", "authorization_problem", "check_receipt", "current_bindings", "execute_check",
     "parse_expiry", "record_exception", "record_review", "record_view", "resource_name", "slot_of", "target_version",
 ]

@@ -28,7 +28,7 @@ from ..contracts import (
     validate_id,
 )
 from .coverage import MAX_LISTED, case_id, compute_coverage, quote_id
-from .resolver import EvidenceError, EvidenceResolver
+from .resolver import EvidenceError, EvidenceResolver, FileEvidenceResolver, artifact_name, selections_overlap
 
 
 BUILTIN_CHECKS = ("coverage", "digest-match", "non-empty", "unique-keys")
@@ -126,7 +126,8 @@ class CheckRegistry:
     def __init__(self) -> None:
         self._checks: dict[str, RegisteredCheck] = {}
         for kind, function in _BUILTINS.items():
-            self._checks[kind] = RegisteredCheck(kind, function, BUILTIN_VERSION, builtin=True)
+            version = "2" if kind == "coverage" else BUILTIN_VERSION
+            self._checks[kind] = RegisteredCheck(kind, function, version, builtin=True)
 
     def register(self, kind: str, function: CheckFunction, *, version: str, replace: bool = False) -> RegisteredCheck:
         """Register *function* under *kind* with a stated *version*.
@@ -214,20 +215,20 @@ def _coverage(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]
     _roles(inputs, check="coverage", allowed=("population", "observations", "exclusions"), required=("observations",))
     if ("ids" in parameters) == ("population" in inputs):
         raise ValueError("check 'coverage' needs the population either as parameter 'ids' or as input role 'population'")
-    population_digest = ""
+    source = inputs.get("population")
     if "ids" in parameters:
         population: list[Any] = list(parameters["ids"])
     else:
-        source = inputs["population"]
-        population_digest = source.digest
+        assert source is not None
         if parameters.get("population_key"):
             population = [record.get(parameters["population_key"]) for record in source.records()]
         else:
             population = source.values()
     exclusions = inputs.get("exclusions")
+    observations = inputs["observations"]
     report = compute_coverage(
         population,
-        inputs["observations"].records(),
+        observations.records(),
         key=parameters["key"],
         exclusions=exclusions.records() if exclusions is not None else None,
         exclusion_key=parameters.get("exclusion_key", ""),
@@ -235,21 +236,29 @@ def _coverage(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]
         allow_excluded=parameters.get("allow_excluded", False) is True,
         min_count=parameters.get("min_count", 1),
         max_listed=parameters.get("max_listed", MAX_LISTED),
-        population_digest=population_digest,
-        observations_digest=inputs["observations"].digest,
+        population_digest=source.digest if source is not None else "",
+        observations_digest=observations.digest,
         exclusions_digest=exclusions.digest if exclusions is not None else "",
     )
     problems = report.problems()
     metrics = report.metrics()
     passed = report.passed
-    if population_digest and population_digest == inputs["observations"].digest:
-        # The policy refuses naming the same resource twice; this catches two
-        # names mapped to the same bytes, where the observations would define
-        # what was expected.
+    if source is not None and _overlapping_inputs(source, observations):
         passed = False
-        problems += ("the population and the observations are the same bytes; the population must be independent",)
+        problems += ("the population and observations select overlapping evidence from the same resource or same bytes; "
+                     "the population must be independent",)
         metrics["population_is_observations"] = True
     return CheckResult(passed, problems, metrics, {"coverage": report.to_dict()})
+
+
+def _overlapping_inputs(first: ResolvedInput, second: ResolvedInput) -> bool:
+    if not selections_overlap(first.ref.selector, second.ref.selector):
+        return False
+    if artifact_name(first.ref) == artifact_name(second.ref) or first.digest == second.digest:
+        return True
+    if isinstance(first.resolver, FileEvidenceResolver) and isinstance(second.resolver, FileEvidenceResolver):
+        return first.resolver.payload_digest(first.ref) == second.resolver.payload_digest(second.ref)
+    return False
 
 
 def _digest_match(inputs: Mapping[str, ResolvedInput], parameters: Mapping[str, Any]) -> CheckResult:

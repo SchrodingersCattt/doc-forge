@@ -12,11 +12,13 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
-from ..contracts import Digest, ResourceRef, digest_bytes, digest_file, parse_ref, portable_path
+from ..contracts import Digest, ResourceRef, digest_bytes, digest_file, digest_json, parse_ref, portable_path, version_id
 from ..pipeline.models import confined_path
 from ._io import parse_json, read_structured
 
@@ -40,17 +42,18 @@ class EvidenceResolver(Protocol):
     ``EvidenceError`` (a ``ValueError``); ``exists`` returns ``False``
     instead of raising.
 
-    One resolver instance must describe one consistent state: ``digest`` and
-    the content returned by ``records`` / ``values`` for the same resource
-    must belong to the same bytes.
+    One resolver instance describes one consistent state. Its digest binds
+    the bytes and any decoding or mapping that affects records or values.
+    Records and values returned to callers must be isolated from stored
+    evidence and from other callers.
     """
 
     def exists(self, ref: ResourceRef) -> bool:
-        """Whether the resource (ignoring any selector) can be read."""
+        """Whether the resource and any declared selector can be read."""
         ...
 
     def digest(self, ref: ResourceRef) -> Digest:
-        """Version of the whole resource the reference points into (selector ignored)."""
+        """Version of the resource. Raise EvidenceError if a declared selector is absent or invalid."""
         ...
 
     def records(self, ref: ResourceRef) -> list[Mapping[str, Any]]:
@@ -82,6 +85,16 @@ def artifact_name(ref: ResourceRef | str) -> str:
     """The artifact-map key of a reference: ``kind:id[/part]`` without version or selector."""
 
     return str(parse_ref(ref).unpinned().without_selector())
+
+
+def selections_overlap(first: str, second: str) -> bool:
+    """Whether selectors on the same payload could read overlapping evidence."""
+
+    return (
+        not first or not second or first == second
+        or (first.startswith("/") and second.startswith("/")
+            and (first.startswith(second + "/") or second.startswith(first + "/")))
+    )
 
 
 def _entry(name: object, value: object) -> ArtifactEntry:
@@ -120,6 +133,8 @@ def _pointer(document: Any, selector: str, *, name: str) -> Any:
         raise EvidenceError(f"{name}: a selector into a JSON artifact must be a JSON pointer starting with '/'")
     current = document
     for raw in selector[1:].split("/"):
+        if re.search(r"~(?![01])", raw):
+            raise EvidenceError(f"{name}: JSON pointer contains an invalid escape in {raw!r}")
         token = raw.replace("~1", "/").replace("~0", "~")
         if isinstance(current, dict):
             if token not in current:
@@ -173,8 +188,9 @@ class FileEvidenceResolver:
       when a reference selects whole records.
 
     Selectors: into a JSON artifact, a JSON pointer (``#/cases``); into a CSV
-    table, a column name for ``values`` (``#case_id``).  ``digest`` is the
-    digest of the file's bytes.
+    table, a column name for ``values`` (``#case_id``). ``digest`` validates
+    the selector and returns the evidence version, binding the file's bytes
+    and the artifact's format and key. Opaque files use their byte digest.
 
     Each file is read once per resolver and its content kept, so the digest
     and the parsed content always belong to the same bytes.  Create a new
@@ -265,19 +281,42 @@ class FileEvidenceResolver:
         return parsed
 
     def exists(self, ref: ResourceRef) -> bool:
-        entry = self._entries.get(artifact_name(ref))
-        if entry is None:
-            return False
         try:
-            self._file(entry)
+            self.digest(ref)
         except EvidenceError:
             return False
         return True
 
     def digest(self, ref: ResourceRef) -> Digest:
+        ref = parse_ref(ref)
+        entry = self._lookup(ref)
+        content = self._load(entry)
+        if ref.selector:
+            self._select(entry, content, ref.selector)
+        payload = self._digests[entry.ref]
+        if entry.format == "file":
+            return payload
+        mapping_digest = digest_json({"format": entry.format, "key": entry.key})
+        return version_id(payload, provenance_digest=mapping_digest, schema="docforge.audit.file-evidence.v1")
+
+    def payload_digest(self, ref: ResourceRef) -> Digest:
+        """Byte digest, independent of how the artifact is mapped for reading."""
+
         entry = self._lookup(parse_ref(ref))
         self._load(entry)
         return self._digests[entry.ref]
+
+    @staticmethod
+    def _select(entry: ArtifactEntry, content: Any, selector: str) -> Any:
+        if not selector:
+            return content
+        if entry.format == "json":
+            return _pointer(content, selector, name=entry.ref)
+        if entry.format == "csv":
+            if selector not in content[0]:
+                raise EvidenceError(f"{entry.ref}: the CSV table has no column {selector!r}")
+            return [row[selector] for row in content[1]]
+        raise EvidenceError(f"{entry.ref}: an opaque file does not support a selector")
 
     def _content(self, ref: ResourceRef) -> tuple[ArtifactEntry, Any]:
         entry = self._lookup(ref)
@@ -291,24 +330,21 @@ class FileEvidenceResolver:
         if entry.format == "csv":
             if ref.selector:
                 raise EvidenceError(f"{entry.ref}: records of a CSV table take no selector")
-            return list(content[1])
-        located = _pointer(content, ref.selector, name=entry.ref) if ref.selector else content
+            return deepcopy(content[1])
+        located = self._select(entry, content, ref.selector)
         if not isinstance(located, list) or not all(isinstance(item, dict) for item in located):
             raise EvidenceError(f"{entry.ref}: the reference must select a list of objects to be read as records")
-        return list(located)
+        return deepcopy(located)
 
     def values(self, ref: ResourceRef) -> list[Any]:
         ref = parse_ref(ref)
         entry, content = self._content(ref)
         if entry.format == "csv":
-            header, rows = content
             column = ref.selector or entry.key
             if not column:
                 raise EvidenceError(f"{entry.ref}: name a column with a selector or give the artifact a 'key'")
-            if column not in header:
-                raise EvidenceError(f"{entry.ref}: the CSV table has no column {column!r}")
-            return [row[column] for row in rows]
-        located = _pointer(content, ref.selector, name=entry.ref) if ref.selector else content
+            return self._select(entry, content, column)
+        located = self._select(entry, content, ref.selector)
         if isinstance(located, dict):
             raise EvidenceError(f"{entry.ref}: the reference selects an object, not a list of values")
         if not isinstance(located, list):
@@ -316,7 +352,10 @@ class FileEvidenceResolver:
         if located and all(isinstance(item, dict) for item in located):
             if not entry.key:
                 raise EvidenceError(f"{entry.ref}: the reference selects records; give the artifact a 'key' to read their ids")
-            return [item.get(entry.key) for item in located]
+            for index, item in enumerate(located):
+                if entry.key not in item:
+                    raise EvidenceError(f"{entry.ref}: record {index + 1} has no field {entry.key!r}")
+            return deepcopy([item[entry.key] for item in located])
         if any(isinstance(item, (dict, list)) for item in located):
             raise EvidenceError(f"{entry.ref}: the reference selects a list that is not a flat list of values")
         return list(located)
