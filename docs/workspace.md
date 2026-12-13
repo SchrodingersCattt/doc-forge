@@ -134,7 +134,15 @@ stages. A publication directory may share a parent with project inputs. Each
 output reports the same snapshot digest along with its own capabilities and
 the figures, source revision and usage it shares with the
 other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
-reads the exact resolved source bytes and figure PNGs in staging. HTML and
+reads the exact resolved source bytes and figure PNGs in staging. A Markdown target may list several author files in `source.inputs`. Scientific
+compilation joins them in that order for one projection. The snapshot binds
+each file's path and byte digest, so reordering the files or moving a boundary
+changes the input identity even when the joined text does not. An image path is
+resolved from the file that contains it. A binding is reported with that
+file's path, digest and line. A missing file, a path that leaves the workspace,
+or the same `\label` in more than one of those files is an error. One Markdown
+file, and TeX, keep their previous behavior. There is no include directive.
+HTML and
 DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
 follow the native converter's lookup in the source's `figures/` subdirectory
 and then by their relative path in the source directory. A

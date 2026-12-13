@@ -19,6 +19,11 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+Scientific Markdown compilation accepts an ordered `source.inputs` list. The
+joined projection is not a second authoring file: the snapshot records each
+path and digest, image paths resolve from the fragment that cites them, and
+bindings keep that fragment's line number. A single Markdown file is unchanged.
+
 ## Adopt scientific compilation incrementally
 
 | Existing operation | Scientific workspace equivalent |
