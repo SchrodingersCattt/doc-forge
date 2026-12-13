@@ -468,7 +468,7 @@ def _prepare_document(
                 inputs, build.target, source, staged_source, draft=draft,
             )
         elif build.source.format == "markdown" and len(build.source.inputs) > 1:
-            joined = join_markdown_sources(inputs.root, build.target, build.source.inputs)
+            joined = join_markdown_sources(scratch, build.target, build.source.inputs)
             staged_source.write_text(joined.text, encoding="utf-8")
             tex_revision = joined.revision
             source_location = joined.locate

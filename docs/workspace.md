@@ -137,11 +137,14 @@ other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
 reads the exact resolved source bytes and figure PNGs in staging. A Markdown target may list several author files in `source.inputs`. Scientific
 compilation joins them in that order for one projection. The snapshot binds
 each file's path and byte digest, so reordering the files or moving a boundary
-changes the input identity even when the joined text does not. An image path is
-resolved from the file that contains it. A binding is reported with that
-file's path, digest and line. A missing file, a path that leaves the workspace,
-or the same `\label` in more than one of those files is an error. One Markdown
-file, and TeX, keep their previous behavior. There is no include directive.
+changes the input identity even when the joined text does not. The join reads
+those files from the materialized input snapshot, the same bytes the build
+pins, parses and digests. Image destinations and `\label` anchors are taken
+from the existing Markdown parser, including image paths that contain spaces.
+A binding is reported with that file's path, digest and line. A missing file,
+a path that leaves the workspace, or the same `\label` in more than one of
+those files is an error. One Markdown file, and TeX, keep their previous
+behavior. There is no include directive.
 HTML and
 DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
 follow the native converter's lookup in the source's `figures/` subdirectory

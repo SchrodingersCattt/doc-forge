@@ -500,9 +500,11 @@ def parse_markdown(
                     key, value = (piece.strip() for piece in part.split("=", 1))
                     options.append((key.lower(), value.lower()))
                 raw_caption = " | ".join(kept)
-            emit(
-                Block("image", text=raw_caption, path=str(image_path), options=tuple(options))
-            )
+            image_block = Block("image", text=raw_caption, path=str(image_path), options=tuple(options))
+            # The destination token is the parser's path group, including spaces.
+            # It is not an image option, so it stays off ``options``.
+            object.__setattr__(image_block, "markdown_token", (i + 1, image.group("path").strip()))
+            emit(image_block)
             i += 1
             continue
         if stripped.startswith("```"):

@@ -21,8 +21,10 @@ Issue 50 is the acceptance ledger. This slice adds the hub and keeps the histori
 
 Scientific Markdown compilation accepts an ordered `source.inputs` list. The
 joined projection is not a second authoring file: the snapshot records each
-path and digest, image paths resolve from the fragment that cites them, and
-bindings keep that fragment's line number. A single Markdown file is unchanged.
+path and digest, and the join reads the materialized snapshot rather than a
+later view of the workspace. Image paths, including paths that contain spaces,
+and `\label` anchors come from the existing Markdown parser. Bindings keep
+that fragment's line number. A single Markdown file is unchanged.
 
 ## Adopt scientific compilation incrementally
 

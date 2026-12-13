@@ -3,24 +3,22 @@
 Scientific compilation still has one resolved projection per target. The
 projection may be assembled from several author files, but the snapshot binds
 those files in order: their paths and byte digests, not only the joined text.
-Image paths are resolved from the file that contains them. A binding is
-reported at the line of that file.
+Image destinations and anchors come from the existing Markdown parser. A
+binding is reported at the line of the file that contains it.
 """
 
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from ..adapters.inlines import parse_markdown_inlines
 from ..contracts import Digest, digest_bytes, digest_json, portable_path
 from ..pipeline.models import confined_path
 
 
-_FENCE = re.compile(r"^(```+|~~~+)")
-_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
-_LABEL = re.compile(r"\\label\{([^{}\n]+)\}")
+_PROSE = {"heading", "paragraph", "quote", "bullet", "ordered", "table", "table_caption", "table_foot", "keywords"}
 
 
 @dataclass(frozen=True)
@@ -45,126 +43,73 @@ def _posix_relative(origin: str, target: str) -> str:
     return "/".join(("..",) * (len(origin_parts) - common) + tuple(target_parts[common:])) or "."
 
 
-def _image_token(raw: str) -> str:
-    value = raw.strip()
-    if value.startswith("<") and ">" in value:
-        return value[1:value.index(">")].strip()
-    if value.startswith('"'):
-        end = value.find('"', 1)
-        return value[1:end] if end > 1 else value
-    return value.split()[0]
+def _walk_inlines(nodes):
+    for node in nodes:
+        yield node
+        yield from _walk_inlines(node.children)
 
 
-def _workspace_image(root: Path, fragment: str, token: str, target: str) -> str:
-    if token.startswith(("/", "\\")) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", token) or token.startswith(("..\\", ".\\")):
-        raise ValueError(
-            f"scientific target {target!r}: image {token!r} in {fragment} must be a workspace-relative path"
-        )
-    parent = PurePosixPath(fragment).parent.as_posix()
-    joined = token if parent in {"", "."} else f"{parent}/{token}"
-    try:
-        return portable_path(PurePosixPath(joined).as_posix(), label=f"scientific target {target!r} image in {fragment}")
-    except ValueError as exc:
-        raise ValueError(f"scientific target {target!r}: image {token!r} in {fragment} leaves the workspace") from exc
+def _labels(text: str, fragment: str, blocks) -> list[tuple[str, str, int]]:
+    """Anchors the prose parser accepted, with the source line of each ``\\label``."""
 
+    names: list[str] = []
 
-def _rewrite_line(line: str, fragment: str, stage_parent: str, root: Path, target: str) -> str:
-    parts: list[str] = []
-    cursor = 0
-    while cursor < len(line):
-        code = line.find("`", cursor)
-        image = _IMAGE.search(line, cursor)
-        if image is not None and (code < 0 or image.start() < code):
-            token = _image_token(image.group(2))
-            resolved = _workspace_image(root, fragment, token, target)
-            relative = _posix_relative(stage_parent, resolved)
-            parts.append(line[cursor:image.start()])
-            parts.append(f"![{image.group(1)}]({relative})")
-            cursor = image.end()
+    def collect(value: str) -> None:
+        for node in _walk_inlines(parse_markdown_inlines(value)):
+            if node.kind == "span" and node.attr("label"):
+                names.append(node.attr("label"))
+
+    for block in blocks:
+        if block.kind not in _PROSE:
             continue
-        if code < 0:
-            parts.append(line[cursor:])
-            break
-        end = line.find("`", code + 1)
-        if end < 0:
-            parts.append(line[cursor:])
-            break
-        parts.append(line[cursor:end + 1])
-        cursor = end + 1
-    return "".join(parts)
-
-
-def _rewrite_images(text: str, fragment: str, stage_parent: str, root: Path, target: str) -> str:
-    lines = []
-    fence = ""
-    display = False
-    for line in text.splitlines(keepends=True):
-        body = line[:-1] if line.endswith("\n") else line
-        ending = "\n" if line.endswith("\n") else ""
-        stripped = body.strip()
-        opener = _FENCE.match(stripped)
-        if fence:
-            lines.append(line)
-            if stripped.startswith(fence):
-                fence = ""
-            continue
-        if opener and len(set(opener.group(1))) == 1:
-            fence = opener.group(1)[0] * 3
-            lines.append(line)
-            continue
-        if stripped == "$$":
-            display = not display
-            lines.append(line)
-            continue
-        if display or body.startswith(("    ", "\t")):
-            lines.append(line)
-            continue
-        lines.append(_rewrite_line(body, fragment, stage_parent, root, target) + ending)
-    return "".join(lines)
-
-
-def _labels(text: str, fragment: str) -> list[tuple[str, str, int]]:
+        if block.text:
+            collect(block.text)
+        for row in block.rows:
+            for cell in row:
+                collect(cell)
+    lines = text.splitlines()
     found = []
-    fence = ""
-    display = False
-    for number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
-        opener = _FENCE.match(stripped)
-        if fence:
-            if stripped.startswith(fence):
-                fence = ""
-            continue
-        if opener and len(set(opener.group(1))) == 1:
-            fence = opener.group(1)[0] * 3
-            continue
-        if stripped == "$$":
-            display = not display
-            continue
-        if display or line.startswith(("    ", "\t")):
-            continue
-        visible = []
-        cursor = 0
-        while cursor < len(line):
-            code = line.find("`", cursor)
-            if code < 0:
-                visible.append(line[cursor:])
-                break
-            visible.append(line[cursor:code])
-            end = line.find("`", code + 1)
-            if end < 0:
-                break
-            cursor = end + 1
-        for match in _LABEL.finditer("".join(visible)):
-            found.append((match.group(1).strip(), fragment, number))
+    for name in names:
+        token = "\\label{" + name + "}"
+        line_no = next((index for index, line in enumerate(lines, start=1) if token in line), 1)
+        found.append((name, fragment, line_no))
     return found
 
 
-def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> JoinedMarkdown:
-    """Read ``inputs`` in order and return one temporary Markdown document.
+def _rewrite_images(text: str, blocks, fragment: str, stage_parent: str, root: Path, target: str) -> str:
+    """Rewrite destinations the Markdown parser resolved, including paths with spaces."""
 
+    lines = text.splitlines(keepends=True)
+    for block in blocks:
+        if block.kind != "image":
+            continue
+        token = getattr(block, "markdown_token", None)
+        if not isinstance(token, tuple) or len(token) != 2:
+            continue
+        line_no, raw = token
+        if not isinstance(raw, str) or not isinstance(line_no, int) or not 1 <= line_no <= len(lines):
+            continue
+        try:
+            resolved = Path(block.path).resolve().relative_to(root.resolve()).as_posix()
+            resolved = portable_path(resolved, label=f"scientific target {target!r} image in {fragment}")
+        except ValueError as exc:
+            raise ValueError(
+                f"scientific target {target!r}: image {raw!r} in {fragment} leaves the workspace"
+            ) from exc
+        relative = _posix_relative(stage_parent, resolved)
+        lines[line_no - 1] = lines[line_no - 1].replace(f"]({raw})", f"]({relative})", 1)
+    return "".join(lines)
+
+
+def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> JoinedMarkdown:
+    """Read ``inputs`` in order from ``root`` and return one temporary Markdown document.
+
+    ``root`` is the materialized snapshot, not a later view of the workspace.
     The returned revision changes when the order or the byte boundary of the
     files changes, including when the joined characters do not.
     """
+
+    from ..markdown.launcher import parse_markdown
 
     if len(inputs) < 2:
         raise ValueError(f"scientific target {target!r}: joining Markdown requires at least two sources")
@@ -188,18 +133,17 @@ def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> J
             text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeError as exc:
             raise ValueError(f"scientific target {target!r}: Markdown source {relative} is not UTF-8") from exc
-        digest = digest_bytes(raw)
-        rewritten = _rewrite_images(text, relative, stage_parent, root, target)
-        labels.extend(_labels(text, relative))
+        blocks = parse_markdown(location)
+        labels.extend(_labels(text, relative, blocks))
+        rewritten = _rewrite_images(text, blocks, relative, stage_parent, root, target)
         if index:
             pieces.append("\n\n")
             offset += 2
-        start = offset
         pieces.append(rewritten)
         offset += len(rewritten)
         newlines = tuple(index for index, char in enumerate(rewritten) if char == "\n")
-        spans.append((start, offset, relative, digest, newlines))
-        identity.append((relative, digest))
+        spans.append((offset - len(rewritten), offset, relative, digest_bytes(raw), newlines))
+        identity.append((relative, digest_bytes(raw)))
     defined: dict[str, list[str]] = {}
     for label, path, line in labels:
         defined.setdefault(label, []).append(f"{path}:{line}")

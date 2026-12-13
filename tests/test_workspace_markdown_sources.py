@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from PIL import Image
+from docx import Document
 
 from docforge.cli import main
 from docforge.compile import BuildRequest, PlanningError, compile_targets, load_spec, plan_build
 from docforge.contracts import digest_bytes
 from docforge.data import DataRegistry, candidate_lock, recorded_run, write_lock, write_registry
+from docforge.workspace.markdown_sources import join_markdown_sources
 
 
 def _lock(root: Path) -> None:
@@ -135,6 +139,81 @@ def test_missing_escape_and_duplicate_anchors_are_errors(tmp_path: Path) -> None
     }])
     with pytest.raises(PlanningError, match="workspace"):
         plan_build(load_spec(root), BuildRequest(formats=("html",)), workspace=root)
+
+
+def test_image_paths_with_spaces_follow_the_parser(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    _lock(root)
+    _png(root / "left" / "figure 1.png", (10, 20, 30))
+    _png(root / "right" / "figure 1.png", (200, 10, 10))
+    (root / "left" / "a.md").write_text("# One\n\n![Left](figure 1.png)\n", encoding="utf-8")
+    (root / "right" / "b.md").write_text("# Two\n\n![Right](figure 1.png)\n", encoding="utf-8")
+    _spec(root, [{
+        "id": "main",
+        "source": {"format": "markdown", "inputs": ["left/a.md", "right/b.md"]},
+        "outputs": ["html"],
+    }])
+    result = compile_targets(root, load_spec(root), BuildRequest(strict=True))
+    assert result.success, result.pipeline.report
+    from lxml import html
+    import base64
+
+    page = html.fromstring((result.manifest.parent / "main.html").read_bytes())
+    colors = []
+    for src in page.xpath("//img/@src"):
+        colors.append(Image.open(BytesIO(base64.b64decode(src.split(",", 1)[1]))).getpixel((0, 0))[:3])
+    assert colors == [(10, 20, 30), (200, 10, 10)]
+
+
+def test_join_uses_the_given_snapshot_and_parser_image_tokens(tmp_path: Path) -> None:
+    snapshot = tmp_path / "snapshot"
+    live = tmp_path / "live"
+    for root, left, right in (
+        (
+            snapshot,
+            "# One\n\n```\n![Skipped](not a figure.png)\n```\n",
+            "# Two\n\n![Right](figure 1.png)\n",
+        ),
+        (live, "# Replaced after the snapshot\n", "# Also replaced\n"),
+    ):
+        root.mkdir()
+        (root / "left").mkdir()
+        (root / "right").mkdir()
+        (root / "left" / "a.md").write_text(left, encoding="utf-8")
+        (root / "right" / "b.md").write_text(right, encoding="utf-8")
+        _png(root / "right" / "figure 1.png", (1, 2, 3))
+    joined = join_markdown_sources(snapshot, "main", ("left/a.md", "right/b.md"))
+    assert "Replaced after the snapshot" not in joined.text
+    assert "```\n![Skipped](not a figure.png)\n```" in joined.text
+    assert "![Right](../right/figure 1.png)" in joined.text
+    assert "![Right](../right/figure)" not in joined.text
+
+
+def test_ordered_markdown_docx_keeps_body_figures_and_citation_order(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    _lock(root)
+    _png(root / "left" / "plot.png", (10, 20, 30))
+    _png(root / "right" / "plot.png", (200, 10, 10))
+    (root / "left" / "a.md").write_text("# One\n\nSee \\cite{alpha}.\n\n![Left](plot.png)\n", encoding="utf-8")
+    (root / "right" / "b.md").write_text("# Two\n\nSee \\cite{beta}.\n\n![Right](plot.png)\n", encoding="utf-8")
+    _spec(root, [{
+        "id": "main",
+        "source": {"format": "markdown", "inputs": ["left/a.md", "right/b.md"]},
+        "outputs": ["docx"],
+    }])
+    result = compile_targets(root, load_spec(root), BuildRequest(strict=True))
+    assert result.success, result.pipeline.report
+    docx = result.manifest.parent / "main.docx"
+    paragraphs = [paragraph.text.strip() for paragraph in Document(docx).paragraphs if paragraph.text.strip()]
+    assert paragraphs.count("One") == 1 and paragraphs.count("Two") == 1
+    assert paragraphs.index("One") < paragraphs.index("Two")
+    body = "\n".join(paragraphs)
+    assert body.count("alpha") == 1 and body.count("beta") == 1
+    assert body.index("alpha") < body.index("beta")
+    media = [name for name in ZipFile(docx).namelist() if name.startswith("word/media/")]
+    assert len(media) == 2
 
 
 def test_python_and_cli_plans_match_for_ordered_markdown(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
