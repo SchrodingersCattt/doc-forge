@@ -8,10 +8,12 @@ math grammar.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from lxml import html as lxml_html
 
@@ -21,7 +23,14 @@ from .markup import Element, el
 _VENDOR = Path(__file__).with_name("vendor") / "katex"
 _KATEX = _VENDOR / "katex.min.js"
 _RENDER = _VENDOR / "render.js"
-_NODE = shutil.which("node")
+_VERSION = _VENDOR / "VERSION"
+# Leaves may form a visible scalar. Structural elements keep their arguments apart.
+_LEAVES = {"mn", "mi", "mo", "mtext"}
+_HIDDEN = {"mphantom", "mpadded", "annotation"}
+_STRUCTURAL = {
+    "mfrac", "msqrt", "mroot", "msub", "msup", "msubsup", "munder", "mover", "munderover",
+    "mmultiscripts", "mtable", "mtr", "mtd", "menclose", "mphantom", "mpadded",
+}
 
 
 def normalize_math_text(value: str) -> str:
@@ -66,13 +75,50 @@ def _parse_mathml(markup: str) -> Element | None:
     return _convert(found[0])
 
 
+def _file_sha256(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def renderer_identity() -> dict[str, Any]:
+    """The Node and vendored KaTeX that will typeset formulas in this process.
+
+    Looked up on first use, not at import. The scientific toolchain snapshot
+    records this dict.
+    """
+
+    node = shutil.which("node")
+    node_version = None
+    if node:
+        try:
+            completed = subprocess.run(
+                [node, "--version"], capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            completed = None
+        if completed is not None and completed.returncode == 0:
+            node_version = completed.stdout.strip()
+    katex_sha = _file_sha256(_KATEX)
+    bridge_sha = _file_sha256(_RENDER)
+    return {
+        "available": bool(node and node_version and katex_sha and bridge_sha),
+        "node": node_version,
+        "katex": _VERSION.read_text(encoding="utf-8").strip() if _VERSION.is_file() else None,
+        "katex_sha256": katex_sha,
+        "bridge_sha256": bridge_sha,
+    }
+
+
 @lru_cache(maxsize=256)
-def _render_mathml(tex: str, display: bool) -> str | None:
-    if _NODE is None or not _KATEX.is_file() or not _RENDER.is_file():
+def _render_mathml(tex: str, display: bool, identity: tuple[str | None, str | None, str | None]) -> str | None:
+    node = shutil.which("node")
+    if node is None or not identity[0] or not _KATEX.is_file() or not _RENDER.is_file():
         return None
     try:
         completed = subprocess.run(
-            [_NODE, str(_RENDER), "display" if display else "inline"],
+            [node, str(_RENDER), "display" if display else "inline"],
             input=tex,
             capture_output=True,
             text=True,
@@ -90,26 +136,22 @@ def _render_mathml(tex: str, display: bool) -> str | None:
 def typeset_math(tex: str, *, display: bool = False) -> Element | None:
     """Return a ``<math>`` element, or ``None`` when TeX cannot be typeset offline."""
 
-    markup = _render_mathml(tex.strip(), display)
+    ident = renderer_identity()
+    identity = (ident.get("node"), ident.get("katex_sha256"), ident.get("bridge_sha256"))
+    markup = _render_mathml(tex.strip(), display, identity)  # type: ignore[arg-type]
     if markup is None:
         return None
     return _parse_mathml(markup)
 
 
-def _visible_text(node: Element) -> str:
-    if node.tag == "annotation":
+def _leaf_text(node: Element) -> str:
+    if node.tag not in _LEAVES:
         return ""
-    parts: list[str] = []
-    for child in node.children:
-        if isinstance(child, str):
-            parts.append(child)
-        elif child.tag != "annotation":
-            parts.append(_visible_text(child))
-    return "".join(parts)
+    return normalize_math_text("".join(child for child in node.children if isinstance(child, str)))
 
 
 def _element_children(node: Element) -> list[Element]:
-    return [child for child in node.children if isinstance(child, Element) and child.tag != "annotation"]
+    return [child for child in node.children if isinstance(child, Element) and child.tag not in _HIDDEN]
 
 
 def _wrap(parent: Element, chosen: list[Element]) -> Element:
@@ -130,11 +172,11 @@ def _wrap(parent: Element, chosen: list[Element]) -> Element:
 
 
 def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Mark the MathML whose visible text is each span. Return spans that were not found.
+    """Mark one visible scalar whose text is the span. Return spans that were not found.
 
-    A span may be one token or several adjacent tokens, such as a minus sign
-    and the digits KaTeX writes separately. The match is the shortest such
-    sequence. Spans that do not appear once in ``tex`` are not marked.
+    A minus sign and the digits KaTeX writes next to it may form that scalar.
+    Text is not concatenated across a fraction, script, root, table, or
+    phantom, and a hidden token is not a handle.
     """
 
     missing = []
@@ -149,7 +191,7 @@ def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> lis
             missing.append(span)
             continue
         target = normalize_math_text(literal)
-        found = _shortest(math, target)
+        found = _match_scalar(math, target)
         if found is None:
             missing.append(span)
             continue
@@ -160,31 +202,53 @@ def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> lis
     return missing
 
 
-def _shortest(node: Element, target: str) -> tuple[Element, int, int] | None:
+def _match_scalar(node: Element, target: str) -> tuple[Element, int, int] | None:
     best: tuple[tuple[int, int, int], Element, int, int] | None = None
 
     def consider(parent: Element, start: int, end: int, depth: int) -> None:
         nonlocal best
+        if parent.tag in _STRUCTURAL and end > start + 1:
+            return
         choice = (end - start, -depth, start)
         if best is None or choice < best[0]:
             best = (choice, parent, start, end)
 
-    def walk(current: Element, depth: int) -> None:
-        children = _element_children(current)
-        texts = [normalize_math_text(_visible_text(child)) for child in children]
-        for start in range(len(children)):
-            combined = ""
-            for end in range(start, len(children)):
-                combined += texts[end]
-                if combined == target:
-                    consider(current, start, end + 1, depth)
-                    break
-                if len(combined) > len(target):
-                    break
-        for child in children:
-            walk(child, depth + 1)
+    def sequences(current: Element, children: list[Element], depth: int) -> None:
+        index = 0
+        while index < len(children):
+            if children[index].tag not in _LEAVES:
+                _walk(children[index], depth + 1)
+                index += 1
+                continue
+            end = index
+            while end < len(children) and children[end].tag in _LEAVES:
+                end += 1
+            texts = [_leaf_text(children[cursor]) for cursor in range(index, end)]
+            for start in range(len(texts)):
+                combined = ""
+                for stop in range(start, len(texts)):
+                    combined += texts[stop]
+                    if combined == target:
+                        consider(current, index + start, index + stop + 1, depth)
+                        break
+                    if len(combined) > len(target):
+                        break
+            index = end
 
-    walk(node, 0)
+    def _walk(current: Element, depth: int) -> None:
+        if current.tag in _HIDDEN:
+            return
+        children = _element_children(current)
+        if current.tag in _STRUCTURAL:
+            for index, child in enumerate(children):
+                if child.tag in _LEAVES and _leaf_text(child) == target:
+                    consider(current, index, index + 1, depth)
+                elif child.tag not in _LEAVES:
+                    _walk(child, depth + 1)
+            return
+        sequences(current, children, depth)
+
+    _walk(node, 0)
     if best is None:
         return None
     return best[1], best[2], best[3]

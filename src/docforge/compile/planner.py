@@ -344,6 +344,17 @@ def _one_citation_producer(builds: list[PlannedBuild]) -> list[PlannedBuild]:
     ]
 
 
+def _other_citation_format(builds: list[PlannedBuild], dependency: str, output_format: str) -> str | None:
+    """The format that writes ``dependency``'s citation map when this format does not."""
+
+    formats = {
+        item.output_format for item in builds if item.target == dependency and item.writes_citations
+    }
+    if not formats or output_format in formats:
+        return None
+    return sorted(formats)[0]
+
+
 def _assign_citations(builds: list[PlannedBuild], documents: Mapping[str, DocumentSpec]) -> list[PlannedBuild]:
     """Decide for every build which dependency, if any, hands it citation numbers."""
 
@@ -359,6 +370,18 @@ def _assign_citations(builds: list[PlannedBuild], documents: Mapping[str, Docume
             other.target == item.target and other.output_format == "docx" and other.writes_citations
             for other in builds
         )
+        cross = [
+            name for name in dependencies if _other_citation_format(builds, name, item.output_format)
+        ]
+
+        def reject_cross(name: str) -> None:
+            other = _other_citation_format(builds, name, item.output_format)
+            raise PlanningError(
+                f"{where}: {name!r} writes its citation map as {other}, not as {item.output_format}. "
+                "Citation numbers are not inherited across output formats, and this target will not "
+                "number independently. Request the same outputs for both targets."
+            )
+
         if wanted is not None:
             if wanted not in dependencies:
                 raise PlanningError(f"{where}: citations_from names {wanted!r}, which is not in its depends_on")
@@ -368,9 +391,13 @@ def _assign_citations(builds: list[PlannedBuild], documents: Mapping[str, Docume
                     "does not reuse citation numbers"
                 )
             if item.writes_citations and wanted not in candidates:
+                if _other_citation_format(builds, wanted, item.output_format):
+                    reject_cross(wanted)
                 raise PlanningError(f"{where}: citations_from names {wanted!r}, whose build writes no citation map")
             if item.writes_citations:
                 chosen = wanted
+        elif item.writes_citations and cross and not candidates:
+            reject_cross(cross[0])
         elif item.writes_citations and len(candidates) > 1:
             raise PlanningError(
                 f"{where} depends on several targets that write a citation map ({', '.join(candidates)}); "

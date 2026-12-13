@@ -232,7 +232,11 @@ not hand off citations: the TeX converter numbers citations within one
 render, and `si` is rendered against `main` through `TexDocxConfig.target`.
 Scientific HTML writes `<target>.citations` only when that target has no
 DOCX citation producer in the same request. When both formats are requested,
-DOCX remains the producer and HTML consumes that map.
+DOCX remains the producer and HTML consumes that map. A target cannot inherit
+that map from a dependency that writes it in a different output format. The
+planner rejects both an explicit `citations_from` and an inferred dependency
+in that case, instead of numbering the target on its own. Request the same
+outputs for both targets.
 
 ## Command line
 

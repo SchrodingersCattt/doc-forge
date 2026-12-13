@@ -669,6 +669,10 @@ def _toolchain(builds: tuple[PlannedBuild, ...]) -> dict[str, Any]:
             targets[build.target] = identities[requested]
     if targets:
         packages["pdf_renderers"] = targets
+    if any(build.backend == "scientific-html" for build in builds):
+        from ..html.typeset import renderer_identity
+
+        packages["math_renderer"] = renderer_identity()
     return packages
 
 

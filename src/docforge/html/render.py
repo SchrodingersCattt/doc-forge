@@ -965,13 +965,22 @@ class _DocumentRenderer:
         ] if mismatched else []
         if rendered is None:
             self.page.exercised.add("math.typesetting")
+            from .typeset import renderer_identity
+
+            if not renderer_identity()["available"] and not any(
+                item.code == "html.math_renderer_missing" for item in self.page.diagnostics
+            ):
+                self.page.add(
+                    "warning", "html.math_renderer_missing",
+                    "Node is not available, so formulas are shown as their TeX source",
+                )
             self.page.add(
                 "warning", "html.math_unsupported",
                 f"{where}: this formula could not be typeset offline and is shown as source",
             )
             if spans:
                 self.page.add(
-                    "warning", "html.math_span",
+                    "error", "html.math_span",
                     f"{where}: a validated formula span has no inspection handle because the formula was not typeset",
                 )
             return [tex, el("span", {"class": "df-math-note"}, "Unsupported formula shown as source."), *notes]
@@ -979,7 +988,7 @@ class _DocumentRenderer:
             missing = bind_math_spans(rendered, tex.strip(), spans)
             for span in missing:
                 self.page.add(
-                    "warning", "html.math_span",
+                    "error", "html.math_span",
                     f"{where}: bound formula text {span.get('span', '')!r} was not rendered as an inspection handle",
                 )
             for element in rendered.iter():

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from docx import Document
 from lxml import html
 
 from docforge.bibliography.resolver import plan_citation_keys
-from docforge.compile import BuildRequest, compile_targets, load_spec
+from docforge.compile import BuildRequest, PlanningError, compile_targets, load_spec, plan_build
 from docforge.data import DataRegistry, candidate_lock, write_lock, write_registry
 
 
@@ -208,6 +210,38 @@ def test_missing_citation_is_strict_and_preserves_the_previous_release(tmp_path:
     assert any(item.code == "workspace.citation_missing" for item in draft.pipeline.diagnostics)
     draft_page = (draft.manifest.parent / "main.html").read_text(encoding="utf-8")
     assert "Missing bibliography entries: missing" in draft_page
+
+
+@pytest.mark.parametrize("citations_from", ["main", None])
+def test_cross_format_citation_inheritance_is_rejected(tmp_path: Path, citations_from: str | None) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    write_registry(root, DataRegistry())
+    write_lock(root, candidate_lock(root, DataRegistry()))
+    (root / "main.md").write_text("# Results\n\nSee \\cite{alpha}.\n", encoding="utf-8")
+    (root / "si.md").write_text("# Supplement\n\nSee \\cite{alpha}.\n", encoding="utf-8")
+    (root / "refs.json").write_text(json.dumps({"alpha": "Alpha reference."}), encoding="utf-8")
+    (root / "metadata.md").write_text("# TITLE\n\nSynthetic study\n", encoding="utf-8")
+    Document().save(root / "template.docx")
+    source: dict = {"format": "markdown", "inputs": ["si.md"]}
+    if citations_from is not None:
+        source["citations_from"] = citations_from
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [
+            {"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["docx", "html"]},
+            {"id": "si", "source": source, "outputs": ["html"], "depends_on": ["main"]},
+        ],
+        "policy": {"compile": {"backends": {
+            "markdown-docx": {
+                "template": "template.docx", "metadata": "metadata.md", "bibliography": "refs.json",
+            },
+            "scientific-html": {"bibliography": "refs.json", "citation_format": "bracketed"},
+        }}, "scientific": {}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(PlanningError, match="not inherited across output formats"):
+        plan_build(load_spec(root), BuildRequest(), workspace=root)
 
 
 def test_shared_plan_matches_command_and_continue_modes() -> None:

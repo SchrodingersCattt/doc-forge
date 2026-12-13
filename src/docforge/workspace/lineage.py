@@ -145,6 +145,7 @@ def expand_lineage(
         if isinstance(entry, dict):
             _withhold_receipt_metadata(entry)
             _scrub(entry, authorize, resolver)
+    roots: list[str] = []
     queue: list[tuple[str, int]] = []
     for key, entry in resources.items():
         try:
@@ -152,46 +153,39 @@ def expand_lineage(
         except ValueError:
             ref = None
         if ref is not None and ref.kind == "data" and authorize(ref):
-            queue.append((key, 0))
+            roots.append(key)
         if isinstance(entry, dict):
             for item in entry.get("upstream", ()):
                 if isinstance(item, str):
                     queue.append((item, 1))
+    root_ids = set(roots)
     seen: set[str] = set()
     resolved: set[str] = set()
     unknown: list[str] = []
     truncated: list[str] = []
     limited = False
-    while queue and len(seen) < MAX_NODES:
-        ref_text, depth = queue.pop(0)
-        if ref_text in seen:
-            continue
-        if depth > MAX_DEPTH:
-            limited = True
-            truncated.append(ref_text)
-            continue
-        seen.add(ref_text)
+
+    def absorb(ref_text: str, depth: int) -> None:
         try:
             ref = parse_ref(ref_text)
         except ValueError:
             unknown.append(ref_text)
-            continue
+            return
         if ref.kind != "data" or not authorize(ref):
-            continue
+            return
         if resolver.registry.find(ref.id) is None:
             unknown.append(ref_text)
-            continue
+            return
         try:
             datum = resolver.resolve(ref)
         except DataError as exc:
             if "unknown" in exc.code:
                 unknown.append(ref_text)
-                continue
+                return
             state = "stale" if "stale" in exc.code or "unlocked" in exc.code else "unavailable"
-            evidence = "unavailable"
-            resources.setdefault(ref_text, _status(state, evidence))
+            resources.setdefault(ref_text, _status(state, "unavailable"))
             resolved.add(ref_text)
-            continue
+            return
         record = _public_record(datum, authorize)
         gaps = [_gap(resolver, ref) for ref in record.pop("_gap_refs", ())]
         if gaps:
@@ -209,14 +203,30 @@ def expand_lineage(
                     record[name] = previous[name]
         resources[ref_text] = record
         resolved.add(ref_text)
-        if len(seen) >= MAX_NODES and queue:
+
+    for ref_text in roots:
+        if ref_text in seen:
+            continue
+        seen.add(ref_text)
+        absorb(ref_text, 0)
+    expanded = 0
+    while queue:
+        ref_text, depth = queue.pop(0)
+        if ref_text in seen:
+            continue
+        if depth > MAX_DEPTH or expanded >= MAX_NODES:
             limited = True
-    if queue:
-        limited = True
-        truncated.extend(ref_text for ref_text, _depth in queue)
+            truncated.append(ref_text)
+            seen.add(ref_text)
+            continue
+        seen.add(ref_text)
+        expanded += 1
+        absorb(ref_text, depth)
     for ref_text in unknown:
-        _retire(resources, resolved, ref_text, _status("unknown", "unknown"))
+        if ref_text not in root_ids:
+            _retire(resources, resolved, ref_text, _status("unknown", "unknown"))
     for ref_text in truncated:
-        _retire(resources, resolved, ref_text, _status("unavailable", "truncated"))
+        if ref_text not in root_ids:
+            _retire(resources, resolved, ref_text, _status("unavailable", "truncated"))
     if limited:
         metadata["lineage_limited"] = True

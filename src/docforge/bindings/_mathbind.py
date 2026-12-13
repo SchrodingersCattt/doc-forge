@@ -151,7 +151,9 @@ def attach_math_spans(
         notes = [entry for entry in payload if entry.get("mismatch") == "true"]
         kept = list(notes)
         if live:
-            math = typeset_math(regions[index][2])
+            node = nodes[index]
+            display = isinstance(node, BlockNode) or node.attr("display") == "true"
+            math = typeset_math(regions[index][2], display=display)
             missing = bind_math_spans(math, regions[index][2], live) if math is not None else live
             missing_spans = {str(entry.get("span", "")) for entry in missing}
             for entry in live:

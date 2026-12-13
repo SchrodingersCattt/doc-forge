@@ -77,28 +77,40 @@ def _labels(text: str, fragment: str, blocks) -> list[tuple[str, str, int]]:
 
 
 def _rewrite_images(text: str, blocks, fragment: str, stage_parent: str, root: Path, target: str) -> str:
-    """Rewrite destinations the Markdown parser resolved, including paths with spaces."""
+    """Rewrite destinations at the parser's original-source spans.
 
-    lines = text.splitlines(keepends=True)
+    The span is a character range in ``text`` before HTML comments are
+    removed. A cleaned line number is not used: a multiline comment would
+    point that number at a different line.
+    """
+
+    edits: list[tuple[int, int, str]] = []
     for block in blocks:
         if block.kind != "image":
             continue
-        token = getattr(block, "markdown_token", None)
-        if not isinstance(token, tuple) or len(token) != 2:
-            continue
-        line_no, raw = token
-        if not isinstance(raw, str) or not isinstance(line_no, int) or not 1 <= line_no <= len(lines):
-            continue
+        span = block.source_span
+        if span is None:
+            raise ValueError(
+                f"scientific target {target!r}: image in {fragment} has no source span"
+            )
+        start, end = span
+        if not 0 <= start < end <= len(text) or not text[start:end].startswith("]("):
+            raise ValueError(
+                f"scientific target {target!r}: image in {fragment} does not match its source span"
+            )
         try:
             resolved = Path(block.path).resolve().relative_to(root.resolve()).as_posix()
             resolved = portable_path(resolved, label=f"scientific target {target!r} image in {fragment}")
         except ValueError as exc:
+            raw = text[start:end]
             raise ValueError(
                 f"scientific target {target!r}: image {raw!r} in {fragment} leaves the workspace"
             ) from exc
-        relative = _posix_relative(stage_parent, resolved)
-        lines[line_no - 1] = lines[line_no - 1].replace(f"]({raw})", f"]({relative})", 1)
-    return "".join(lines)
+        edits.append((start, end, "](" + _posix_relative(stage_parent, resolved) + ")"))
+    rewritten = text
+    for start, end, replacement in sorted(edits, reverse=True):
+        rewritten = rewritten[:start] + replacement + rewritten[end:]
+    return rewritten
 
 
 def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> JoinedMarkdown:
@@ -130,12 +142,12 @@ def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> J
             raise ValueError(f"scientific target {target!r}: Markdown source is not a file: {relative}")
         try:
             raw = location.read_bytes()
-            text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            text = raw.decode("utf-8-sig")
         except UnicodeError as exc:
             raise ValueError(f"scientific target {target!r}: Markdown source {relative} is not UTF-8") from exc
         blocks = parse_markdown(location)
         labels.extend(_labels(text, relative, blocks))
-        rewritten = _rewrite_images(text, blocks, relative, stage_parent, root, target)
+        rewritten = _rewrite_images(text, blocks, relative, stage_parent, root, target).replace("\r\n", "\n").replace("\r", "\n")
         if index:
             pieces.append("\n\n")
             offset += 2
