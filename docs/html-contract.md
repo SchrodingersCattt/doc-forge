@@ -377,7 +377,7 @@ capabilities a page actually exercised are added to its diagnostics:
 | `document.structure` | supported |
 | `inspection.handles` | supported (the panel needs JavaScript; text, state markers and metadata do not) |
 | `pagination` | unsupported: one continuous page |
-| `math.typesetting` | degraded: TeX source as text, no math renderer bundled or loaded |
+| `math.typesetting` | degraded: a fixed local subset (numbers, signs, subscripts, superscripts, fractions and listed symbols) is MathML; other TeX stays visible as source with a diagnostic. No math script is loaded |
 | `crossref.numbering` | unsupported: a cross-reference links to its label and shows the key |
 | `citation.formatting` | degraded: keys, linked to a reference entry with the same key |
 | `table.headers` | degraded: header cells only where the tree marks `header=true` |
@@ -409,7 +409,7 @@ These may change without a new contract version:
 - The checker uses lxml's HTML parser. Raster validation uses Pillow to
   verify the container and decode all frames. Source-based embedding also
   checks any digest supplied by the reader.
-- Math is TeX text, cross-references show label keys, citations show keys.
+- Supported math is local MathML. Unsupported TeX stays visible as source. Cross-references show label keys. Citations without a numbering map show keys.
 - Path detection in metadata is a pattern match (see above), not a proof
   that no private path is present. Document text is not searched.
 - No data is bound here: the binding, figure and argument packages supply

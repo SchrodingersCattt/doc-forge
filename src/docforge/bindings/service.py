@@ -52,6 +52,7 @@ class BoundOccurrence:
     display: str
     line: int | None
     code: str = ""
+    span: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,7 +212,9 @@ def _rewrite_document(
                 if match.start() > cursor:
                     pieces.append(replace(node, text=node.text[cursor:match.start()], id=""))
                 occurrence = resolved[int(match[1])]
-                if occurrence is None or occurrence.ref is None:
+                if occurrence is not None and occurrence.span and occurrence.ref is not None:
+                    pass
+                elif occurrence is None or occurrence.ref is None:
                     pieces.append(InlineNode("text", occurrence.display if occurrence else placeholder))
                 else:
                     pieces.append(InlineNode("span", occurrence.display, attrs={
@@ -271,8 +274,11 @@ def _stage_markdown(
             line_start = text.rfind("\n", 0, marker.start) + 1
             line_end = text.find("\n", marker.end)
             record, _ = evidence.get(index, ({}, None))
+            shown = "" if item is not None and item.span and item.ref is not None else (
+                item.display if item is not None else placeholder
+            )
             replacements.append(markdown_literal(
-                item.display if item is not None else placeholder,
+                shown,
                 before=text[line_start:marker.start], after=text[marker.end:line_end if line_end >= 0 else len(text)],
                 categorical=record.get("kind") == "text" and item is not None and item.ref is not None,
                 protect_start=index in protected_starts,
@@ -503,7 +509,9 @@ def read_bound_source(
                 problem("binding.unauthorized", "the resolved version is not authorized for data publication", state="unauthorized")
                 continue
             record = _inspection(datum, authorize)
-            display, unit = _display(datum, resolver, marker.options)
+            span = str(marker.options.get("span", ""))
+            format_options = {key: value for key, value in marker.options.items() if key != "span"}
+            display, unit = _display(datum, resolver, format_options)
         except DataError as exc:
             if exc.code == "data.inspection_private":
                 problem("binding.unauthorized", "inspection data for this occurrence is private", state="unauthorized")
@@ -536,7 +544,7 @@ def read_bound_source(
             diagnostics.append(Diagnostic(
                 severity, code, f"this occurrence uses {state} evidence", details=details,
             ))
-        resolved[index] = BoundOccurrence(occurrence, datum.ref, state, display, line, code)
+        resolved[index] = BoundOccurrence(occurrence, datum.ref, state, display, line, code, span)
         evidence[index] = record, unit
 
     placeholder = _UNAVAILABLE
@@ -584,8 +592,16 @@ def read_bound_source(
         ))
     if payload.startswith(b"\xef\xbb\xbf"):
         rendered_source = "\ufeff" + rendered_source
+    projected = _rewrite_document(
+        document, path, pattern, resolved, placeholder=placeholder, single_source=_source_location is None,
+    )
+    if fmt == "markdown":
+        from ._mathbind import attach_math_spans
+
+        projected, span_diagnostics = attach_math_spans(projected, text, markers, resolved, severity=severity)
+        diagnostics.extend(span_diagnostics)
     return BindingResult(
-        _rewrite_document(document, path, pattern, resolved, placeholder=placeholder, single_source=_source_location is None),
+        projected,
         {"resources": references, "occurrences": occurrence_metadata},
         tuple(usage), tuple(item for item in resolved if item is not None),
         tuple(diagnostics), revision, rendered_source, fmt,

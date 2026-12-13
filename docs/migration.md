@@ -19,6 +19,12 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+Scientific HTML typesets a fixed math subset to MathML in the page. No math
+script or network resource is added. Unsupported TeX remains visible source
+with a diagnostic. A binding can name one source slice of the nearest
+preceding formula with `span`; the formula glyphs stay as authored and the
+slice is an inspection handle.
+
 ## Adopt scientific compilation incrementally
 
 | Existing operation | Scientific workspace equivalent |

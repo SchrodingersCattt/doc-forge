@@ -49,8 +49,8 @@ def _options(tokens: list[str]) -> dict[str, int | str | bool]:
     result: dict[str, int | str | bool] = {}
     for token in tokens:
         key, sep, value = token.partition("=")
-        if not sep or not value or key not in ("decimals", "sig_figs", "unit", "uncertainty"):
-            raise ValueError("expected decimals, sig_figs, unit or uncertainty as name=value")
+        if not sep or not value or key not in ("decimals", "sig_figs", "unit", "uncertainty", "span"):
+            raise ValueError("expected decimals, sig_figs, unit, uncertainty or span as name=value")
         if key in result:
             raise ValueError(f"formatting option {key!r} was specified twice")
         if key in ("decimals", "sig_figs"):
@@ -60,6 +60,10 @@ def _options(tokens: list[str]) -> dict[str, int | str | bool]:
         elif key == "uncertainty":
             if value not in ("plus-minus", "parenthesis", "none"):
                 raise ValueError("uncertainty must be plus-minus, parenthesis or none")
+            result[key] = value
+        elif key == "span":
+            if any(char in value for char in "\r\n") or "{{" in value:
+                raise ValueError("span must be one line of formula source")
             result[key] = value
         else:
             result[key] = False if value == "false" else True if value == "true" else value
