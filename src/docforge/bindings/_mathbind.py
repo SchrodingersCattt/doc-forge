@@ -90,15 +90,20 @@ def _nodes(document: SemanticDocument) -> list[BlockNode | InlineNode]:
 def attach_math_spans(
     document: SemanticDocument, text: str, markers: list[Marker], resolved: list[BoundOccurrence | None],
     *, severity: str = "error",
-) -> tuple[SemanticDocument, tuple[Diagnostic, ...]]:
-    """Return ``document`` with ``math-bindings`` on formulas named by ``span``."""
+) -> tuple[SemanticDocument, tuple[Diagnostic, ...], set[str]]:
+    """Return ``document`` with ``math-bindings`` on formulas named by ``span``.
+
+    The third value is the occurrence ids whose span matched the formatted
+    value and became a typeset inspection handle. Resolving the datum is not
+    enough: a span that KaTeX does not render as that text is omitted.
+    """
 
     wanted = [
         (marker, item) for marker, item in zip(markers, resolved)
         if item is not None and item.span and item.ref is not None
     ]
     if not wanted:
-        return document, ()
+        return document, (), set()
     regions = _regions(text)
     nodes = _nodes(document)
     diagnostics = []
@@ -107,7 +112,7 @@ def attach_math_spans(
             severity, "binding.math_span",
             "a formula span could not be aligned with the parsed math; keep the binding next to one formula",
         ))
-        return document, tuple(diagnostics)
+        return document, tuple(diagnostics), set()
     attached: dict[int, list[dict[str, str]]] = {}
     used: dict[int, set[str]] = {}
     for marker, item in wanted:
@@ -131,11 +136,35 @@ def attach_math_spans(
             ))
             continue
         used[choice].add(item.span)
-        attached.setdefault(choice, []).append({
+        entry = {
             "span": item.span, "ref": str(item.ref), "occurrence": str(item.occurrence), "state": item.state,
-        })
+        }
+        if item.code == "binding.math_mismatch":
+            entry["mismatch"] = "true"
+            entry["state"] = "unavailable"
+        attached.setdefault(choice, []).append(entry)
+    from ..html.typeset import bind_math_spans, typeset_math
+
+    rendered: set[str] = set()
+    for index, payload in list(attached.items()):
+        live = [entry for entry in payload if entry.get("mismatch") != "true"]
+        notes = [entry for entry in payload if entry.get("mismatch") == "true"]
+        kept = list(notes)
+        if live:
+            math = typeset_math(regions[index][2])
+            missing = bind_math_spans(math, regions[index][2], live) if math is not None else live
+            missing_spans = {str(entry.get("span", "")) for entry in missing}
+            for entry in live:
+                if str(entry.get("span", "")) in missing_spans:
+                    continue
+                kept.append(entry)
+                rendered.add(str(entry["occurrence"]))
+        if kept:
+            attached[index] = kept
+        else:
+            del attached[index]
     if not attached:
-        return document, tuple(diagnostics)
+        return document, tuple(diagnostics), rendered
     chosen = {id(nodes[index]): json.dumps(payload, ensure_ascii=False, separators=(",", ":")) for index, payload in attached.items()}
 
     def inline(node: InlineNode) -> InlineNode:
@@ -159,4 +188,4 @@ def attach_math_spans(
             children=tuple(block(child) for child in node.children),
         )
 
-    return replace(document, blocks=tuple(block(node) for node in document.blocks)), tuple(diagnostics)
+    return replace(document, blocks=tuple(block(node) for node in document.blocks)), tuple(diagnostics), rendered

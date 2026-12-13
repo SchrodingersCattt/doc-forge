@@ -377,7 +377,7 @@ capabilities a page actually exercised are added to its diagnostics:
 | `document.structure` | supported |
 | `inspection.handles` | supported (the panel needs JavaScript; text, state markers and metadata do not) |
 | `pagination` | unsupported: one continuous page |
-| `math.typesetting` | degraded: a fixed local subset (numbers, signs, subscripts, superscripts, fractions and listed symbols) is MathML; other TeX stays visible as source with a diagnostic. No math script is loaded |
+| `math.typesetting` | degraded: KaTeX 0.16.25 writes MathML at build time when `node` is available. TeX it cannot parse, and every formula when Node is absent, stays visible as source with a diagnostic. The page loads no math script. A formula span is an inspection handle only when that MathML contains the formatted value |
 | `crossref.numbering` | unsupported: a cross-reference links to its label and shows the key |
 | `citation.formatting` | degraded: keys, linked to a reference entry with the same key |
 | `table.headers` | degraded: header cells only where the tree marks `header=true` |

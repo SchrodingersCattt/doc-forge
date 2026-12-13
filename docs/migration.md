@@ -19,11 +19,15 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
-Scientific HTML typesets a fixed math subset to MathML in the page. No math
-script or network resource is added. Unsupported TeX remains visible source
-with a diagnostic. A binding can name one source slice of the nearest
-preceding formula with `span`; the formula glyphs stay as authored and the
-slice is an inspection handle.
+Scientific HTML typesets math with pinned KaTeX 0.16.25 at build time when
+`node` is on `PATH`, and writes MathML into the page. No math script or
+network resource is added. Without Node, formulas stay source.
+TeX KaTeX cannot parse remains visible source with a diagnostic. A binding
+can name one source slice of the nearest preceding formula with `span`.
+That slice must equal the formatted evidence value. A mismatch fails a
+strict build and is marked in a draft; it is not a current inspection handle.
+The formula glyphs stay as authored. A validated slice is current only when
+the MathML renders an inspection handle for it.
 
 ## Adopt scientific compilation incrementally
 

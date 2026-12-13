@@ -390,6 +390,24 @@ def _inspection(datum: ResolvedDatum, authorize: Callable[[ResourceRef], bool] |
     return _safe_integers(record)
 
 
+def _span_literals(datum: ResolvedDatum, resolver: DataResolver, options: dict[str, int | bool | str]) -> tuple[str, ...]:
+    """Formatted strings a formula span may equal, after conversion and rounding."""
+
+    if datum.kind != "quantity":
+        text, _unit = _display(datum, resolver, options)
+        return (text,)
+    formatted = quantity_parts(datum.quantity, conversions=resolver.conversions, **options)
+    values = [formatted.value, formatted.text]
+    if formatted.uncertainty:
+        if formatted.notation == "plus-minus":
+            values.append(f"{formatted.value} ± {formatted.uncertainty}")
+        else:
+            values.append(f"{formatted.value}({formatted.uncertainty})")
+        if formatted.unit:
+            values.append(f"{formatted.value} {formatted.unit}")
+    return tuple(dict.fromkeys(values))
+
+
 def _display(
     datum: ResolvedDatum, resolver: DataResolver, options: dict[str, int | bool | str],
 ) -> tuple[str, str | None]:
@@ -512,6 +530,7 @@ def read_bound_source(
             span = str(marker.options.get("span", ""))
             format_options = {key: value for key, value in marker.options.items() if key != "span"}
             display, unit = _display(datum, resolver, format_options)
+            literals = _span_literals(datum, resolver, format_options)
         except DataError as exc:
             if exc.code == "data.inspection_private":
                 problem("binding.unauthorized", "inspection data for this occurrence is private", state="unauthorized")
@@ -539,7 +558,18 @@ def read_bound_source(
                 continue
         state = datum.dom_state
         code = ""
-        if state != "current":
+        from ..html.typeset import normalize_math_text
+
+        if span and normalize_math_text(span) not in {normalize_math_text(item) for item in literals}:
+            state = "unavailable"
+            code = "binding.math_mismatch"
+            shown = literals[0] if literals else display
+            diagnostics.append(Diagnostic(
+                severity, code,
+                f"formula span {span!r} is not the formatted evidence value {shown!r}",
+                details={**details, "span": span, "formatted": shown},
+            ))
+        elif state != "current":
             code = "binding.stale" if state == "stale" else "binding.unlocked"
             diagnostics.append(Diagnostic(
                 severity, code, f"this occurrence uses {state} evidence", details=details,
@@ -573,7 +603,7 @@ def read_bound_source(
                 details={**locations[index], "occurrence": str(item.occurrence)},
             ))
             continue
-        if item.state == "current":
+        if item.state == "current" and not item.span:
             satisfied.add(item.occurrence)
         references[str(item.ref)] = record
         occurrence_metadata[str(item.occurrence)] = {
@@ -582,6 +612,34 @@ def read_bound_source(
         }
         usage.append(UsageRecord(str(item.occurrence), (str(item.ref),)).to_dict())
 
+    if payload.startswith(b"\xef\xbb\xbf"):
+        rendered_source = "\ufeff" + rendered_source
+    projected = _rewrite_document(
+        document, path, pattern, resolved, placeholder=placeholder, single_source=_source_location is None,
+    )
+    rendered_spans: set[str] = set()
+    if fmt == "markdown":
+        from ._mathbind import attach_math_spans
+
+        projected, span_diagnostics, rendered_spans = attach_math_spans(
+            projected, text, markers, resolved, severity=severity,
+        )
+        diagnostics.extend(span_diagnostics)
+    for index, item in enumerate(resolved):
+        if item is None or not item.span or item.ref is None or item.code == "binding.math_mismatch":
+            continue
+        if item.state == "current" and str(item.occurrence) in rendered_spans:
+            satisfied.add(item.occurrence)
+            continue
+        if item.state != "current":
+            continue
+        diagnostics.append(Diagnostic(
+            severity, "binding.math_unrendered",
+            f"{item.occurrence} was validated, but formula span {item.span!r} has no inspection handle",
+            details={"occurrence": str(item.occurrence), "span": item.span},
+        ))
+        occurrence_metadata[str(item.occurrence)]["state"] = "unavailable"
+        resolved[index] = replace(item, state="unavailable", code="binding.math_unrendered")
     attempted = set(repeated)
     for occurrence in sorted(required_ids - satisfied, key=str):
         if occurrence not in attempted and occurrence in approved:
@@ -590,16 +648,6 @@ def read_bound_source(
             severity, "binding.required", f"required occurrence {occurrence} has no current binding",
             details={"occurrence": str(occurrence)},
         ))
-    if payload.startswith(b"\xef\xbb\xbf"):
-        rendered_source = "\ufeff" + rendered_source
-    projected = _rewrite_document(
-        document, path, pattern, resolved, placeholder=placeholder, single_source=_source_location is None,
-    )
-    if fmt == "markdown":
-        from ._mathbind import attach_math_spans
-
-        projected, span_diagnostics = attach_math_spans(projected, text, markers, resolved, severity=severity)
-        diagnostics.extend(span_diagnostics)
     return BindingResult(
         projected,
         {"resources": references, "occurrences": occurrence_metadata},

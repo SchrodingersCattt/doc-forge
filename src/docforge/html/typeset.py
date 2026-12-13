@@ -1,228 +1,196 @@
-"""Typeset a fixed TeX subset to MathML without loading a math script.
+"""Typeset TeX to MathML with a pinned, offline KaTeX build.
 
-The supported forms are numbers and signs, letters, subscripts and
-superscripts, fractions, ``\\pm`` and the symbols listed in ``_SYMBOLS``.
-Anything else is refused so the caller can show the original source and a
-diagnostic. The original TeX is not rewritten.
+KaTeX runs at build time and only its MathML is written into the page. The
+manuscript does not load KaTeX, a font, or any other script. TeX KaTeX cannot
+parse is left as source by the caller; this module does not invent a second
+math grammar.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import shutil
+import subprocess
+from functools import lru_cache
+from pathlib import Path
+
+from lxml import html as lxml_html
 
 from .markup import Element, el
 
 
-_SYMBOLS = {
-    "pm": "±", "times": "×", "cdot": "·", "mu": "μ", "sigma": "σ", "alpha": "α", "beta": "β",
-    "gamma": "γ", "delta": "δ", "Delta": "Δ", "int": "∫", "infty": "∞", "leq": "≤", "geq": "≥",
-    "neq": "≠", "approx": "≈", "to": "→", "rightarrow": "→", "left": "", "right": "",
-}
-_SPACES = {",": "0.17em", ";": "0.28em", "quad": "1em", "qquad": "2em"}
-_OPERATORS = set("=+-*/|,;:!()[]<>")
+_VENDOR = Path(__file__).with_name("vendor") / "katex"
+_KATEX = _VENDOR / "katex.min.js"
+_RENDER = _VENDOR / "render.js"
+_NODE = shutil.which("node")
 
 
-@dataclass
-class _Token:
-    start: int
-    end: int
-    node: Element
+def normalize_math_text(value: str) -> str:
+    """Compare a formula slice with a formatted value without changing digits.
+
+    Unicode minus and ``\\pm`` match the ASCII forms the quantity formatter
+    uses. Spaces are ignored. ``1.20`` stays distinct from ``1.2``.
+    """
+
+    return (
+        value.replace("\u2212", "-")
+        .replace("\u2013", "-")
+        .replace("\u00a0", "")
+        .replace("\\pm", "±")
+        .replace(" ", "")
+    )
 
 
-class _Unsupported(Exception):
-    pass
+def _convert(node) -> Element:
+    children: list[Element | str] = []
+    if node.text:
+        children.append(node.text)
+    for child in list(node):
+        children.append(_convert(child))
+        if child.tail:
+            children.append(child.tail)
+    tag = node.tag
+    if not isinstance(tag, str):
+        raise ValueError("math markup contained a non-element")
+    attrs = {str(name): str(value) for name, value in node.attrib.items()}
+    return el(tag.split("}", 1)[-1], attrs, *children)
 
 
-class _Parser:
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.pos = 0
+def _parse_mathml(markup: str) -> Element | None:
+    try:
+        root = lxml_html.fromstring(markup)
+    except Exception:
+        return None
+    found = root.xpath("//*[local-name()='math']")
+    if not found:
+        return None
+    return _convert(found[0])
 
-    def peek(self) -> str:
-        return self.text[self.pos] if self.pos < len(self.text) else ""
 
-    def _node(self, tag: str, start: int, end: int, *children: Element | str) -> _Token:
-        node = el(tag, {"data-src": self.text[start:end]}, *children)
-        return _Token(start, end, node)
-
-    def _space(self) -> None:
-        while self.pos < len(self.text) and self.text[self.pos] in " \t\n":
-            self.pos += 1
-
-    def atom(self) -> _Token:
-        self._space()
-        start = self.pos
-        char = self.peek()
-        if not char:
-            raise _Unsupported
-        if char == "\\":
-            return self.command()
-        if char == "{":
-            self.pos += 1
-            inner = self.expression()
-            self._space()
-            if self.peek() != "}":
-                raise _Unsupported
-            self.pos += 1
-            return self._node("mrow", start, self.pos, *(token.node for token in inner))
-        if char == "-" and (self.text[self.pos + 1:self.pos + 2].isdigit() or self.text[self.pos + 1:self.pos + 2] == "."):
-            self.pos += 1
-            while self.peek().isdigit() or self.peek() == ".":
-                self.pos += 1
-            return self._node("mn", start, self.pos, self.text[start:self.pos])
-        if char in _OPERATORS:
-            self.pos += 1
-            return self._node("mo", start, self.pos, char)
-        if char.isdigit() or (char == "." and self.text[self.pos + 1:self.pos + 2].isdigit()):
-            self.pos += 1
-            while self.peek().isdigit() or self.peek() == ".":
-                self.pos += 1
-            return self._node("mn", start, self.pos, self.text[start:self.pos])
-        if char.isalpha():
-            self.pos += 1
-            while self.peek().isalpha():
-                self.pos += 1
-            return self._node("mi", start, self.pos, self.text[start:self.pos])
-        raise _Unsupported
-
-    def command(self) -> _Token:
-        start = self.pos
-        self.pos += 1
-        if self.peek() in _SPACES:
-            space = _SPACES[self.peek()]
-            self.pos += 1
-            return self._node("mspace", start, self.pos) if False else _Token(
-                start, self.pos, el("mspace", {"width": space, "data-src": self.text[start:self.pos]}),
-            )
-        name = []
-        while self.peek().isalpha():
-            name.append(self.peek())
-            self.pos += 1
-        command = "".join(name)
-        if not command:
-            raise _Unsupported
-        if command == "frac":
-            numerator = self.group()
-            denominator = self.group()
-            return self._node("mfrac", start, self.pos, numerator.node, denominator.node)
-        if command in {"mathrm", "text", "textrm", "mathbf"}:
-            body = self.group()
-            body.node.tag = "mtext" if body.node.tag == "mrow" else body.node.tag
-            return self._node("mrow", start, self.pos, body.node)
-        if command not in _SYMBOLS:
-            raise _Unsupported
-        symbol = _SYMBOLS[command]
-        if not symbol:
-            return self._node("mrow", start, self.pos)
-        return self._node("mo", start, self.pos, symbol)
-
-    def group(self) -> _Token:
-        self._space()
-        if self.peek() != "{":
-            return self.atom()
-        return self.atom()
-
-    def scripted(self) -> _Token:
-        base = self.atom()
-        sub = sup = None
-        while True:
-            self._space()
-            if self.peek() == "_":
-                if sub is not None:
-                    raise _Unsupported
-                self.pos += 1
-                sub = self.atom()
-            elif self.peek() == "^":
-                if sup is not None:
-                    raise _Unsupported
-                self.pos += 1
-                sup = self.atom()
-            else:
-                break
-        if sub is None and sup is None:
-            return base
-        start, end = base.start, (sup or sub).end
-        if sub is not None and sup is not None:
-            tag, children = "msubsup", (base.node, sub.node, sup.node)
-        elif sub is not None:
-            tag, children = "msub", (base.node, sub.node)
-        else:
-            assert sup is not None
-            tag, children = "msup", (base.node, sup.node)
-        return self._node(tag, start, end, *children)
-
-    def expression(self) -> list[_Token]:
-        tokens = []
-        while True:
-            self._space()
-            if not self.peek() or self.peek() == "}":
-                break
-            if self.peek() == "&":
-                raise _Unsupported
-            tokens.append(self.scripted())
-        if not tokens:
-            raise _Unsupported
-        return tokens
+@lru_cache(maxsize=256)
+def _render_mathml(tex: str, display: bool) -> str | None:
+    if _NODE is None or not _KATEX.is_file() or not _RENDER.is_file():
+        return None
+    try:
+        completed = subprocess.run(
+            [_NODE, str(_RENDER), "display" if display else "inline"],
+            input=tex,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            cwd=str(_VENDOR),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode or not completed.stdout.strip():
+        return None
+    return completed.stdout
 
 
 def typeset_math(tex: str, *, display: bool = False) -> Element | None:
-    """Return a ``<math>`` element, or ``None`` when ``tex`` is outside the subset."""
+    """Return a ``<math>`` element, or ``None`` when TeX cannot be typeset offline."""
 
-    parser = _Parser(tex.strip())
-    try:
-        tokens = parser.expression()
-        parser._space()
-        if parser.pos != len(parser.text):
-            return None
-    except _Unsupported:
+    markup = _render_mathml(tex.strip(), display)
+    if markup is None:
         return None
-    children = [token.node for token in tokens]
-    attrs = {"display": "block", "xmlns": "http://www.w3.org/1998/Math/MathML"} if display else {
-        "xmlns": "http://www.w3.org/1998/Math/MathML",
-    }
-    return el("math", attrs, *children)
+    return _parse_mathml(markup)
+
+
+def _visible_text(node: Element) -> str:
+    if node.tag == "annotation":
+        return ""
+    parts: list[str] = []
+    for child in node.children:
+        if isinstance(child, str):
+            parts.append(child)
+        elif child.tag != "annotation":
+            parts.append(_visible_text(child))
+    return "".join(parts)
+
+
+def _element_children(node: Element) -> list[Element]:
+    return [child for child in node.children if isinstance(child, Element) and child.tag != "annotation"]
+
+
+def _wrap(parent: Element, chosen: list[Element]) -> Element:
+    group = el("mrow")
+    group.children = list(chosen)
+    rewritten: list[Element | str] = []
+    inserted = False
+    chosen_ids = {id(child) for child in chosen}
+    for child in parent.children:
+        if id(child) in chosen_ids:
+            if not inserted:
+                rewritten.append(group)
+                inserted = True
+            continue
+        rewritten.append(child)
+    parent.children = rewritten
+    return group
 
 
 def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Mark the unique source slice of each span. Return spans that were not found."""
+    """Mark the MathML whose visible text is each span. Return spans that were not found.
+
+    A span may be one token or several adjacent tokens, such as a minus sign
+    and the digits KaTeX writes separately. The match is the shortest such
+    sequence. Spans that do not appear once in ``tex`` are not marked.
+    """
 
     missing = []
-    for span in spans:
-        literal = span.get("span", "")
-        if not literal or tex.count(literal) != 1:
+    pending = sorted(
+        (span for span in spans if span.get("span")),
+        key=lambda span: len(span.get("span", "")),
+        reverse=True,
+    )
+    for span in pending:
+        literal = str(span.get("span", ""))
+        if tex.count(literal) != 1:
             missing.append(span)
             continue
-        start = tex.find(literal)
-        target = _deepest(math, tex[start:start + len(literal)] if False else literal, start, start + len(literal))
-        if target is None:
+        target = normalize_math_text(literal)
+        found = _shortest(math, target)
+        if found is None:
             missing.append(span)
             continue
-        target.attrs["data-bind"] = str(spans.index(span))
+        parent, start, end = found
+        elements = _element_children(parent)
+        node = elements[start] if end == start + 1 else _wrap(parent, elements[start:end])
+        node.attrs["data-bind"] = str(spans.index(span))
     return missing
 
 
-def _source_range(node: Element) -> tuple[int, int] | None:
-    raw = node.attrs.get("data-src", "")
-    if not raw:
+def _shortest(node: Element, target: str) -> tuple[Element, int, int] | None:
+    best: tuple[tuple[int, int, int], Element, int, int] | None = None
+
+    def consider(parent: Element, start: int, end: int, depth: int) -> None:
+        nonlocal best
+        choice = (end - start, -depth, start)
+        if best is None or choice < best[0]:
+            best = (choice, parent, start, end)
+
+    def walk(current: Element, depth: int) -> None:
+        children = _element_children(current)
+        texts = [normalize_math_text(_visible_text(child)) for child in children]
+        for start in range(len(children)):
+            combined = ""
+            for end in range(start, len(children)):
+                combined += texts[end]
+                if combined == target:
+                    consider(current, start, end + 1, depth)
+                    break
+                if len(combined) > len(target):
+                    break
+        for child in children:
+            walk(child, depth + 1)
+
+    walk(node, 0)
+    if best is None:
         return None
-    return None
-
-
-def _deepest(node: Element, literal: str, start: int, end: int) -> Element | None:
-    found = None
-    src = node.attrs.get("data-src", "")
-    if src == literal:
-        found = node
-    for child in node.children:
-        if isinstance(child, Element):
-            deeper = _deepest(child, literal, start, end)
-            if deeper is not None:
-                return deeper
-    return found
+    return best[1], best[2], best[3]
 
 
 def clear_typeset_markers(node: Element) -> None:
-    node.attrs.pop("data-src", None)
     node.attrs.pop("data-bind", None)
     for child in node.children:
         if isinstance(child, Element):

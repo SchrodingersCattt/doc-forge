@@ -117,8 +117,8 @@ def html_capabilities() -> CapabilityReport:
         Capability("pagination", "unsupported", "one continuous page: no page breaks, page numbers or running heads"),
         Capability(
             "math.typesetting", "degraded",
-            "numbers, signs, subscripts, superscripts, fractions and a fixed symbol list are typeset "
-            "locally to MathML; other TeX stays visible as source with a diagnostic; no math script is loaded",
+            "KaTeX MathML is written at build time; TeX it cannot parse stays visible as source "
+            "with a diagnostic; the page loads no math script",
         ),
         Capability(
             "crossref.numbering", "unsupported",
@@ -893,19 +893,29 @@ class _DocumentRenderer:
                 loaded = []
             if isinstance(loaded, list):
                 spans = [item for item in loaded if isinstance(item, dict)]
+        mismatched = [item for item in spans if item.get("mismatch") == "true"]
+        spans = [item for item in spans if item.get("mismatch") != "true"]
+        notes = [
+            el("span", {"class": "df-math-note"}, "Formula span does not match the formatted evidence.")
+        ] if mismatched else []
         if rendered is None:
             self.page.exercised.add("math.typesetting")
             self.page.add(
                 "warning", "html.math_unsupported",
-                f"{where}: this formula is outside the local typesetting subset and is shown as source",
+                f"{where}: this formula could not be typeset offline and is shown as source",
             )
-            return [tex, el("span", {"class": "df-math-note"}, "Unsupported formula shown as source.")]
+            if spans:
+                self.page.add(
+                    "warning", "html.math_span",
+                    f"{where}: a validated formula span has no inspection handle because the formula was not typeset",
+                )
+            return [tex, el("span", {"class": "df-math-note"}, "Unsupported formula shown as source."), *notes]
         if spans:
             missing = bind_math_spans(rendered, tex.strip(), spans)
             for span in missing:
                 self.page.add(
                     "warning", "html.math_span",
-                    f"{where}: bound formula text {span.get('span', '')!r} is not a single typeset token",
+                    f"{where}: bound formula text {span.get('span', '')!r} was not rendered as an inspection handle",
                 )
             for element in rendered.iter():
                 token = element.attrs.get("data-bind")
@@ -918,7 +928,7 @@ class _DocumentRenderer:
                 )
         clear_typeset_markers(rendered)
         rendered.attrs.pop("xmlns", None)
-        return [rendered]
+        return [rendered, *notes]
 
     def _citation(self, node: InlineNode, in_link: bool) -> Element:
         self.page.exercised.add("citation.formatting")
