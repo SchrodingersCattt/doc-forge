@@ -221,6 +221,75 @@ def test_shared_ancestor_and_depth_limit(tmp_path: Path) -> None:
     assert not any(key.startswith("data:right@") for key in meta["resources"])
 
 
+def test_direct_bindings_stay_when_the_upstream_budget_is_exceeded(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    leaves = [f"v{index}" for index in range(25)]
+    for index, artifact in enumerate(leaves):
+        with recorded_run(root, id=artifact) as run:
+            run.write_json(artifact, f"{artifact}.json", {"value": index})
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    (root / "main.md").write_text(
+        "\n\n".join(f"{artifact} {{{{df {artifact} data:{artifact}#/value}}}}." for artifact in leaves) + "\n",
+        encoding="utf-8",
+    )
+    public = [f"data:{artifact}" for artifact in leaves] + [f"data:{artifact}#/value" for artifact in leaves]
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": public}}}, "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    meta, _page = _metadata(result.manifest.parent / "main.html")
+    assert meta.get("lineage_limited") is not True
+    for index, artifact in enumerate(leaves):
+        ref = meta["occurrences"][f"occurrence:main/{artifact}"]["ref"]
+        assert ref in meta["resources"]
+        assert str(meta["resources"][ref]["value"]["value"]) == str(index)
+
+
+def test_shared_ancestor_at_the_node_boundary_is_kept_once(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    others = [f"o{index}" for index in range(23)]
+    with recorded_run(root, id="ancestor") as run:
+        run.write_json("ancestor", "ancestor.json", {"value": 0})
+    for artifact in others:
+        with recorded_run(root, id=artifact) as run:
+            run.write_json(artifact, f"{artifact}.json", {"value": 1})
+    with recorded_run(root, id="hub") as run:
+        run.input("data:ancestor")
+        for artifact in others:
+            run.input(f"data:{artifact}")
+        run.write_json("hub", "hub.json", {"value": 1})
+    with recorded_run(root, id="side") as run:
+        run.input("data:ancestor")
+        run.write_json("side", "side.json", {"value": 2})
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    public = ["data:hub", "data:hub#/value", "data:side", "data:side#/value", "data:ancestor"]
+    public.extend(f"data:{artifact}" for artifact in others)
+    (root / "main.md").write_text(
+        "Hub {{df hub data:hub#/value}} and side {{df side data:side#/value}}.\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": public}}}, "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    meta, _page = _metadata(result.manifest.parent / "main.html")
+    assert meta.get("lineage_limited") is not True
+    assert len([key for key in meta["resources"] if key.startswith("data:ancestor@")]) == 1
+    assert len([key for key in meta["resources"] if key.startswith("data:o")]) == len(others)
+    assert meta["occurrences"]["occurrence:main/hub"]["ref"] in meta["resources"]
+    assert meta["occurrences"]["occurrence:main/side"]["ref"] in meta["resources"]
+
+
 def test_node_limit_marks_the_walk_truncated(tmp_path: Path) -> None:
     root = tmp_path / "study"
     root.mkdir()
@@ -245,6 +314,7 @@ def test_node_limit_marks_the_walk_truncated(tmp_path: Path) -> None:
     assert result.success, result.pipeline.report
     meta, _page = _metadata(result.manifest.parent / "main.html")
     assert meta["lineage_limited"] is True
+    assert any(key.startswith("data:hub@") for key in meta["resources"])
     visited = [key for key in meta["resources"] if key.startswith("data:s")]
     assert len(visited) < len(leaves)
     gaps = [

@@ -142,9 +142,12 @@ only that status: the identifier is not an upstream reference or a resource
 key. Receipt parameters and limitations are not copied into the page; a
 resource grant does not publish receipt metadata. Selecting a derived value
 does not publish the rest of an upstream table or an unplotted sibling
-column. The walk is deduplicated and stops at 24 nodes or depth 8. When it
-stops early the inspection record sets `lineage_limited`, and the inspector
-says the chain may be incomplete. A required
+column. The walk is deduplicated. Values the document itself binds stay in
+the page. Newly expanded upstream evidence stops at 24 nodes or depth 8.
+A repeated visit of a node already recorded, including a shared ancestor,
+is not truncation. When an unvisited upstream node is past the limit, the
+inspection record sets `lineage_limited`, and the inspector says the chain
+may be incomplete. A required
 occurrence with no current binding is named on the draft page; strict mode
 refuses the release and leaves the previous publication unchanged, including
 when a producer or its inputs change while the displayed rounding does not. The DOCX renderer

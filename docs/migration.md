@@ -22,9 +22,10 @@ Issue 50 is the acceptance ledger. This slice adds the hub and keeps the histori
 Scientific HTML inspection follows receipt inputs that the target's
 `public_evidence` permits. An input that is not granted is `unavailable`.
 An input that is not in the registry is `unknown`. Neither status keeps the
-identifier. Receipt parameters and limitations stay off the page. The walk
-stops at 24 nodes or depth 8 and then sets `lineage_limited`; the inspector
-says the chain may be incomplete. A draft names a missing required
+identifier. Receipt parameters and limitations stay off the page. Values the document itself binds are kept. Newly expanded upstream
+evidence stops at 24 nodes or depth 8. A node already recorded is not
+counted again. Past that limit the record sets `lineage_limited`; the
+inspector says the chain may be incomplete. A draft names a missing required
 occurrence. Strict mode still refuses a stale lock and does not replace the
 previous release.
 
