@@ -52,7 +52,9 @@ h1,h2,h3,h4,h5,h6{line-height:1.25}
 a{color:var(--df-accent)}
 pre{overflow:auto;padding:.75rem;background:var(--df-panel)}
 code,.df-math{font-family:ui-monospace,monospace;font-size:.95em}
+.df-math-set,.df-math math{font-family:Georgia,"Times New Roman",serif}
 .df-math-display{display:block;margin:1rem 0;overflow:auto}
+.df-math-note{display:block;color:var(--df-muted);font-family:system-ui,sans-serif;font-size:.85rem}
 table{border-collapse:collapse;margin:1rem 0}
 th,td{border:1px solid var(--df-line);padding:.3rem .6rem;vertical-align:top}
 caption,figcaption,.df-caption,.df-table-note{color:var(--df-muted);font-size:.95em;text-align:left;padding:.3rem 0}

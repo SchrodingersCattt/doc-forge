@@ -57,6 +57,9 @@ the version and provenance change.
 | `sig_figs=3` | Round to this many significant figures. |
 | `uncertainty=plus-minus` | Display uncertainty as ±. Also accepts `parenthesis` or `none`. |
 | `unit=K` | Use the declared conversion to K. `unit=false` suppresses the unit. |
+| `span="-1.25"` | Do not replace the marker with the value. The slice must occur once in the nearest preceding formula and must equal the value after unit conversion, rounding and formatting (`1.20` is not `1.2`; a Unicode minus matches `-`). A mismatch is an error in a strict build and is marked in a draft. The slice is an inspection handle only when offline MathML actually renders it. The formula text is not rewritten. |
+
+`span` is for a measured or fitted constant inside math. The marker stays outside the math delimiters, because the marker scan does not read formulas and a marker is not TeX. Arbitrary numbers in a formula are not data. Put a word after the marker when it would otherwise be the end of the line, so removing it does not change the paragraph.
 
 Formatting options apply to quantities. Text and Boolean values display as
 plain text. Select a scalar member or cell when the artifact contains a
