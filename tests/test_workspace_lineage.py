@@ -126,6 +126,133 @@ def test_four_occurrences_share_a_version_and_two_hops(tmp_path: Path) -> None:
     assert "hidden-sibling" not in page
 
 
+def test_receipt_metadata_is_not_published(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    with recorded_run(root, id="read", parameters={
+        "source": "private/unpublished.csv",
+        "comment": "Internal experimental results",
+    }) as run:
+        run.write_json("leaf", "leaf.json", {"value": 1.5, "unit": "eV"})
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    (root / "main.md").write_text("Value {{df reading data:leaf#/value decimals=1}}.\n", encoding="utf-8")
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": ["data:leaf", "data:leaf#/value"]}}},
+                   "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    page = (result.manifest.parent / "main.html").read_text(encoding="utf-8")
+    assert "private/unpublished.csv" not in page
+    assert "Internal experimental results" not in page
+
+
+def test_unregistered_authorized_input_is_an_anonymous_gap(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    with recorded_run(root, id="read") as run:
+        run.write_json("leaf", "leaf.json", {"value": 1})
+    registry = read_registry(root)
+    write_lock(root, candidate_lock(root, registry))
+    from docforge.data import DataResolver, load_lock
+    from docforge.workspace.lineage import expand_lineage
+
+    receipt = read_receipt(root, "leaf.json.receipt.json")
+    unknown = "sha256:" + "cd" * 32
+    write_receipt(replace(receipt, inputs=(
+        *receipt.inputs, Binding("input", f"data:unlisted@{unknown}", unknown),
+    )), root, "leaf.json.receipt.json", overwrite=True)
+    resolver = DataResolver(root, read_registry(root), load_lock(root), mode="draft")
+    metadata = {"resources": {"data:leaf": {"state": "current", "upstream": []}}}
+    expand_lineage(metadata, resolver, lambda ref: ref.kind == "data")
+    assert "unlisted" not in json.dumps(metadata)
+    gaps = [item for entry in metadata["resources"].values() if isinstance(entry, dict) for item in entry.get("gaps", [])]
+    assert {"state": "unknown", "evidence": "unknown"} in gaps
+
+
+def test_shared_ancestor_and_depth_limit(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    with recorded_run(root, id="shared") as run:
+        run.write_json("ancestor", "ancestor.json", {"value": 1})
+    with recorded_run(root, id="left") as run:
+        run.input("data:ancestor")
+        run.write_json("left", "left.json", {"value": 2})
+    with recorded_run(root, id="right") as run:
+        run.input("data:ancestor")
+        run.write_json("right", "right.json", {"value": 3})
+    previous = "right"
+    for index in range(9):
+        artifact = f"deep-{index}"
+        with recorded_run(root, id=f"deep-{index}") as run:
+            run.input(f"data:{previous}")
+            run.write_json(artifact, f"{artifact}.json", {"value": index})
+        previous = artifact
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    public = [
+        "data:ancestor", "data:left", "data:left#/value", "data:right", "data:deep-8#/value",
+    ]
+    public.extend(f"data:deep-{index}" for index in range(9))
+    (root / "main.md").write_text(
+        "Left {{df left data:left#/value}} and right {{df deep data:deep-8#/value}}.\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": public}}}, "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    meta, _page = _metadata(result.manifest.parent / "main.html")
+    assert meta["lineage_limited"] is True
+    ancestor = [key for key in meta["resources"] if key.startswith("data:ancestor@")]
+    assert len(ancestor) == 1
+    left = next(key for key in meta["resources"] if key.startswith("data:left@"))
+    assert any(item.startswith("data:ancestor@") for item in meta["resources"][left]["upstream"])
+    text = (result.manifest.parent / "main.html").read_text(encoding="utf-8")
+    assert "meta.lineage_limited" in text
+    assert "Lineage truncated:" in text
+    assert "data:right@" not in text
+    assert not any(key.startswith("data:right@") for key in meta["resources"])
+
+
+def test_node_limit_marks_the_walk_truncated(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    leaves = [f"s{index}" for index in range(26)]
+    for artifact in leaves:
+        with recorded_run(root, id=artifact) as run:
+            run.write_json(artifact, f"{artifact}.json", {"value": 1})
+    with recorded_run(root, id="hub") as run:
+        for artifact in leaves:
+            run.input(f"data:{artifact}")
+        run.write_json("hub", "hub.json", {"value": 1})
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    public = ["data:hub", "data:hub#/value", *[f"data:{artifact}" for artifact in leaves]]
+    (root / "main.md").write_text("Hub {{df reading data:hub#/value}}.\n", encoding="utf-8")
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": public}}}, "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    meta, _page = _metadata(result.manifest.parent / "main.html")
+    assert meta["lineage_limited"] is True
+    visited = [key for key in meta["resources"] if key.startswith("data:s")]
+    assert len(visited) < len(leaves)
+    gaps = [
+        item for entry in meta["resources"].values() if isinstance(entry, dict) for item in entry.get("gaps", [])
+    ]
+    assert {"state": "unavailable", "evidence": "truncated"} in gaps
+
+
 def test_missing_required_occurrence_is_visible_and_stale_evidence_keeps_the_release(tmp_path: Path) -> None:
     root = tmp_path / "study"
     root.mkdir()

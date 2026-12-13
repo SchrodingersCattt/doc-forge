@@ -210,6 +210,9 @@ INSPECTOR_JS = """\
       ? states.find(function (state) { return state !== "current"; }) || "current"
       : "unknown";
     clear(body);
+    if (meta.lineage_limited === true) {
+      body.appendChild(make("p", "Lineage truncated: the walk stopped at its node or depth limit, so upstream evidence may be incomplete."));
+    }
     select(element);
     heading.textContent = withoutVersion(ref);
     var summary = make("dl");

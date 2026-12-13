@@ -9,9 +9,9 @@ rest of an upstream table.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from ..contracts import ResourceRef, is_absolute_path, is_known_kind, parse_ref
+from ..contracts import ResourceRef, parse_ref
 from ..data import DataError, DataResolver, ResolvedDatum
 from ..data.resolver import json_safe
 
@@ -37,28 +37,17 @@ def _selector_exposes_row(selector: str) -> bool:
     return selector.startswith(_ROW) and "/" not in selector
 
 
-def _private_text(value: Any) -> bool:
-    if isinstance(value, str):
-        return is_absolute_path(value) or value.startswith("file:")
-    if isinstance(value, Mapping):
-        return any(_private_text(key) or _private_text(item) for key, item in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_private_text(item) for item in value)
-    return False
+def _withhold_receipt_metadata(record: dict[str, Any]) -> None:
+    """A resource grant does not publish receipt parameters or limitations."""
 
-
-def _unauthorized_text(value: Any, authorize: Callable[[ResourceRef], bool]) -> bool:
-    if isinstance(value, str) and ":" in value and is_known_kind(value.partition(":")[0]):
-        try:
-            ref = parse_ref(value)
-        except ValueError:
-            return False
-        return not authorize(ref)
-    if isinstance(value, Mapping):
-        return any(_unauthorized_text(key, authorize) or _unauthorized_text(item, authorize) for key, item in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_unauthorized_text(item, authorize) for item in value)
-    return False
+    record.pop("parameters", None)
+    record.pop("limitations", None)
+    receipt = record.get("receipt")
+    if isinstance(receipt, dict):
+        receipt.pop("path", None)
+        receipt.pop("parameters", None)
+        receipt.pop("limitations", None)
+        record["operation"] = receipt.get("kind")
 
 
 def _public_record(datum: ResolvedDatum, authorize: Callable[[ResourceRef], bool] | None) -> dict[str, Any]:
@@ -68,20 +57,7 @@ def _public_record(datum: ResolvedDatum, authorize: Callable[[ResourceRef], bool
         return _status("unavailable", datum.evidence)
     record.pop("path", None)
     record.pop("artifact", None)
-    receipt = record.get("receipt")
-    parameters = None
-    if isinstance(receipt, dict):
-        receipt.pop("path", None)
-        record["operation"] = receipt.get("kind")
-        parameters = receipt.get("parameters")
-        if parameters is not None and (
-            _private_text(parameters) or (authorize is not None and _unauthorized_text(parameters, authorize))
-        ):
-            receipt.pop("parameters", None)
-            receipt.pop("limitations", None)
-            parameters = None
-        elif parameters is not None:
-            record["parameters"] = parameters
+    _withhold_receipt_metadata(record)
     upstream: list[Any] = []
     gaps: list[Any] = []
     if datum.receipt is not None:
@@ -113,6 +89,24 @@ def _public_record(datum: ResolvedDatum, authorize: Callable[[ResourceRef], bool
         record["value"] = record["value"][:8]
         record["payload"] = "truncated"
     return record
+
+
+def _retire(resources: dict[str, Any], resolved: set[str], ref_text: str, gap: dict[str, str]) -> None:
+    """Drop an unexpanded id so the page shows a status instead of a named node."""
+
+    if ref_text in resolved:
+        return
+    resources.pop(ref_text, None)
+    for entry in resources.values():
+        if not isinstance(entry, dict):
+            continue
+        upstream = entry.get("upstream")
+        if not isinstance(upstream, list) or ref_text not in upstream:
+            continue
+        entry["upstream"] = [item for item in upstream if item != ref_text]
+        gaps = entry.setdefault("gaps", [])
+        if gap not in gaps:
+            gaps.append(dict(gap))
 
 
 def _scrub(entry: dict[str, Any], authorize: Callable[[ResourceRef], bool], resolver: DataResolver) -> None:
@@ -149,6 +143,7 @@ def expand_lineage(
             resources[key] = {**entry, "upstream": list(entry.get("upstream", ()))} if "upstream" in entry else dict(entry)
     for entry in resources.values():
         if isinstance(entry, dict):
+            _withhold_receipt_metadata(entry)
             _scrub(entry, authorize, resolver)
     queue: list[tuple[str, int]] = []
     for key, entry in resources.items():
@@ -163,28 +158,39 @@ def expand_lineage(
                 if isinstance(item, str):
                     queue.append((item, 1))
     seen: set[str] = set()
+    resolved: set[str] = set()
+    unknown: list[str] = []
+    truncated: list[str] = []
     limited = False
     while queue and len(seen) < MAX_NODES:
         ref_text, depth = queue.pop(0)
-        if ref_text in seen or depth > MAX_DEPTH:
-            if depth > MAX_DEPTH:
-                limited = True
+        if ref_text in seen:
+            continue
+        if depth > MAX_DEPTH:
+            limited = True
+            truncated.append(ref_text)
             continue
         seen.add(ref_text)
         try:
             ref = parse_ref(ref_text)
         except ValueError:
+            unknown.append(ref_text)
             continue
         if ref.kind != "data" or not authorize(ref):
+            continue
+        if resolver.registry.find(ref.id) is None:
+            unknown.append(ref_text)
             continue
         try:
             datum = resolver.resolve(ref)
         except DataError as exc:
-            state = "stale" if "stale" in exc.code or "unlocked" in exc.code else (
-                "unknown" if "unknown" in exc.code else "unavailable"
-            )
-            evidence = "unknown" if state == "unknown" else "unavailable"
+            if "unknown" in exc.code:
+                unknown.append(ref_text)
+                continue
+            state = "stale" if "stale" in exc.code or "unlocked" in exc.code else "unavailable"
+            evidence = "unavailable"
             resources.setdefault(ref_text, _status(state, evidence))
+            resolved.add(ref_text)
             continue
         record = _public_record(datum, authorize)
         gaps = [_gap(resolver, ref) for ref in record.pop("_gap_refs", ())]
@@ -202,7 +208,15 @@ def expand_lineage(
                 if name in previous:
                     record[name] = previous[name]
         resources[ref_text] = record
-        if len(seen) >= MAX_NODES:
+        resolved.add(ref_text)
+        if len(seen) >= MAX_NODES and queue:
             limited = True
+    if queue:
+        limited = True
+        truncated.extend(ref_text for ref_text, _depth in queue)
+    for ref_text in unknown:
+        _retire(resources, resolved, ref_text, _status("unknown", "unknown"))
+    for ref_text in truncated:
+        _retire(resources, resolved, ref_text, _status("unavailable", "truncated"))
     if limited:
         metadata["lineage_limited"] = True

@@ -20,9 +20,13 @@ could match a drawing in a template header.
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
 Scientific HTML inspection follows receipt inputs that the target's
-`public_evidence` permits. Other inputs are status records without
-identifiers or payloads. A draft names a missing required occurrence. Strict
-mode still refuses a stale lock and does not replace the previous release.
+`public_evidence` permits. An input that is not granted is `unavailable`.
+An input that is not in the registry is `unknown`. Neither status keeps the
+identifier. Receipt parameters and limitations stay off the page. The walk
+stops at 24 nodes or depth 8 and then sets `lineage_limited`; the inspector
+says the chain may be incomplete. A draft names a missing required
+occurrence. Strict mode still refuses a stale lock and does not replace the
+previous release.
 
 ## Adopt scientific compilation incrementally
 

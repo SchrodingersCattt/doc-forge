@@ -136,10 +136,15 @@ the figures, source revision and usage it shares with the
 other outputs. HTML adds the authorized inspection metadata. For each permitted data
 reference the page also walks that artifact's receipt inputs. A permitted
 input is another inspection record, so the existing inspector can open it.
-An input the target's `public_evidence` does not grant, or an input that is
-not in the registry, is a status record with no identifier, path or payload.
-Selecting a derived value does not publish the rest of an upstream table or
-an unplotted sibling column. The walk is deduplicated and bounded. A required
+An input the target's `public_evidence` does not grant is unavailable, and an
+input that is not in the registry is unknown. Either way the page records
+only that status: the identifier is not an upstream reference or a resource
+key. Receipt parameters and limitations are not copied into the page; a
+resource grant does not publish receipt metadata. Selecting a derived value
+does not publish the rest of an upstream table or an unplotted sibling
+column. The walk is deduplicated and stops at 24 nodes or depth 8. When it
+stops early the inspection record sets `lineage_limited`, and the inspector
+says the chain may be incomplete. A required
 occurrence with no current binding is named on the draft page; strict mode
 refuses the release and leaves the previous publication unchanged, including
 when a producer or its inputs change while the displayed rounding does not. The DOCX renderer
