@@ -402,6 +402,9 @@ These may change without a new contract version:
 
 ## Limitations
 
+- An inspection record may include `gaps`: status objects with only `state`
+  and `evidence`, for an upstream node this page is not allowed to name.
+  `upstream` itself remains an array of resource references.
 - The automated inspector test exercises direct selection, upstream
   navigation and Escape in a DOM fixture. Relative images depend on
   the browser's handling of `img-src 'self'` under `file:` URLs. Pages

@@ -19,6 +19,11 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+Scientific HTML inspection follows receipt inputs that the target's
+`public_evidence` permits. Other inputs are status records without
+identifiers or payloads. A draft names a missing required occurrence. Strict
+mode still refuses a stale lock and does not replace the previous release.
+
 ## Adopt scientific compilation incrementally
 
 | Existing operation | Scientific workspace equivalent |

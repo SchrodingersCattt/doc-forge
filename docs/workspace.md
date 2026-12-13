@@ -133,7 +133,16 @@ requiring their data payloads to be available. Use
 stages. A publication directory may share a parent with project inputs. Each
 output reports the same snapshot digest along with its own capabilities and
 the figures, source revision and usage it shares with the
-other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
+other outputs. HTML adds the authorized inspection metadata. For each permitted data
+reference the page also walks that artifact's receipt inputs. A permitted
+input is another inspection record, so the existing inspector can open it.
+An input the target's `public_evidence` does not grant, or an input that is
+not in the registry, is a status record with no identifier, path or payload.
+Selecting a derived value does not publish the rest of an upstream table or
+an unplotted sibling column. The walk is deduplicated and bounded. A required
+occurrence with no current binding is named on the draft page; strict mode
+refuses the release and leaves the previous publication unchanged, including
+when a producer or its inputs change while the displayed rounding does not. The DOCX renderer
 reads the exact resolved source bytes and figure PNGs in staging. HTML and
 DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
 follow the native converter's lookup in the source's `figures/` subdirectory
