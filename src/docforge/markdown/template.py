@@ -371,26 +371,9 @@ def _citation_plan(
     numbers used by inherited commands.
     """
 
-    entries = {
-        key: value if isinstance(value, BibliographyEntry) else BibliographyEntry.from_mapping(key, value)
-        for key, value in bibliography.items()
-    }
-    resolver = CitationResolver(entries, numbering=numbering, strict=True)
-    resolver.validate(key for key, _ in cited)
-    inherited: dict[str, int] = {}
-    local: list[str] = []
-    for key, from_main in cited:
-        if from_main and base and key in base:
-            inherited.setdefault(key, base[key])
-        else:
-            local.append(key)
-    local_used, local_mapping = resolver.plan(
-        local, inherited_numbers={}, local_prefix="S" if base else "", numbering=numbering,
-    )
-    inherited_only = tuple(key for key in inherited if key not in local_mapping)
-    mapping: dict[str, str | int] = {key: inherited[key] for key in inherited_only}
-    mapping.update(local_mapping)
-    return inherited_only + local_used, mapping, inherited
+    from ..bibliography.resolver import plan_citation_keys
+
+    return plan_citation_keys(cited, bibliography, base, numbering=numbering)
 
 
 def _extract_abstract(blocks: Iterable[Block]) -> tuple[str, tuple[Block, ...]]:
