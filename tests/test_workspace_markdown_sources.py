@@ -166,6 +166,34 @@ def test_image_paths_with_spaces_follow_the_parser(tmp_path: Path) -> None:
     assert colors == [(10, 20, 30), (200, 10, 10)]
 
 
+def test_multiline_comment_keeps_the_second_image_on_its_own_file(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    _lock(root)
+    _png(root / "left" / "plot.png", (10, 20, 30))
+    _png(root / "right" / "plot.png", (200, 10, 10))
+    (root / "left" / "a.md").write_text("# One\n\n![Left](plot.png)\n", encoding="utf-8")
+    (root / "right" / "b.md").write_text(
+        "<!-- internal note\nsecond line -->\n![Right](plot.png)\n",
+        encoding="utf-8",
+    )
+    _spec(root, [{
+        "id": "main",
+        "source": {"format": "markdown", "inputs": ["left/a.md", "right/b.md"]},
+        "outputs": ["html"],
+    }])
+    result = compile_targets(root, load_spec(root), BuildRequest(strict=True))
+    assert result.success, result.pipeline.report
+    from lxml import html
+    import base64
+
+    page = html.fromstring((result.manifest.parent / "main.html").read_bytes())
+    colors = []
+    for src in page.xpath("//img/@src"):
+        colors.append(Image.open(BytesIO(base64.b64decode(src.split(",", 1)[1]))).getpixel((0, 0))[:3])
+    assert colors == [(10, 20, 30), (200, 10, 10)]
+
+
 def test_join_uses_the_given_snapshot_and_parser_image_tokens(tmp_path: Path) -> None:
     snapshot = tmp_path / "snapshot"
     live = tmp_path / "live"

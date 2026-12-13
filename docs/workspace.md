@@ -141,6 +141,8 @@ changes the input identity even when the joined text does not. The join reads
 those files from the materialized input snapshot, the same bytes the build
 pins, parses and digests. Image destinations and `\label` anchors are taken
 from the existing Markdown parser, including image paths that contain spaces.
+An image destination is replaced at its character span in the original file,
+so a multiline HTML comment does not move that span onto another line.
 A binding is reported with that file's path, digest and line. A missing file,
 a path that leaves the workspace, or the same `\label` in more than one of
 those files is an error. One Markdown file, and TeX, keep their previous
