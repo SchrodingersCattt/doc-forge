@@ -19,6 +19,13 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+An HTML-only scientific build can number citations from `scientific-html.bibliography`
+without a Word template or a DOCX stage. `citation_inheritance` `command` keeps
+`\mainref` on the companion numbers and an `S` sequence for `\cite` and `\citep`.
+`continue` reuses the companion number for ordinary citations and extends that
+sequence for keys that are new in the supplement. Requesting DOCX in the same
+build still takes the citation map from the template-backed Word render.
+
 ## Adopt scientific compilation incrementally
 
 | Existing operation | Scientific workspace equivalent |
