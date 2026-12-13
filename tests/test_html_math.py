@@ -102,6 +102,49 @@ def test_keyboard_handles_open_two_formula_spans(tmp_path: Path) -> None:
     sigma = metadata["occurrences"]["occurrence:main/sigma"]
     assert energy["source_revision"] == sigma["source_revision"]
     assert str(metadata["resources"][energy["ref"]]["value"]["value"]) == "-1.25"
+    renderer = result.plan.scientific.toolchain["math_renderer"]
+    assert renderer["available"] is True
+    assert renderer["katex"] == "0.16.25"
+    assert renderer["node"]
+    assert renderer["katex_sha256"] and renderer["bridge_sha256"]
+
+
+def test_fraction_and_phantom_are_not_a_flattened_scalar() -> None:
+    from docforge.html.typeset import bind_math_spans
+
+    fraction = typeset_math(r"x=\frac12")
+    assert fraction is not None
+    missing = bind_math_spans(fraction, r"x=\frac12", [{"span": "12"}])
+    assert [item["span"] for item in missing] == ["12"]
+    assert all("data-bind" not in element.attrs for element in fraction.iter())
+    hidden = typeset_math(r"\phantom{12}")
+    assert hidden is not None
+    missing = bind_math_spans(hidden, r"\phantom{12}", [{"span": "12"}])
+    assert [item["span"] for item in missing] == ["12"]
+    number = typeset_math("-1.25")
+    assert number is not None
+    assert bind_math_spans(number, "-1.25", [{"span": "-1.25"}]) == []
+
+
+def test_fraction_span_is_not_a_current_handle(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    with recorded_run(root, id="fit") as run:
+        run.write_json("fit", "fit.json", {"value": 12})
+    write_lock(root, candidate_lock(root, read_registry(root)))
+    (root / "main.md").write_text(
+        "Ratio $x=\\frac12$ {{df ratio data:fit#/value span=\"12\"}} here.\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]}],
+        "policy": {"scientific": {"targets": {"main": {"public_evidence": ["data:fit#/value"]}}}, "compile": {"backends": {}}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    refused = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert not refused.success
+    assert any(item.code == "binding.math_unrendered" for item in refused.pipeline.diagnostics)
 
 
 def test_formula_span_must_match_the_formatted_value(tmp_path: Path) -> None:

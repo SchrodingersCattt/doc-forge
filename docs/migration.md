@@ -24,7 +24,8 @@ Scientific HTML typesets math with pinned KaTeX 0.16.25 at build time when
 network resource is added. Without Node, formulas stay source.
 TeX KaTeX cannot parse remains visible source with a diagnostic. A binding
 can name one source slice of the nearest preceding formula with `span`.
-That slice must equal the formatted evidence value. A mismatch fails a
+That slice must equal the formatted evidence value and be one visible scalar
+in the MathML. A fraction or phantom is not flattened into that scalar. A mismatch fails a
 strict build and is marked in a draft; it is not a current inspection handle.
 The formula glyphs stay as authored. A validated slice is current only when
 the MathML renders an inspection handle for it.
