@@ -711,13 +711,15 @@ def prepare_workspace(
         )
         for id, projection in projections.items()
     }
-    docx_targets = {item.target for item in builds if item.output_format == "docx"}
+    docx_citation_owners = {
+        item.target for item in builds if item.output_format == "docx" and item.writes_citations
+    }
     citation_records: dict[str, Mapping[str, Any]] = {}
     from .backends import HtmlConfig
     from .citations import apply_html_citations
 
     for item in builds:
-        if item.output_format != "html" or item.target in docx_targets or item.target not in projections:
+        if item.output_format != "html" or item.target in docx_citation_owners or item.target not in projections:
             continue
         config = item.config.value
         if not isinstance(config, HtmlConfig) or config.bibliography is None:

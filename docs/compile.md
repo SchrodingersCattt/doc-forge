@@ -223,12 +223,16 @@ prefix of the assembly, without paths) as artifact `<target>.citations`.  A
 dependent target consumes that artifact as `--citation-base`. In the
 supplement, `\mainref{key}` uses the main document's number when the key
 occurs in its map. `\cite{key}` and `\citep{key}` assign local supplement
-numbers, including for a key also cited by the main document. The supplement's
+numbers, including for a key also cited by the main document and for a key
+written with both commands. The supplement's
 automatic bibliography lists its local entries. When a target depends on several such targets,
 `citations_from` must name one.  Setting the `citation_base` option and
 inheriting from a dependency at the same time is refused.  `tex-docx` does
 not hand off citations: the TeX converter numbers citations within one
 render, and `si` is rendered against `main` through `TexDocxConfig.target`.
+Scientific HTML writes `<target>.citations` only when that target has no
+DOCX citation producer in the same request. When both formats are requested,
+DOCX remains the producer and HTML consumes that map.
 
 ## Command line
 

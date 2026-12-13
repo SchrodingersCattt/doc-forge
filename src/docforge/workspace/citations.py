@@ -60,14 +60,45 @@ def _href(key: str, *, local: bool, parent: str | None) -> str:
     return f"{parent}.html#{anchor}"
 
 
-def _retag(node: InlineNode, links: Mapping[str, tuple[str, str]], brackets: bool, superscript: bool) -> InlineNode:
+def _citation_link(
+    node: InlineNode,
+    key: str,
+    mapping: Mapping[str, str | int],
+    inherited: Mapping[str, int],
+    local: set[str],
+    parent: str | None,
+) -> dict[str, str] | None:
+    """Resolve one key for this citation command.
+
+    ``\\mainref`` and ``\\cite`` are different numbering domains. A key that
+    appears in both keeps the companion number on ``\\mainref`` and the local
+    number on ``\\cite`` / ``\\citep``.
+    """
+
+    command = citation_command(node)
+    if CITATION_COMMANDS[command].inherited and key in inherited:
+        return {"key": key, "label": str(inherited[key]), "href": _href(key, local=False, parent=parent)}
+    if key not in mapping:
+        return None
+    return {"key": key, "label": str(mapping[key]), "href": _href(key, local=key in local, parent=parent)}
+
+
+def _retag(
+    node: InlineNode,
+    mapping: Mapping[str, str | int],
+    inherited: Mapping[str, int],
+    local: set[str],
+    parent: str | None,
+    brackets: bool,
+    superscript: bool,
+) -> InlineNode:
     if node.kind != "citation":
-        children = tuple(_retag(child, links, brackets, superscript) for child in node.children)
+        children = tuple(_retag(child, mapping, inherited, local, parent, brackets, superscript) for child in node.children)
         return replace(node, children=children) if children != node.children else node
     keys = split_citation_keys(node.attr("keys"))
-    if any(key not in links for key in keys):
+    payload = [_citation_link(node, key, mapping, inherited, local, parent) for key in keys]
+    if any(item is None for item in payload):
         return node
-    payload = [{"key": key, "label": links[key][0], "href": links[key][1]} for key in keys]
     attrs = dict(node.attrs)
     attrs["cite-links"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     attrs["cite-brackets"] = "true" if brackets else "false"
@@ -75,11 +106,21 @@ def _retag(node: InlineNode, links: Mapping[str, tuple[str, str]], brackets: boo
     return replace(node, attrs=tuple(attrs.items()))
 
 
-def _retag_block(block: BlockNode, links: Mapping[str, tuple[str, str]], brackets: bool, superscript: bool) -> BlockNode:
+def _retag_block(
+    block: BlockNode,
+    mapping: Mapping[str, str | int],
+    inherited: Mapping[str, int],
+    local: set[str],
+    parent: str | None,
+    brackets: bool,
+    superscript: bool,
+) -> BlockNode:
     return replace(
         block,
-        inlines=tuple(_retag(node, links, brackets, superscript) for node in block.inlines),
-        children=tuple(_retag_block(child, links, brackets, superscript) for child in block.children),
+        inlines=tuple(_retag(node, mapping, inherited, local, parent, brackets, superscript) for node in block.inlines),
+        children=tuple(
+            _retag_block(child, mapping, inherited, local, parent, brackets, superscript) for child in block.children
+        ),
     )
 
 
@@ -130,11 +171,7 @@ def apply_html_citations(
     else:
         local_keys = [key for key in used if key not in inherited or mapping[key] != inherited[key]]
     local = set(local_keys)
-    links = {
-        key: (str(mapping[key]), _href(key, local=key in local, parent=parent))
-        for key in mapping
-    }
-    blocks = tuple(_retag_block(block, links, brackets, superscript) for block in document.blocks)
+    blocks = tuple(_retag_block(block, mapping, inherited, local, parent, brackets, superscript) for block in document.blocks)
     if local_keys:
         children = tuple(
             BlockNode(

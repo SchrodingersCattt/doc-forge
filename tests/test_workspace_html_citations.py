@@ -86,6 +86,91 @@ def test_command_inheritance_keeps_mainref_and_s_sequence(tmp_path: Path) -> Non
     assert "Gamma reference." in main.get_element_by_id(shared.get("href").split("#", 1)[1]).text_content()
 
 
+def test_same_key_keeps_mainref_and_local_numbers(tmp_path: Path) -> None:
+    root = tmp_path / "study"
+    root.mkdir()
+    write_registry(root, DataRegistry())
+    write_lock(root, candidate_lock(root, DataRegistry()))
+    (root / "main.md").write_text("# Results\n\nSee \\cite{alpha,beta,smith}.\n", encoding="utf-8")
+    (root / "si.md").write_text(
+        "# Supplement\n\nPrevious work \\mainref{smith}.\n\nAdditional discussion \\cite{smith}.\n",
+        encoding="utf-8",
+    )
+    (root / "refs.json").write_text(json.dumps({
+        "alpha": "Alpha reference.",
+        "beta": "Beta reference.",
+        "smith": "Smith reference.",
+    }), encoding="utf-8")
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [
+            {"id": "main", "source": {"format": "markdown", "inputs": ["main.md"]}, "outputs": ["html"]},
+            {
+                "id": "si",
+                "source": {"format": "markdown", "inputs": ["si.md"], "citations_from": "main"},
+                "outputs": ["html"],
+                "depends_on": ["main"],
+            },
+        ],
+        "policy": {"compile": {"backends": {"scientific-html": {
+            "bibliography": "refs.json", "citation_format": "bracketed", "citation_inheritance": "command",
+        }}}, "scientific": {}},
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
+    assert result.success, result.pipeline.report
+    assert [(build.target, build.output_format) for build in result.plan.builds if build.writes_citations] == [
+        ("main", "html"), ("si", "html"),
+    ]
+    si = _page(result.manifest.parent, "si.html")
+    inherited = si.xpath("//p[starts-with(., 'Previous')]")[0]
+    local = si.xpath("//p[starts-with(., 'Additional')]")[0]
+    assert inherited.text_content() == "Previous work [3]."
+    assert local.text_content() == "Additional discussion [S1]."
+    assert inherited.xpath(".//a")[0].get("href").startswith("main.html#")
+    assert local.xpath(".//a")[0].get("href").startswith("#")
+    assert "Smith reference." in si.get_element_by_id(local.xpath(".//a")[0].get("href")[1:]).text_content()
+
+
+def test_html_and_docx_keep_one_citation_producer(tmp_path: Path) -> None:
+    from docx import Document
+
+    root = tmp_path / "study"
+    root.mkdir()
+    write_registry(root, DataRegistry())
+    write_lock(root, candidate_lock(root, DataRegistry()))
+    (root / "main.md").write_text("# Results\n\nSee \\cite{alpha}.\n", encoding="utf-8")
+    (root / "refs.json").write_text(json.dumps({"alpha": "Alpha reference."}), encoding="utf-8")
+    (root / "metadata.md").write_text("# TITLE\n\nSynthetic study\n", encoding="utf-8")
+    Document().save(root / "template.docx")
+    spec = {
+        "schema": "docforge.pipeline.v1",
+        "documents": [{
+            "id": "main",
+            "source": {"format": "markdown", "inputs": ["main.md"]},
+            "outputs": ["docx", "html"],
+        }],
+        "policy": {
+            "compile": {"backends": {
+                "markdown-docx": {
+                    "template": "template.docx", "metadata": "metadata.md", "bibliography": "refs.json",
+                    "citation_format": "bracketed",
+                },
+                "scientific-html": {"bibliography": "refs.json", "citation_format": "bracketed"},
+            }},
+            "scientific": {},
+        },
+    }
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    result = compile_targets(root, load_spec(root), BuildRequest(formats=("docx", "html"), strict=True))
+    assert result.success, result.pipeline.report
+    writers = [build.output_format for build in result.plan.builds if build.writes_citations]
+    assert writers == ["docx"]
+    page = (result.manifest.parent / "main.html").read_text(encoding="utf-8")
+    assert "[1]" in page
+    assert (result.manifest.parent / "main.citations.json").is_file()
+
+
 def test_continue_inheritance_extends_the_main_sequence(tmp_path: Path) -> None:
     root = tmp_path / "study"
     root.mkdir()

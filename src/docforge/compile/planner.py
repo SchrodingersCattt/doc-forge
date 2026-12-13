@@ -327,6 +327,23 @@ def _resolve(
     return resolved, frozenset(companions)
 
 
+def _one_citation_producer(builds: list[PlannedBuild]) -> list[PlannedBuild]:
+    """Keep one producer of ``<target>.citations``.
+
+    Template-backed DOCX already writes that artifact. Scientific HTML uses
+    the same id when it numbers citations itself, so a request that builds
+    both formats leaves the map to DOCX and lets HTML consume it.
+    """
+
+    docx_writers = {item.target for item in builds if item.output_format == "docx" and item.writes_citations}
+    return [
+        replace(item, writes_citations=False)
+        if item.output_format == "html" and item.writes_citations and item.target in docx_writers
+        else item
+        for item in builds
+    ]
+
+
 def _assign_citations(builds: list[PlannedBuild], documents: Mapping[str, DocumentSpec]) -> list[PlannedBuild]:
     """Decide for every build which dependency, if any, hands it citation numbers."""
 
@@ -338,17 +355,22 @@ def _assign_citations(builds: list[PlannedBuild], documents: Mapping[str, Docume
         wanted = item.source.citations_from
         where = f"target {item.target!r} ({item.output_format})"
         chosen: str | None = None
+        docx_owns_map = any(
+            other.target == item.target and other.output_format == "docx" and other.writes_citations
+            for other in builds
+        )
         if wanted is not None:
             if wanted not in dependencies:
                 raise PlanningError(f"{where}: citations_from names {wanted!r}, which is not in its depends_on")
-            if not item.writes_citations:
+            if not item.writes_citations and not docx_owns_map:
                 raise PlanningError(
                     f"{where}: citations_from is set, but backend {item.backend!r} with this configuration "
                     "does not reuse citation numbers"
                 )
-            if wanted not in candidates:
+            if item.writes_citations and wanted not in candidates:
                 raise PlanningError(f"{where}: citations_from names {wanted!r}, whose build writes no citation map")
-            chosen = wanted
+            if item.writes_citations:
+                chosen = wanted
         elif item.writes_citations and len(candidates) > 1:
             raise PlanningError(
                 f"{where} depends on several targets that write a citation map ({', '.join(candidates)}); "
@@ -521,7 +543,7 @@ def plan_build(
         )
     if not builds:
         raise PlanningError("the request selects no build: no selected target declares a requested output format")
-    builds = _assign_citations(builds, documents)
+    builds = _assign_citations(_one_citation_producer(builds), documents)
     unique = {(pin.role, pin.id): pin for item in builds for pin in item.pins}
     spec_pins = (spec_pin, spec_origin.pin(root)) if spec_origin else (spec_pin,)
     scientific = None

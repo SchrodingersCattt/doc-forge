@@ -145,7 +145,9 @@ layout area. Larger figures are scaled proportionally to fit. PDF reads that
 staged DOCX and reports its verified page count. Request DOCX and PDF together.
 An HTML release with numbered citations reads the citation map and resolved
 style from its template-backed Markdown DOCX build when that build is in the
-same request. An HTML-only request can number citations without Word: set
+same request. That DOCX build is the only producer of `<target>.citations`;
+the HTML build consumes it and does not write a second map. An HTML-only
+request can number citations without Word: set
 `scientific-html.bibliography` and, for the title and byline,
 `scientific-html.metadata`. Those fields are not copied into the body. The
 shared plan groups adjacent citation commands, sorts their labels and collapses
@@ -154,7 +156,7 @@ entry in this document, or in the companion document when the entry is not
 repeated locally. `citation_inheritance` `command` is the historical rule: in
 a supplement with a citation base, `\mainref` uses inherited numbers where
 available, and `\cite` and `\citep` use the supplement's local `S` numbers,
-including for keys also cited in the main text. `continue` gives ordinary
+including when the same key is written with both commands. `continue` gives ordinary
 supplement citations the main-text number and continues that sequence for
 keys the main text did not use. A missing key is an error in strict mode and
 a diagnostic in a draft; a failed strict release leaves the previous

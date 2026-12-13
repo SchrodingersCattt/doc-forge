@@ -23,8 +23,10 @@ An HTML-only scientific build can number citations from `scientific-html.bibliog
 without a Word template or a DOCX stage. `citation_inheritance` `command` keeps
 `\mainref` on the companion numbers and an `S` sequence for `\cite` and `\citep`.
 `continue` reuses the companion number for ordinary citations and extends that
-sequence for keys that are new in the supplement. Requesting DOCX in the same
-build still takes the citation map from the template-backed Word render.
+sequence for keys that are new in the supplement. The same key may use
+`\mainref` and `\cite` together: each command keeps its own number. Requesting
+DOCX in the same build still takes the citation map from the template-backed
+Word render, and that render is the only producer of `<target>.citations`.
 
 ## Adopt scientific compilation incrementally
 
