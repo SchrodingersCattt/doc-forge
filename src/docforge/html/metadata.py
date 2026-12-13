@@ -144,6 +144,15 @@ def _check_entry(section: str, key: str, entry: Any) -> None:
                 ResourceRef.parse(ref_text)
             except ValueError as error:
                 raise ValueError(f"inspection {section} entry {key!r} upstream[{index}] is not a resource reference") from error
+    if "gaps" in entry:
+        gaps = entry["gaps"]
+        if not isinstance(gaps, list):
+            raise ValueError(f"inspection {section} entry {key!r} gaps must be an array of status records")
+        for index, item in enumerate(gaps):
+            if not isinstance(item, dict) or set(item) - {"state", "evidence"}:
+                raise ValueError(f"inspection {section} entry {key!r} gaps[{index}] may only record state and evidence")
+            if item.get("state") not in STATES:
+                raise ValueError(f"inspection {section} entry {key!r} gaps[{index}] has an unknown state")
 
 
 # A machine path inside a longer string: a drive path, a UNC share, a home

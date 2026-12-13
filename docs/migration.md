@@ -45,6 +45,15 @@ strict build and is marked in a draft; it is not a current inspection handle.
 The formula glyphs stay as authored. A validated slice is current only when
 the MathML renders an inspection handle for it.
 
+Scientific HTML inspection follows receipt inputs that the target's
+`public_evidence` permits. An input that is not granted is `unavailable`.
+An input that is not in the registry is `unknown`. Neither status keeps the
+identifier. Receipt parameters and limitations stay off the page. The walk
+stops at 24 nodes or depth 8 and then sets `lineage_limited`; the inspector
+says the chain may be incomplete. A draft names a missing required
+occurrence. Strict mode still refuses a stale lock and does not replace the
+previous release.
+
 ## Adopt scientific compilation incrementally
 
 | Existing operation | Scientific workspace equivalent |

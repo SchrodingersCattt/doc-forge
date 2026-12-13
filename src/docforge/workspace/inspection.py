@@ -67,7 +67,7 @@ def public_inspection(
             cleaned.update((field, entry[field]) for field in ("value", "record", "keys") if field in entry)
         resources[key] = cleaned
 
-    return {
+    public = {
         "resources": resources,
         "occurrences": {
             key: {**redact(entry), **({"display": entry["display"]} if "display" in entry else {})}
@@ -77,3 +77,6 @@ def public_inspection(
         "relations": {key: redact(entry) for key, entry in metadata.get("relations", {}).items()
                       if permits(key) and visible(entry)},
     }
+    if metadata.get("lineage_limited") is True:
+        public["lineage_limited"] = True
+    return public

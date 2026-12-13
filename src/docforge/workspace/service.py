@@ -21,10 +21,11 @@ from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lo
 from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
-from ..semantic import BlockNode, SemanticDocument
+from ..semantic import BlockNode, SemanticDocument, text_node
 from .audit import MAPPING_MISMATCH, _workspace_audit
 from .inputs import FilePin, WorkspaceInputs, registry_paths, verify_files
 from .inspection import public_inspection
+from .lineage import expand_lineage
 from .markdown_sources import join_markdown_sources
 from .policy import ScientificPolicy, TargetPolicy
 
@@ -721,6 +722,10 @@ def prepare_workspace(
         diagnostics.extend(findings)
     if settings.arguments:
         diagnostics.extend(_arguments(inputs, projections, settings.arguments, resolver, strict, settings))
+    for id, projection in projections.items():
+        policy = settings.targets.get(id, TargetPolicy())
+        if isinstance(projection.inspection, dict):
+            expand_lineage(projection.inspection, resolver, policy.permits)
     projections = {
         id: _public_projection(
             projection, settings.targets.get(id, TargetPolicy()), markdown=chosen[id].source.format == "markdown",
@@ -759,6 +764,18 @@ def prepare_workspace(
         citation_records[item.target] = record
         projections[item.target] = replace(projections[item.target], document=document, citation_record=record)
         diagnostics.extend(findings)
+    for id, projection in list(projections.items()):
+        messages = [
+            item.message for item in diagnostics
+            if item.code == "binding.required" and str(item.details.get("occurrence", "")).startswith(f"occurrence:{id}/")
+        ]
+        if not messages:
+            continue
+        note = BlockNode(
+            f"{id}-required-gaps", "paragraph",
+            inlines=(text_node("Missing required scientific data: " + " ".join(messages)),),
+        )
+        projections[id] = replace(projection, document=replace(projection.document, blocks=(*projection.document.blocks, note)))
     enforce_audit = strict or request.publish
     audit_data = DataResolver(root, inputs.registry, lock) if enforce_audit and not strict else resolver
     audit, findings = _audit(inputs, settings, audit_data, enforce_audit)

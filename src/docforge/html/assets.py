@@ -103,7 +103,7 @@ INSPECTOR_JS = """\
     state: "State recorded here"
   };
   var ORDER = Object.keys(LABELS);
-  var SKIP = { upstream: true };
+  var SKIP = { upstream: true, gaps: true };
   var opener = null;
   var selected = null;
 
@@ -176,14 +176,21 @@ INSPECTOR_JS = """\
   }
   function describe(title, entry) {
     block(title, fields(entry, 0));
-    if (Array.isArray(entry.upstream)) {
+    var upstreamItems = Array.isArray(entry.upstream) ? entry.upstream.slice() : [];
+    if (Array.isArray(entry.gaps)) { upstreamItems = upstreamItems.concat(entry.gaps); }
+    if (Array.isArray(entry.upstream) || Array.isArray(entry.gaps)) {
       var list = make("ul");
-      entry.upstream.forEach(function (item) {
+      upstreamItems.forEach(function (item) {
         var line = list.appendChild(make("li"));
         if (typeof item === "string" && knownEntry(item)) { line.appendChild(refButton(item)); }
-        else { line.appendChild(make("span", String(item) + " (no metadata in this page)")); }
+        else if (typeof item === "string") { line.appendChild(make("span", item + " (no metadata in this page)")); }
+        else if (isObject(item)) {
+          var state = typeof item.state === "string" && own(STATES, item.state) ? item.state : "unknown";
+          var evidence = typeof item.evidence === "string" ? item.evidence : "";
+          line.appendChild(make("span", STATES[state] + (evidence ? " (" + evidence + ")" : "")));
+        } else { line.appendChild(make("span", "unavailable")); }
       });
-      block("Upstream", entry.upstream.length ? list : make("p", "(none recorded)"));
+      block("Upstream", upstreamItems.length ? list : make("p", "(none recorded)"));
     }
   }
   function select(element) {
@@ -205,6 +212,9 @@ INSPECTOR_JS = """\
       ? states.find(function (state) { return state !== "current"; }) || "current"
       : "unknown";
     clear(body);
+    if (meta.lineage_limited === true) {
+      body.appendChild(make("p", "Lineage truncated: the walk stopped at its node or depth limit, so upstream evidence may be incomplete."));
+    }
     select(element);
     heading.textContent = withoutVersion(ref);
     var summary = make("dl");
