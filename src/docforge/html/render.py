@@ -115,7 +115,11 @@ def html_capabilities() -> CapabilityReport:
             "the inspector panel needs JavaScript in the viewer; text, state markers and metadata do not",
         ),
         Capability("pagination", "unsupported", "one continuous page: no page breaks, page numbers or running heads"),
-        Capability("math.typesetting", "degraded", "TeX source is shown as text; no math renderer is bundled or loaded"),
+        Capability(
+            "math.typesetting", "degraded",
+            "KaTeX MathML is written at build time; TeX it cannot parse stays visible as source "
+            "with a diagnostic; the page loads no math script",
+        ),
         Capability(
             "crossref.numbering", "unsupported",
             "a cross-reference links to its label and shows the label key; no numbers are generated",
@@ -724,10 +728,15 @@ class _DocumentRenderer:
         return element
 
     def math(self, block: BlockNode) -> Element:
-        self.page.exercised.add("math.typesetting")
         tex = block.attr("tex") or _plain(block.inlines)
-        attrs = self.base_attrs(block, **{"class": "df-math df-math-display", "role": "math", "aria-label": "TeX source" if is_path_text(tex) else tex})
-        element = el("div", attrs, tex)
+        attrs = self.base_attrs(
+            block, **{
+                "class": "df-math df-math-display", "role": "math",
+                "aria-label": "TeX source" if is_path_text(tex) else tex, "data-tex": None if is_path_text(tex) else tex,
+            },
+        )
+        element = el("div", attrs)
+        element.append(*self._math_content(tex, True, block.attr("math-bindings"), f"block {block.id}"))
         self._stray_children(block, element)
         return element
 
@@ -832,9 +841,15 @@ class _DocumentRenderer:
         if kind == "break":
             return el("br")
         if kind == "math":
-            self.page.exercised.add("math.typesetting")
             css = "df-math df-math-display" if node.attr("display") == "true" else "df-math"
-            return el("span", {"class": css, "role": "math", "aria-label": "TeX source" if is_path_text(node.text) else node.text}, node.text)
+            element = el("span", {
+                "class": css, "role": "math",
+                "aria-label": "TeX source" if is_path_text(node.text) else node.text,
+                "data-tex": None if is_path_text(node.text) else node.text,
+            })
+            return element.append(*self._math_content(
+                node.text, node.attr("display") == "true", node.attr("math-bindings"), f"block {block.id}",
+            ))
         if kind == "span":
             label = node.attr("label")
             if label:
@@ -888,6 +903,64 @@ class _DocumentRenderer:
             return self._container("span", {"class": "df-unsafe-link"}, node, block, in_link)
         external = decision.scheme in {"http", "https"}
         return self._container("a", {"href": decision.url, "rel": "noopener noreferrer" if external else None}, node, block, True)
+
+    def _math_content(self, tex: str, display: bool, encoded: str, where: str) -> list[Element | str]:
+        from .typeset import bind_math_spans, clear_typeset_markers, typeset_math
+
+        rendered = typeset_math(tex, display=display)
+        spans = []
+        if encoded:
+            try:
+                loaded = json.loads(encoded)
+            except json.JSONDecodeError:
+                loaded = []
+            if isinstance(loaded, list):
+                spans = [item for item in loaded if isinstance(item, dict)]
+        mismatched = [item for item in spans if item.get("mismatch") == "true"]
+        spans = [item for item in spans if item.get("mismatch") != "true"]
+        notes = [
+            el("span", {"class": "df-math-note"}, "Formula span does not match the formatted evidence.")
+        ] if mismatched else []
+        if rendered is None:
+            self.page.exercised.add("math.typesetting")
+            from .typeset import renderer_identity
+
+            if not renderer_identity()["available"] and not any(
+                item.code == "html.math_renderer_missing" for item in self.page.diagnostics
+            ):
+                self.page.add(
+                    "warning", "html.math_renderer_missing",
+                    "Node is not available, so formulas are shown as their TeX source",
+                )
+            self.page.add(
+                "warning", "html.math_unsupported",
+                f"{where}: this formula could not be typeset offline and is shown as source",
+            )
+            if spans:
+                self.page.add(
+                    "error", "html.math_span",
+                    f"{where}: a validated formula span has no inspection handle because the formula was not typeset",
+                )
+            return [tex, el("span", {"class": "df-math-note"}, "Unsupported formula shown as source."), *notes]
+        if spans:
+            missing = bind_math_spans(rendered, tex.strip(), spans)
+            for span in missing:
+                self.page.add(
+                    "error", "html.math_span",
+                    f"{where}: bound formula text {span.get('span', '')!r} was not rendered as an inspection handle",
+                )
+            for element in rendered.iter():
+                token = element.attrs.get("data-bind")
+                if token is None or not token.isdigit():
+                    continue
+                span = spans[int(token)]
+                self.page.apply_handle(
+                    element, str(span.get("ref", "")), str(span.get("occurrence", "")), str(span.get("state", "")),
+                    where=where, button=True, label=str(span.get("span", "")),
+                )
+        clear_typeset_markers(rendered)
+        rendered.attrs.pop("xmlns", None)
+        return [rendered, *notes]
 
     def _linked_citations(self, nodes: Sequence[InlineNode], block: BlockNode, in_link: bool) -> Element:
         from ..markdown.citations import format_citation_labels
