@@ -25,6 +25,7 @@ from ..semantic import BlockNode, SemanticDocument
 from .audit import MAPPING_MISMATCH, _workspace_audit
 from .inputs import FilePin, WorkspaceInputs, registry_paths, verify_files
 from .inspection import public_inspection
+from .markdown_sources import join_markdown_sources
 from .policy import ScientificPolicy, TargetPolicy
 
 if TYPE_CHECKING:
@@ -89,6 +90,7 @@ class DocumentProjection:
     usage: tuple[Mapping[str, Any], ...]
     citation_format: str = "bracket"
     canonical_revision: str | None = None
+    source_identity: tuple[tuple[str, str], ...] = ()
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -105,6 +107,8 @@ class DocumentProjection:
             "fragments": {key: digest_bytes(value.encode("utf-8") if isinstance(value, str) else value)
                           for key, value in self.fragments.items()},
             "inspection": self.inspection, "usage": list(self.usage), "citation_format": self.citation_format,
+            **({"source_identity": [{"path": path, "sha256": digest} for path, digest in self.source_identity]}
+               if self.source_identity else {}),
         })
 
 
@@ -188,6 +192,8 @@ class WorkspacePlan:
                          "capabilities": figure.capabilities} for figure in projection.figures],
             "usage": list(projection.usage),
             "audit": dict(self.audit),
+            **({"sources": [{"path": path, "sha256": digest} for path, digest in projection.source_identity]}
+               if projection.source_identity else {}),
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -305,8 +311,10 @@ def _annotate_figures(
 
 def _source(build: PlannedBuild) -> str:
     if build.source.format == "markdown":
-        if len(build.source.inputs) != 1:
-            raise ValueError(f"scientific target {build.target!r} needs one canonical Markdown source")
+        if not build.source.inputs:
+            raise ValueError(f"scientific target {build.target!r} needs a Markdown source")
+        # Several author files share this path as the staged projection. Their
+        # own paths and digests stay on the projection identity.
         return build.source.inputs[0]
     if isinstance(build.config.value, TexDocxConfig) and build.config.value.target == "si":
         raise ValueError(f"scientific TeX target {build.target!r} must name its own primary file as source.main")
@@ -447,6 +455,7 @@ def _prepare_document(
     declared_paths = {}
     tex_revision = canonical_revision = None
     source_location = None
+    source_identity: tuple[tuple[str, str], ...] = ()
     include_findings = ()
     with materialized_inputs(inputs.root, build.pins) as scratch:
         for asset in staged:
@@ -458,6 +467,12 @@ def _prepare_document(
             tex_revision, canonical_revision, include_findings, source_location = _stage_tex_includes(
                 inputs, build.target, source, staged_source, draft=draft,
             )
+        elif build.source.format == "markdown" and len(build.source.inputs) > 1:
+            joined = join_markdown_sources(scratch, build.target, build.source.inputs)
+            staged_source.write_text(joined.text, encoding="utf-8")
+            tex_revision = joined.revision
+            source_location = joined.locate
+            source_identity = joined.identity
         result = read_bound_source(
             staged_source, document_id=build.target,
             resolver=_StagedSourceResolver(scratch, resolver), strict=resolver.mode == "pinned", required=policy.required,
@@ -509,7 +524,8 @@ def _prepare_document(
     return (
         DocumentProjection(build.target, source, result.resolved_source, result.source_revision, document,
                            tuple(staged), fragments, metadata, used, usage,
-                           getattr(build.config.value, "citation_format", "bracket"), canonical_revision),
+                           getattr(build.config.value, "citation_format", "bracket"), canonical_revision,
+                           source_identity=source_identity),
         findings,
     )
 

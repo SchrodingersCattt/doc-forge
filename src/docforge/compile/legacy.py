@@ -79,7 +79,13 @@ def build_markdown_docx(context: BuildContext) -> BackendResult:
     from ..adapters.legacy import run_md2docx
 
     config: MarkdownDocxConfig = context.config
-    namespace = config.to_namespace(context.source.inputs, context.output, root=context.workspace)
+    inputs = context.source.inputs
+    if context.projection is not None and len(inputs) > 1:
+        # The scientific projection has already joined the ordered sources and
+        # rewritten image paths. Rendering every author file again would
+        # duplicate that projection.
+        inputs = (context.projection.source,)
+    namespace = config.to_namespace(inputs, context.output, root=context.workspace)
     if context.projection is not None:
         namespace._figure_sizes = context.projection.figure_sizes(context.workspace)
         namespace._clean_core_comments = True
