@@ -138,11 +138,60 @@ def normalize_typography(value: str) -> str:
     return _merge_adjacent_parentheticals(value)
 
 
-def clean_markdown(text: str, strip_comments: bool) -> str:
+def _sub_mapped(text: str, origins: list[int], pattern: re.Pattern[str], repl) -> tuple[str, list[int]]:
+    """Replace matches and keep each surviving character's index in the original text."""
+
+    pieces: list[str] = []
+    mapped: list[int] = []
+    cursor = 0
+    for match in pattern.finditer(text):
+        pieces.append(text[cursor:match.start()])
+        mapped.extend(origins[cursor:match.start()])
+        replaced = repl(match) if callable(repl) else repl
+        anchor = origins[match.start()] if match.start() < len(origins) else 0
+        pieces.append(replaced)
+        mapped.extend([anchor] * len(replaced))
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    mapped.extend(origins[cursor:])
+    return "".join(pieces), mapped
+
+
+def _normalize_typography_mapped(text: str, origins: list[int]) -> tuple[str, list[int]]:
+    text, origins = _sub_mapped(text, origins, EN_DASH_ENTITY_RE, lambda _match: "\u2013")
+    mapped_chars = ["\u2013" if char == "\u2014" else char for char in text]
+    text = "".join(mapped_chars)
+    text, origins = _sub_mapped(
+        text, origins, BOND_HYPHEN_RE, lambda match: f"{match.group(1)}\u2013{match.group(2)}",
+    )
+    while True:
+        updated, updated_origins = _sub_mapped(
+            text, origins, _ADJACENT_PARENTHETICAL_RE, lambda match: f"({match.group(1)}, {match.group(2)})",
+        )
+        if updated == text:
+            return text, origins
+        text, origins = updated, updated_origins
+
+
+def clean_markdown_mapped(text: str, strip_comments: bool) -> tuple[str, list[int]]:
+    """Return ``clean_markdown`` text and each cleaned character's original index.
+
+    Comment removal and newline normalization change line numbers. Callers that
+    rewrite the author file use this map instead of a line number in the
+    cleaned text.
+    """
+
+    origins = list(range(len(text)))
     if strip_comments:
-        text = COMMENT_RE.sub("", text)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return normalize_typography(text)
+        text, origins = _sub_mapped(text, origins, COMMENT_RE, "")
+    text, origins = _sub_mapped(text, origins, re.compile(r"\r\n"), "\n")
+    text, origins = _sub_mapped(text, origins, re.compile(r"\r"), "\n")
+    return _normalize_typography_mapped(text, origins)
+
+
+def clean_markdown(text: str, strip_comments: bool) -> str:
+    text, _origins = clean_markdown_mapped(text, strip_comments)
+    return text
 
 
 def split_table_row(line: str) -> tuple[str, ...]:
@@ -413,8 +462,13 @@ def parse_markdown(
         raise ValueError("table_notes must be one of: legacy, explicit")
     if table_note_diagnostics not in TABLE_NOTE_DIAGNOSTIC_POLICIES:
         raise ValueError("table_note_diagnostics must be one of: warn, error, ignore")
-    text = clean_markdown(path.read_text(encoding="utf-8-sig"), strip_comments)
+    original = path.read_text(encoding="utf-8-sig")
+    text, origins = clean_markdown_mapped(original, strip_comments)
     lines = text.splitlines()
+    line_starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            line_starts.append(index + 1)
     blocks: list[Block] = []
     paragraph_lines: list[str] = []
     # Association window: a table opens it; consecutive notes keep it open;
@@ -500,9 +554,21 @@ def parse_markdown(
                     key, value = (piece.strip() for piece in part.split("=", 1))
                     options.append((key.lower(), value.lower()))
                 raw_caption = " | ".join(kept)
-            emit(
-                Block("image", text=raw_caption, path=str(image_path), options=tuple(options))
+            marker = "](" + image.group("path") + ")"
+            lead = len(line) - len(line.lstrip())
+            local = stripped.find(marker)
+            source_span = None
+            if local >= 0 and i < len(line_starts):
+                cleaned_at = line_starts[i] + lead + local
+                last = cleaned_at + len(marker) - 1
+                if 0 <= cleaned_at <= last < len(origins):
+                    start, end = origins[cleaned_at], origins[last] + 1
+                    if original[start:end] == marker:
+                        source_span = (start, end)
+            image_block = Block(
+                "image", text=raw_caption, path=str(image_path), options=tuple(options), source_span=source_span,
             )
+            emit(image_block)
             i += 1
             continue
         if stripped.startswith("```"):
