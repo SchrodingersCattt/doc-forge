@@ -37,7 +37,7 @@
     };
     const [xl,xh]=span("x"),[yl,yh]=span("y");
     const X=x=>86+500*(x-xl)/(xh-xl), Y=y=>268-242*(y-yl)/(yh-yl);
-    const plot = svg(box,"svg",{viewBox:"0 0 610 338",class:"wb-plot","aria-label":p.title,role:"group"});
+    const plot = svg(box,"svg",{viewBox:"-46 0 685 338",class:"wb-plot","aria-label":p.title,role:"group"});
     const text=(x,y,label,attrs={})=>svg(plot,"text",{x,y,"text-anchor":"middle",...attrs},label);
     for (let i=0;i<=4;i++) {
       const x=86+125*i,y=268-60.5*i;
@@ -47,7 +47,7 @@
     }
     svg(plot,"path",{d:"M86 26V268H586",stroke:"#627383",fill:"none"});
     text(336,323,p.xLabel);
-    text(0,0,p.yLabel,{transform:"translate(17 147) rotate(-90)"});
+    text(0,0,p.yLabel,{transform:"translate(-23 147) rotate(-90)"});
     const legend=box.appendChild(el("div",null,"wb-legend"));
     const hover=box.appendChild(el("output","Choose a point · arrow keys move along a series","wb-tip"));
     const dx=500/new Set(points.map(d=>d.x)).size,dy=242/new Set(points.map(d=>d.y)).size;
@@ -95,7 +95,8 @@
   function mount(box,figure,p) {
     const select=(selector,resource=p.resource,label=p.title,record=null)=>
       box.dispatchEvent(new CustomEvent("resource.select",{bubbles:true,detail:{
-        type:"resource.select",figure,panel:p.id,resource,selector,label,record,origin:p.ref
+        type:"resource.select",figure,panel:p.id,resource,selector,label,record,origin:p.ref,
+        axes:[p.xLabel,p.yLabel,p.zLabel].filter(Boolean)
       }}));
     const head=box.appendChild(el("div",null,"wb-head"));
     control(head,"("+p.id+")  "+p.title,()=>select(p.selector,p.ref));

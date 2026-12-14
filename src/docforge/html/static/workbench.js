@@ -48,12 +48,16 @@
       const point=d.record;
       graph.nodes[key]={kind:"occurrence",title:d.label,
         value:point ? [point.x,point.y,point.z].filter(x=>x!=null).map(x=>Number(x.toPrecision(7))).join(" · ") : undefined,
-        summary:graph.nodes[d.origin].title+" · "+(Array.isArray(d.selector)?d.selector.length+" contributing records":d.selector),
+        unit:point?.unit,
+        summary:[graph.nodes[d.origin].title,d.axes?.join(" / "),Array.isArray(d.selector)?d.selector.length+" contributing records":
+          point?.element ? "Site "+point.index : null].filter(Boolean).join(" · "),
         verification:d, status:graph.nodes[source].status,
         preview:point ? [["x","y",...(point.z==null?[]:["z"])],[point.x,point.y,...(point.z==null?[]:[point.z])]] : undefined};
       inspector.up.set(key,new Set([source]));
     }
     display(key);
+    const rect=active.getBoundingClientRect();
+    if (rect.bottom<80 || rect.top>window.innerHeight-30) active.scrollIntoView({block:"center"});
   });
   function choose(e) {
     const target=e.target.closest("[data-evidence]");

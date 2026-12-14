@@ -5,6 +5,15 @@
   function mount(container, payload, select) {
     let viewer = null, disposed = false, observer, camera = payload.camera;
     const graph = document.createElement("div");
+    // Plotly can emit a click at the end of a camera drag.
+    let down, dragged = false;
+    graph.addEventListener("pointerdown", e => {
+      down = [e.clientX,e.clientY];
+      dragged = false;
+    }, true);
+    graph.addEventListener("pointermove", e => {
+      if (down && e.buttons && Math.hypot(e.clientX-down[0], e.clientY-down[1]) > 4) dragged = true;
+    }, true);
     graph.id = "df-mattervis-" + (++sequence);
     graph.className = "df-mattervis";
     graph.style.cssText = "width:100%; height:100%";
@@ -26,7 +35,7 @@
       viewer = window.MatterVis.mount(graph, payload);
       const current = viewer;
       current.onSelect(point => {
-        if (point.sourceIndex === null || current !== viewer) return;
+        if (dragged || point.sourceIndex === null || current !== viewer) return;
         const sites = payload.figure.data[point.trace];
         const i = point.point;
         if (!sites || sites.customdata?.[i]?.[7] !== point.sourceIndex) return;
