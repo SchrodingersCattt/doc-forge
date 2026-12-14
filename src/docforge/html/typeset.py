@@ -176,10 +176,12 @@ def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> lis
 
     A minus sign and the digits KaTeX writes next to it may form that scalar.
     Text is not concatenated across a fraction, script, root, table, or
-    phantom, and a hidden token is not a handle.
+    phantom, and a hidden token is not a handle. A second span that overlaps
+    a span already bound, such as ``1.25`` inside ``-1.25``, is left unbound.
     """
 
     missing = []
+    claimed: set[int] = set()
     pending = sorted(
         (span for span in spans if span.get("span")),
         key=lambda span: len(span.get("span", "")),
@@ -197,9 +199,24 @@ def bind_math_spans(math: Element, tex: str, spans: list[dict[str, str]]) -> lis
             continue
         parent, start, end = found
         elements = _element_children(parent)
+        covered: set[int] = set()
+        for element in elements[start:end]:
+            covered |= _subtree_ids(element)
+        if id(parent) in claimed or covered & claimed:
+            missing.append(span)
+            continue
         node = elements[start] if end == start + 1 else _wrap(parent, elements[start:end])
         node.attrs["data-bind"] = str(spans.index(span))
+        claimed |= _subtree_ids(node)
     return missing
+
+
+def _subtree_ids(node: Element) -> set[int]:
+    found = {id(node)}
+    for child in node.children:
+        if isinstance(child, Element):
+            found |= _subtree_ids(child)
+    return found
 
 
 def _match_scalar(node: Element, target: str) -> tuple[Element, int, int] | None:

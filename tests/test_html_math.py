@@ -126,6 +126,30 @@ def test_fraction_and_phantom_are_not_a_flattened_scalar() -> None:
     assert bind_math_spans(number, "-1.25", [{"span": "-1.25"}]) == []
 
 
+def test_overlapping_spans_do_not_nest_handles() -> None:
+    from docforge.html.typeset import bind_math_spans
+
+    math = typeset_math("-1.25")
+    assert math is not None
+    spans = [{"span": "-1.25"}, {"span": "1.25"}]
+    missing = bind_math_spans(math, "-1.25", spans)
+    assert [item["span"] for item in missing] == ["1.25"]
+    bound = [element for element in math.iter() if "data-bind" in element.attrs]
+    assert len(bound) == 1
+    assert bound[0].text_content().replace("\u2212", "-") == "-1.25"
+
+    def nests(node, inside: bool = False) -> bool:
+        here = "data-bind" in node.attrs
+        if here and inside:
+            return True
+        return any(nests(child, inside or here) for child in node.children if isinstance(child, type(node)))
+
+    assert not nests(math)
+    pair = typeset_math(r"-1.25 \pm 0.03")
+    assert pair is not None
+    assert bind_math_spans(pair, r"-1.25 \pm 0.03", [{"span": "-1.25"}, {"span": "0.03"}]) == []
+
+
 def test_fraction_span_is_not_a_current_handle(tmp_path: Path) -> None:
     root = tmp_path / "study"
     root.mkdir()
