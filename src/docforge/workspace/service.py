@@ -91,6 +91,7 @@ class DocumentProjection:
     citation_format: str = "bracket"
     canonical_revision: str | None = None
     source_identity: tuple[tuple[str, str], ...] = ()
+    citation_record: Mapping[str, Any] | None = None
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -153,7 +154,9 @@ class WorkspacePlan:
                         **stage.parameters, "pdf_renderer": self.toolchain["pdf_renderers"][target],
                     })
                 elif any(ref.kind == "citation" for ref in self.targets[target].document.references):
-                    if docx is not None and docx.writes_citations:
+                    if self.targets[target].citation_record is not None:
+                        consumed = ""
+                    elif docx is not None and docx.writes_citations:
                         consumed = docx.citations_artifact_id
                     elif not self.draft:
                         raise ValueError(f"scientific HTML citations for {target!r} need a template-backed Markdown DOCX in this request")
@@ -724,6 +727,38 @@ def prepare_workspace(
         )
         for id, projection in projections.items()
     }
+    docx_citation_owners = {
+        item.target for item in builds if item.output_format == "docx" and item.writes_citations
+    }
+    citation_records: dict[str, Mapping[str, Any]] = {}
+    from .backends import HtmlConfig
+    from .citations import apply_html_citations
+
+    for item in builds:
+        if item.output_format != "html" or item.target in docx_citation_owners or item.target not in projections:
+            continue
+        config = item.config.value
+        if not isinstance(config, HtmlConfig) or config.bibliography is None:
+            continue
+        parent = item.citations_from
+        base = None
+        if parent:
+            parent_record = citation_records.get(parent)
+            if parent_record is None:
+                raise ValueError(
+                    f"scientific target {item.target!r}: citation base {parent!r} has no HTML citation map"
+                )
+            base = {key: value for key, value in parent_record["citation_map"].items() if isinstance(value, int)}
+        document, record, findings = apply_html_citations(
+            projections[item.target].document, root=root, target=item.target, bibliography=str(config.bibliography),
+            base=base, parent=parent, numbering=config.citation_numbering, inheritance=config.citation_inheritance,
+            scope=config.bibliography_scope, citation_format=config.citation_format,
+            profile=config.bibliography_profile, strict=strict, title=config.title,
+            metadata=None if config.metadata is None else str(config.metadata),
+        )
+        citation_records[item.target] = record
+        projections[item.target] = replace(projections[item.target], document=document, citation_record=record)
+        diagnostics.extend(findings)
     enforce_audit = strict or request.publish
     audit_data = DataResolver(root, inputs.registry, lock) if enforce_audit and not strict else resolver
     audit, findings = _audit(inputs, settings, audit_data, enforce_audit)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 
 from .formatters import format_entry
@@ -124,4 +124,72 @@ class CitationResolver:
             for key in self.order
             if key in self._key2num and key in self.entries
         ]
+
+
+def plan_citation_keys(
+    cited: Sequence[tuple[str, bool]],
+    bibliography: Mapping[str, BibliographyEntry | Mapping[str, Any] | str],
+    base: Mapping[str, int] | None,
+    *,
+    numbering: NumberingPolicy = "first-citation",
+    inheritance: Literal["command", "continue"] = "command",
+) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
+    """Number citation keys the way template assembly and ``tex2docx`` do.
+
+    ``cited`` is ``(key, inherited)`` in source order. ``inherited`` is true
+    for ``\\\\mainref``. In ``command`` mode that flag keeps the base number
+    and every other citation gets the document's own number, with an ``S``
+    prefix when a base is present. In ``continue`` mode a key that is in the
+    base keeps that number for every command, and a key that is not continues
+    after the highest base number.
+
+    Returns ``(used, mapping, inherited)``. ``mapping`` is the number stored
+    for each key. ``inherited`` is the base numbers actually used.
+    """
+
+    if inheritance not in {"command", "continue"}:
+        raise ValueError("citation inheritance must be command or continue")
+    if numbering not in {"first-citation", "source-order"}:
+        raise ValueError("citation numbering must be first-citation or source-order")
+    entries = {
+        key: value if isinstance(value, BibliographyEntry) else BibliographyEntry.from_mapping(key, value)
+        for key, value in bibliography.items()
+    }
+    resolver = CitationResolver(entries, numbering=numbering, strict=True)
+    resolver.validate(key for key, _inherited in cited)
+    base_numbers = {key: value for key, value in dict(base or {}).items() if isinstance(value, int) and value >= 1}
+    if inheritance == "continue" and base_numbers:
+        seen: list[str] = []
+        fresh: list[str] = []
+        known: set[str] = set()
+        for key, _inherited in cited:
+            if key in known:
+                continue
+            known.add(key)
+            seen.append(key)
+            if key not in base_numbers:
+                fresh.append(key)
+        if numbering == "source-order":
+            rank = {key: index for index, key in enumerate(entries)}
+            fresh.sort(key=lambda key: rank[key])
+        start = max(base_numbers.values()) + 1
+        mapping: dict[str, str | int] = {key: base_numbers[key] for key in seen if key in base_numbers}
+        mapping.update({key: start + offset for offset, key in enumerate(fresh)})
+        inherited = {key: base_numbers[key] for key in mapping if key in base_numbers}
+        used = tuple(key for key in seen if key in base_numbers) + tuple(fresh)
+        return used, mapping, inherited
+    inherited: dict[str, int] = {}
+    local: list[str] = []
+    for key, from_main in cited:
+        if from_main and base_numbers and key in base_numbers:
+            inherited.setdefault(key, base_numbers[key])
+        else:
+            local.append(key)
+    local_used, local_mapping = resolver.plan(
+        local, inherited_numbers={}, local_prefix="S" if base_numbers else "", numbering=numbering,
+    )
+    inherited_only = tuple(key for key in inherited if key not in local_mapping)
+    mapping = {key: inherited[key] for key in inherited_only}
+    mapping.update(local_mapping)
+    return inherited_only + local_used, mapping, inherited
 
