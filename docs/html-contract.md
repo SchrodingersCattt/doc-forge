@@ -404,7 +404,9 @@ These may change without a new contract version:
 
 Selecting a handle opens its readable label, displayed value or plot record,
 freshness, and a linked tree of available upstream evidence. The initial
-tree is bounded; select a node to inspect more. Unknown or unavailable links
+tree is bounded; open the folded continuation for more siblings or select a node
+to inspect more. Digest-bearing technical values are available in details, not the
+default summary. Unknown or unavailable links
 are shown as such, without naming omitted nodes. A saved figure may advertise
 the pinned references of its own direct panels in `panels` (containment, not
 scientific provenance). Select a panel, series or mark to inspect its data.

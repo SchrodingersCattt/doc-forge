@@ -61,6 +61,19 @@ function findText(element, text) {
   if (element.textContent === text) { return element; }
   return element.children.map(child => findText(child, text)).find(Boolean);
 }
+assert.doesNotMatch(visibleText(body), /Observation 8/);
+const more = body.children.find(child => child.tag === "ul").children.at(-1).firstChild;
+assert.equal(more.firstChild.textContent, "Show 1 more links");
+more.open = true;
+more.listeners.toggle();
+assert.match(visibleText(body), /Observation 8/);
+findText(body, "Observation 8").listeners.click();
+assert.equal(ids["df-inspector-title"].textContent, "Observation 8");
+document.listeners.click({ target: opener });
+findText(body, "Archive input").listeners.click();
+assert.doesNotMatch(visibleText(body), /SHA-256|Local source/);
+assert.ok(findText(body, "Local source | SHA-256 " + "b".repeat(64)));
+document.listeners.click({ target: opener });
 findText(body, "Primary sample").listeners.click();
 assert.match(live.textContent, /state stale$/);
 assert.ok(findText(body, "9007199254740993"));
