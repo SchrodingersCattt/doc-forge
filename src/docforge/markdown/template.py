@@ -47,6 +47,7 @@ from .citations import (
     replace_block_citations as _replace_block_citations,
 )
 from ..output import _detect_format, validate_output_path
+from ..word_graphics import FigureSizes, fit_figure_size
 from .table_layout import resolved_table_option
 from .launcher import (
     accept_docx_revisions,
@@ -2124,6 +2125,7 @@ def _clone_figure(
     caption_font_size: float | None = None,
     *,
     drawing_id: int,
+    size: tuple[int, int] | None = None,
 ) -> list:
     """Clone one image and its caption.
 
@@ -2134,7 +2136,16 @@ def _clone_figure(
     image_path = Path(image.path)
     if not image_path.is_file():
         raise FileNotFoundError(f"Markdown image does not exist: {image_path}")
-    image_bytes = _word_compatible_image_bytes(image_path)
+    image_bytes = (image_path.read_bytes() if size is not None and image_path.suffix.casefold() == ".png"
+                   else _word_compatible_image_bytes(image_path))
+    height_twips = section_height_twips or _section_text_height_twips(target.sections[-1]._sectPr)
+    points = caption_font_size or _style_points(target, caption_style_id)
+    width_twips = section_width_twips or _body_column_width_twips(target)
+    chars_per_line = max(1, width_twips / (points * 10))
+    lines = max(1, int(len(caption) / chars_per_line) + 1) if caption.strip() else 0
+    allowance = (lines * points * 1.3 + 24) * 20
+    limit = max(1, int((height_twips - allowance) * 635))
+    fitted = fit_figure_size(size, width=width_twips * 635, height=limit) if size is not None else None
     if prototype is not None and prototype.image_node is not None:
         paragraph = copy.deepcopy(prototype.image_node)
         properties = paragraph.find(qn("w:pPr"))
@@ -2170,6 +2181,8 @@ def _clone_figure(
             image_width, image_height = _image_dimensions(image_path, image_bytes)
             ratio = image_height / max(1, image_width)
             height = max(1, round(width * ratio))
+            if fitted is not None:
+                width, height = fitted
             extent.set("cx", str(width))
             extent.set("cy", str(height))
             for xfrm in drawing.iter(qn("a:xfrm")):
@@ -2190,7 +2203,10 @@ def _clone_figure(
         picture = temporary.add_paragraph()
         available = section_width_twips * 635 if section_width_twips is not None else _body_column_width_twips(target) * 635
         width = min(914400 * 6.5, max(914400, available))
-        picture.add_run().add_picture(BytesIO(image_bytes), width=width)
+        height = None
+        if fitted is not None:
+            width, height = fitted
+        picture.add_run().add_picture(BytesIO(image_bytes), width=width, height=height)
         paragraph = copy.deepcopy(picture._p)
         _set_paragraph_flag(paragraph, "w:keepNext")
         relation_id, _ = target.part.get_or_add_image(BytesIO(image_bytes))
@@ -2201,13 +2217,6 @@ def _clone_figure(
         for doc_pr in paragraph.iter(qn("wp:docPr")):
             doc_pr.set("id", str(drawing_id))
     _set_drawing_description(paragraph, _drawing_description(image.text, caption))
-    height_twips = section_height_twips or _section_text_height_twips(target.sections[-1]._sectPr)
-    points = caption_font_size or _style_points(target, caption_style_id)
-    width_twips = section_width_twips or _body_column_width_twips(target)
-    chars_per_line = max(1, width_twips / (points * 10))
-    lines = max(1, int(len(caption) / chars_per_line) + 1) if caption.strip() else 0
-    allowance = (lines * points * 1.3 + 24) * 20
-    limit = max(1, int((height_twips - allowance) * 635))
     for extent in paragraph.iter(qn("wp:extent")):
         cx, cy = int(extent.get("cx")), int(extent.get("cy"))
         if cy > limit:
@@ -2718,6 +2727,8 @@ def assemble_markdown_template(
     reference_font_size: float | None = None,
     force: bool = False,
     style_authority: object | None = None,
+    figure_sizes: FigureSizes | None = None,
+    clean_core_comments: bool = False,
 ) -> AssemblyResult:
     requested_style_profile = style_profile
     validate_output_path(output)
@@ -3284,6 +3295,7 @@ def assemble_markdown_template(
                 number_prefix=numbering_prefix,
                 caption_font_size=caption_font_size,
                 drawing_id=next_drawing_id(),
+                size=figure_sizes.get(Path(image.path)) if figure_sizes else None,
             )
         )
         if resolved_span == "page" and page_span_requires_breaks:
@@ -3446,6 +3458,7 @@ def assemble_markdown_template(
                 section_height_twips=_section_text_height_twips(figure_section),
                 number_prefix=numbering_prefix, caption_font_size=caption_font_size,
                 drawing_id=next_drawing_id(),
+                size=figure_sizes.get(Path(image.path)) if figure_sizes else None,
             ))
             if breaks:
                 output_nodes.append(_section_break_node(figure_section))
@@ -3509,6 +3522,8 @@ def assemble_markdown_template(
         body_element.append(node)
     template.core_properties.title = resolved_title
     template.core_properties.author = metadata.authors
+    if clean_core_comments:
+        template.core_properties.comments = ""
     _update_fields(template, enabled=native_toc)
     citation_converted = materialize_citations(template, citation_style)
     normalize_document_typography(template)

@@ -13,8 +13,39 @@ without pulling in python-docx.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from types import MappingProxyType
+
+
+_TEX_INPUT_TOKEN = re.compile(
+    r"(?P<literal>(?<!\\)%[^\r\n]*"
+    r"|(?<!\\)\\begin\{(?P<env>verbatim\*?|lstlisting)\}[\s\S]*?(?:\\end\{(?P=env)\}|\Z)"
+    r"|(?<!\\)\\verb\*?(?P<delimiter>[^A-Za-z0-9\s])(?:(?!(?P=delimiter))[^\r\n])*(?P=delimiter))"
+    r"|(?<!\\)\\(?:input|include)(?![A-Za-z])(?:\{(?P<name>[^{}]+)\})?"
+)
+
+
+def tex_input_commands(text: str) -> Iterator[tuple[int, int, str]]:
+    """Yield source intervals of include commands, with empty names for unsupported spellings."""
+    for match in _TEX_INPUT_TOKEN.finditer(text):
+        if match["literal"] is not None:
+            continue
+        name = (match["name"] or "").strip()
+        if name and not name.endswith(".tex"):
+            name += ".tex"
+        yield match.start(), match.end(), name
+
+
+def substitute_tex_inputs(text: str, include: Callable[[str, str], str]) -> str:
+    """Replace native include commands while preserving surrounding text."""
+    parts = []
+    cursor = 0
+    for start, end, name in tex_input_commands(text):
+        parts.extend((text[cursor:start], include(name, text[start:end])))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 @dataclass(frozen=True)
@@ -143,5 +174,7 @@ __all__ = [
     "citation_pattern",
     "parse_column_alignments",
     "split_citation_keys",
+    "substitute_tex_inputs",
+    "tex_input_commands",
     "unsupported_citation_commands",
 ]

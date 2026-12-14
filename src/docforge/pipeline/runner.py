@@ -7,7 +7,8 @@ import inspect
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
@@ -476,7 +477,7 @@ class PipelineRunner:
             code = f"pipeline.{category}_unavailable"
             return ValidationReport("unavailable", (Diagnostic(severity, code, f"{category} registration unavailable: {definition.kind}"),))
         try:
-            value = implementation.validate(context)
+            value = implementation.validate(replace(context, parameters=deepcopy(dict(definition.parameters))))
             report = ValidationReport.from_value(value)
             if report.status == "unavailable" and not report.diagnostics:
                 severity = "error" if definition.required else "warning"

@@ -32,6 +32,9 @@ from .protocol import (
 )
 
 
+MULTIPLE_FIGURE_GRAPHICS = "latex.figure_multiple_graphics"
+
+
 _CAPABILITIES = FormatCapabilities(
     format_id="latex",
     node_kinds=("paragraph", "heading", "list", "table", "figure", "math", "code", "quote"),
@@ -438,9 +441,8 @@ def _note_float_labels(body: str, diagnostics: list[Diagnostic]) -> None:
 
 
 def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: list[Diagnostic]) -> BlockNode:
-    graphic = re.search(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", body)
-    path = graphic.group(1).strip() if graphic else ""
-    if not graphic:
+    graphics = re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", body)
+    if not graphics:
         diagnostics.append(finding(
             "warning", "latex.figure_missing_graphic", "figure has no includegraphics",
             category="loss",
@@ -449,11 +451,17 @@ def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: l
     children = []
     if caption:
         children.append(BlockNode(counter.next("b"), "caption", inlines=_inlines(caption, diagnostics), provenance=provenance))
-    return BlockNode(
+    figure = BlockNode(
         counter.next("b"), "figure", children=tuple(children),
-        attrs=(("path", path), ("resource", "")),
+        attrs=(("path", graphics[0].strip() if graphics else ""), ("resource", "")),
         provenance=provenance,
     )
+    if len(graphics) > 1:
+        diagnostics.append(finding(
+            "warning", MULTIPLE_FIGURE_GRAPHICS, "figure projection keeps only the first includegraphics",
+            category="loss", block=figure.id, graphics=len(graphics),
+        ))
+    return figure
 
 
 def _refs(nodes, references: list[Reference], counter: _Counter) -> None:

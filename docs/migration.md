@@ -19,6 +19,36 @@ could match a drawing in a template header.
 
 Issue 50 is the acceptance ledger. This slice adds the hub and keeps the historical Markdown and TeX DOCX renderers.
 
+## Adopt scientific compilation incrementally
+
+| Existing operation | Scientific workspace equivalent |
+| --- | --- |
+| Run `md2docx` or `tex2docx` directly | Add a named `DocumentSpec` with the canonical inputs and requested formats. Set reusable renderer options under `policy.compile`. Direct conversions remain available. |
+| Run an existing `PipelineSpec` | Keep the existing stages, validators and release policy, then use `docforge compile --plan` to inspect the added document stages and pins. Python callers pass their registry to `compile_targets`. |
+| Generate figures in consumer scripts | Resolve locked plot records and declare saved panel dimensions in `docforge.figure.v1`. Export a checked publication rendition or embed its versioned HTML fragment. Register custom scene providers in Python. |
+| Copy numbers into documents manually | Register and accept the materialized data, then bind a stable occurrence to an exact selector in Markdown or TeX. Declare the authorized references for each target. |
+| Check an output or assess scientific evidence | Use `docforge audit` for DOCX package checks. With a scientific workspace, `docforge obligations run --spec docforge.pipeline.json` binds coverage and checks to its accepted data versions. Use `load_workspace_audit` when recording attributable reviews or exceptions from Python. |
+| Review a local draft | Use `docforge preview` for read-only HTML with diagnostics. Use `docforge compile --strict` for the configured release. |
+
+The [compile guide](compile.md) covers typed profiles, citation handoff and
+sidecar differences. The [workspace guide](workspace.md) shows how to add
+the scientific policy and build HTML, DOCX and PDF with one snapshot.
+Figure exports add a render receipt and usage sidecar. Scientific releases
+record the runner manifest and checksums. Keep the authoring files and
+accepted lock under version control so a historical checkout can resolve the
+same evidence.
+
+The public acceptance tests use synthetic replicates, geometry and tensor
+values. One `compile` request for the supplement builds both targets and
+passes the main citation map to the supplement. The direct comparison stages
+resolved Markdown and figure exports, runs `md2docx` twice, and passes the
+first assembly manifest to the second run with `--citation-base`. The tests
+compare Word paragraph text, bound table cells, image pixels and citation
+maps from both executions and check the citation labels in compiled HTML.
+An external consumer migration and the amount of consumer-side code removed
+have yet to be measured. Advanced caption and pagination budgets and the
+interactive workbench are separate increments.
+
 ## API
 
 | Call | Behavior |

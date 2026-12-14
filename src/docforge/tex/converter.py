@@ -14,10 +14,12 @@ from docx.oxml.ns import qn, nsdecls
 from docx.oxml import OxmlElement, parse_xml
 from ..docxdiff import Package
 from ..latex_syntax import CITATION_COMMANDS, CITATION_RE, parse_column_alignments as _parse_column_alignments
+from ..latex_syntax import substitute_tex_inputs
 from ..docxdiff.redline import W as DIFF_W, NS as DIFF_NS, _accepted_revision_view, _blocks, visible_text
 from ..math import latex_to_omml
 from ..output import validate_output_path
 from ..tables import is_grouping_column as _is_auto_merge_column
+from ..word_graphics import FigureSizes, fit_figure_size
 from .bib import CitationResolver, parse_bib, _compress_labels
 from .tokenize import Span, TableCell, tokenize_tex, spans_to_plain, plain_tex, unpaired_quote_errors
 FONT_BODY="Times New Roman"
@@ -734,6 +736,7 @@ class ConversionContext:
     alg_counter: int=0
     bookmark_counter: int=0
     tracker: ParaTracker = field(default_factory=ParaTracker)
+    figure_sizes: FigureSizes = field(default_factory=dict)
     # Commands the tokenizer dropped to plain text, in order of first use.
     unrendered_commands: dict[str, None] = field(default_factory=dict)
 
@@ -1185,7 +1188,14 @@ def add_figure(doc: Document, fig_path: str | list[str], caption_tex: str,
         img = _find_figure(one_path)
         if img:
             run = p.add_run()
-            run.add_picture(_picture_source(img), width=Inches(width_inches))
+            width, height = Inches(width_inches), None
+            if (size := context.figure_sizes.get(img.resolve())) is not None:
+                section = doc.sections[-1]
+                width, height = fit_figure_size(
+                    size, width=section.page_width - section.left_margin - section.right_margin,
+                    height=section.page_height - section.top_margin - section.bottom_margin,
+                )
+            run.add_picture(_picture_source(img), width=width, height=height)
             if idx < len(items) - 1 and items[idx + 1][0] == "image":
                 run.add_break()
         else:
@@ -2054,18 +2064,17 @@ def _expand_inputs(text: str, base_dir: Path, seen: set[Path] | None = None) -> 
     if seen is None:
         seen = set()
 
-    def repl(m: re.Match) -> str:
-        name = m.group(2).strip()
-        if not name.endswith(".tex"):
-            name += ".tex"
+    def repl(name: str, command: str) -> str:
+        if not name:
+            return command
         path = (base_dir / name).resolve()
         if path in seen or not path.exists():
-            return m.group(0)
+            return command
         seen.add(path)
         nested = path.read_text(encoding="utf-8")
         return _expand_inputs(nested, path.parent, seen)
 
-    return re.sub(r"\\(input|include)\{([^}]+)\}", repl, text)
+    return substitute_tex_inputs(text, repl)
 
 
 def _expand_supplementary_counters(text: str) -> str:
@@ -2681,9 +2690,11 @@ def build_validated_docx(
 
 def convert_tex(tex_path: Path,out_path: Path,bib: dict[str,dict],aux_path: Path|None=None,
                 inherited_citations: dict[str,int]|None=None,citation_prefix: str="",
-                float_prefix: str="",main_authors=None,main_affils=None,*,figure_dir: Path|None=None)->Document:
+                float_prefix: str="",main_authors=None,main_affils=None,*,figure_dir: Path|None=None,
+                figure_sizes: FigureSizes | None = None)->Document:
     tex_path=Path(tex_path).resolve(); out_path=Path(out_path)
-    context=ConversionContext(Path(figure_dir).resolve() if figure_dir else tex_path.parent/"figures",tex_path.parent)
+    context=ConversionContext(Path(figure_dir).resolve() if figure_dir else tex_path.parent/"figures",tex_path.parent,
+                              figure_sizes=figure_sizes or {})
     token=_ACTIVE_CONTEXT.set(context)
     try:
         _convert_tex(tex_path,out_path,bib,aux_path,inherited_citations,citation_prefix,float_prefix,main_authors,main_affils)
@@ -2721,7 +2732,7 @@ def latex_to_docx(main_text: str,si_text: str|None=None,bib: dict[str,dict]|None
 
 def convert_files(main_path: Path,si_path: Path|None=None,bib_path: Path|None=None,*,output: Path|None=None,
                   target: str="main",inherited_citations: dict[str,int]|None=None,
-                  citation_prefix: str="",float_prefix: str="")->Document:
+                  citation_prefix: str="",float_prefix: str="",figure_sizes: FigureSizes | None = None)->Document:
     main_path=Path(main_path).resolve(); si_path=Path(si_path).resolve() if si_path else None
     if target not in {"main","si"}: raise ValueError("target must be 'main' or 'si'")
     source=main_path if target=="main" else si_path
@@ -2733,7 +2744,7 @@ def convert_files(main_path: Path,si_path: Path|None=None,bib_path: Path|None=No
         return convert_tex(source,out,bibliography,aux_path=si_path if target=="main" else main_path,
             inherited_citations=inherited_citations,citation_prefix=citation_prefix,
             float_prefix=float_prefix or ("S" if target=="si" else ""),figure_dir=main_path.parent/"figures",
-            main_authors=preamble["authors"],main_affils=preamble["affils"])
+            main_authors=preamble["authors"],main_affils=preamble["affils"],figure_sizes=figure_sizes)
 
 
 
