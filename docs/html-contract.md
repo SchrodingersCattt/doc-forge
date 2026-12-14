@@ -437,3 +437,5 @@ References and DOM contracts are unchanged; this is a new default presentation.
   that no private path is present. Document text is not searched.
 - No data is bound here: the binding, figure and argument packages supply
   the tree attributes and the metadata.
+
+See [offline review bundles](workbench.md) for the multi-file reader and reusable inspector.
