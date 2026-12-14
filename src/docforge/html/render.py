@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -114,7 +115,11 @@ def html_capabilities() -> CapabilityReport:
             "the inspector panel needs JavaScript in the viewer; text, state markers and metadata do not",
         ),
         Capability("pagination", "unsupported", "one continuous page: no page breaks, page numbers or running heads"),
-        Capability("math.typesetting", "degraded", "TeX source is shown as text; no math renderer is bundled or loaded"),
+        Capability(
+            "math.typesetting", "degraded",
+            "KaTeX MathML is written at build time; TeX it cannot parse stays visible as source "
+            "with a diagnostic; the page loads no math script",
+        ),
         Capability(
             "crossref.numbering", "unsupported",
             "a cross-reference links to its label and shows the label key; no numbers are generated",
@@ -723,10 +728,15 @@ class _DocumentRenderer:
         return element
 
     def math(self, block: BlockNode) -> Element:
-        self.page.exercised.add("math.typesetting")
         tex = block.attr("tex") or _plain(block.inlines)
-        attrs = self.base_attrs(block, **{"class": "df-math df-math-display", "role": "math", "aria-label": "TeX source" if is_path_text(tex) else tex})
-        element = el("div", attrs, tex)
+        attrs = self.base_attrs(
+            block, **{
+                "class": "df-math df-math-display", "role": "math",
+                "aria-label": "TeX source" if is_path_text(tex) else tex, "data-tex": None if is_path_text(tex) else tex,
+            },
+        )
+        element = el("div", attrs)
+        element.append(*self._math_content(tex, True, block.attr("math-bindings"), f"block {block.id}"))
         self._stray_children(block, element)
         return element
 
@@ -782,8 +792,31 @@ class _DocumentRenderer:
     # -- inlines -------------------------------------------------------------
 
     def inlines(self, nodes: Sequence[InlineNode], parent: Element, block: BlockNode, *, in_link: bool = False) -> None:
-        for node in nodes:
+        index = 0
+        sequence = tuple(nodes)
+        while index < len(sequence):
+            node = sequence[index]
+            if node.kind == "citation" and node.attr("cite-links"):
+                cluster = [node]
+                index += 1
+                while index < len(sequence):
+                    following = sequence[index]
+                    if following.kind == "citation" and following.attr("cite-links"):
+                        cluster.append(following)
+                        index += 1
+                        continue
+                    if (
+                        following.kind == "text" and not following.text.strip()
+                        and index + 1 < len(sequence) and sequence[index + 1].kind == "citation"
+                        and sequence[index + 1].attr("cite-links")
+                    ):
+                        index += 1
+                        continue
+                    break
+                parent.append(self._linked_citations(cluster, block, in_link))
+                continue
             parent.append(self.inline(node, block, in_link=in_link))
+            index += 1
 
     def inline(self, node: InlineNode, block: BlockNode, *, in_link: bool) -> Element | str:
         rendered = self._inline(node, block, in_link=in_link)
@@ -808,9 +841,15 @@ class _DocumentRenderer:
         if kind == "break":
             return el("br")
         if kind == "math":
-            self.page.exercised.add("math.typesetting")
             css = "df-math df-math-display" if node.attr("display") == "true" else "df-math"
-            return el("span", {"class": css, "role": "math", "aria-label": "TeX source" if is_path_text(node.text) else node.text}, node.text)
+            element = el("span", {
+                "class": css, "role": "math",
+                "aria-label": "TeX source" if is_path_text(node.text) else node.text,
+                "data-tex": None if is_path_text(node.text) else node.text,
+            })
+            return element.append(*self._math_content(
+                node.text, node.attr("display") == "true", node.attr("math-bindings"), f"block {block.id}",
+            ))
         if kind == "span":
             label = node.attr("label")
             if label:
@@ -864,6 +903,106 @@ class _DocumentRenderer:
             return self._container("span", {"class": "df-unsafe-link"}, node, block, in_link)
         external = decision.scheme in {"http", "https"}
         return self._container("a", {"href": decision.url, "rel": "noopener noreferrer" if external else None}, node, block, True)
+
+    def _math_content(self, tex: str, display: bool, encoded: str, where: str) -> list[Element | str]:
+        from .typeset import bind_math_spans, clear_typeset_markers, typeset_math
+
+        rendered = typeset_math(tex, display=display)
+        spans = []
+        if encoded:
+            try:
+                loaded = json.loads(encoded)
+            except json.JSONDecodeError:
+                loaded = []
+            if isinstance(loaded, list):
+                spans = [item for item in loaded if isinstance(item, dict)]
+        mismatched = [item for item in spans if item.get("mismatch") == "true"]
+        spans = [item for item in spans if item.get("mismatch") != "true"]
+        notes = [
+            el("span", {"class": "df-math-note"}, "Formula span does not match the formatted evidence.")
+        ] if mismatched else []
+        if rendered is None:
+            self.page.exercised.add("math.typesetting")
+            from .typeset import renderer_identity
+
+            if not renderer_identity()["available"] and not any(
+                item.code == "html.math_renderer_missing" for item in self.page.diagnostics
+            ):
+                self.page.add(
+                    "warning", "html.math_renderer_missing",
+                    "Node is not available, so formulas are shown as their TeX source",
+                )
+            self.page.add(
+                "warning", "html.math_unsupported",
+                f"{where}: this formula could not be typeset offline and is shown as source",
+            )
+            if spans:
+                self.page.add(
+                    "error", "html.math_span",
+                    f"{where}: a validated formula span has no inspection handle because the formula was not typeset",
+                )
+            return [tex, el("span", {"class": "df-math-note"}, "Unsupported formula shown as source."), *notes]
+        if spans:
+            missing = bind_math_spans(rendered, tex.strip(), spans)
+            for span in missing:
+                self.page.add(
+                    "error", "html.math_span",
+                    f"{where}: bound formula text {span.get('span', '')!r} was not rendered as an inspection handle",
+                )
+            for element in rendered.iter():
+                token = element.attrs.get("data-bind")
+                if token is None or not token.isdigit():
+                    continue
+                span = spans[int(token)]
+                self.page.apply_handle(
+                    element, str(span.get("ref", "")), str(span.get("occurrence", "")), str(span.get("state", "")),
+                    where=where, button=True, label=str(span.get("span", "")),
+                )
+        clear_typeset_markers(rendered)
+        rendered.attrs.pop("xmlns", None)
+        return [rendered, *notes]
+
+    def _linked_citations(self, nodes: Sequence[InlineNode], block: BlockNode, in_link: bool) -> Element:
+        from ..markdown.citations import format_citation_labels
+        from .sanitize import check_link
+
+        items = []
+        for node in nodes:
+            try:
+                payload = json.loads(node.attr("cite-links"))
+            except json.JSONDecodeError:
+                payload = []
+            if isinstance(payload, list):
+                items.extend(item for item in payload if isinstance(item, dict) and "label" in item)
+        brackets = nodes[0].attr("cite-brackets") == "true"
+        superscript = nodes[0].attr("cite-superscript") == "true"
+        by_label = {str(item["label"]): str(item.get("href", "")) for item in items}
+        compressed = format_citation_labels(str(item["label"]) for item in items)
+        element = el("sup") if superscript else el("cite", {"class": "df-citation"})
+        element.append("[" if brackets else None)
+
+        def link(label: str) -> Element | str:
+            href = by_label.get(label, "")
+            if not href or in_link:
+                return label
+            decision = check_link(href)
+            if decision.url is None:
+                return label
+            return el("a", {"href": decision.url}, label)
+
+        for index, part in enumerate(compressed.split(",")):
+            element.append("," if index else None)
+            if "–" in part:
+                start, end = part.split("–", 1)
+                element.append(link(start))
+                element.append("–")
+                element.append(link(end))
+            else:
+                element.append(link(part))
+        element.append("]" if brackets else None)
+        if superscript:
+            return el("cite", {"class": "df-citation"}, element)
+        return element
 
     def _citation(self, node: InlineNode, in_link: bool) -> Element:
         self.page.exercised.add("citation.formatting")

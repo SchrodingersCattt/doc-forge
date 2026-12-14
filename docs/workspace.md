@@ -151,7 +151,19 @@ may be incomplete. A required
 occurrence with no current binding is named on the draft page; strict mode
 refuses the release and leaves the previous publication unchanged, including
 when a producer or its inputs change while the displayed rounding does not. The DOCX renderer
-reads the exact resolved source bytes and figure PNGs in staging. HTML and
+reads the exact resolved source bytes and figure PNGs in staging. A Markdown target may list several author files in `source.inputs`. Scientific
+compilation joins them in that order for one projection. The snapshot binds
+each file's path and byte digest, so reordering the files or moving a boundary
+changes the input identity even when the joined text does not. The join reads
+those files from the materialized input snapshot, the same bytes the build
+pins, parses and digests. Image destinations and `\label` anchors are taken
+from the existing Markdown parser, including image paths that contain spaces.
+An image destination is replaced at its character span in the original file,
+so a multiline HTML comment does not move that span onto another line.
+A binding is reported with that file's path, digest and line. A missing file,
+a path that leaves the workspace, or the same `\label` in more than one of
+those files is an error. One Markdown file, and TeX, keep their previous
+behavior. There is no include directive. HTML and
 DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
 follow the native converter's lookup in the source's `figures/` subdirectory
 and then by their relative path in the source directory. A
@@ -161,12 +173,23 @@ HTML. Saved figure dimensions are used in Word when they fit the available
 layout area. Larger figures are scaled proportionally to fit. PDF reads that
 staged DOCX and reports its verified page count. Request DOCX and PDF together.
 An HTML release with numbered citations reads the citation map and resolved
-style from its template-backed Markdown DOCX build. Both outputs group adjacent
-citation commands, sort their labels and collapse consecutive numbers into
-ranges. In a supplement with a citation base,
-`\mainref` uses inherited numbers where available, and `\cite` and `\citep` use
-the supplement's local numbers, including for keys also cited in the main
-text. Author a figure or table label explicitly when the same printed label
+style from its template-backed Markdown DOCX build when that build is in the
+same request. That DOCX build is the only producer of `<target>.citations`;
+the HTML build consumes it and does not write a second map. An HTML-only
+request can number citations without Word: set
+`scientific-html.bibliography` and, for the title and byline,
+`scientific-html.metadata`. Those fields are not copied into the body. The
+shared plan groups adjacent citation commands, sorts their labels and collapses
+consecutive numbers into ranges. Each number is a link to the bibliography
+entry in this document, or in the companion document when the entry is not
+repeated locally. `citation_inheritance` `command` is the historical rule: in
+a supplement with a citation base, `\mainref` uses inherited numbers where
+available, and `\cite` and `\citep` use the supplement's local `S` numbers,
+including when the same key is written with both commands. `continue` gives ordinary
+supplement citations the main-text number and continues that sequence for
+keys the main text did not use. A missing key is an error in strict mode and
+a diagnostic in a draft; a failed strict release leaves the previous
+publication in place. Author a figure or table label explicitly when the same printed label
 must also appear in HTML.
 Choose `auto`, `libreoffice` or `word` under `scientific-pdf.engine`. The
 planner resolves `auto` to the installed LibreOffice renderer first, then

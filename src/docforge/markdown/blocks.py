@@ -24,6 +24,9 @@ class Block:
             layout markers ``span`` / ``grouping`` / ``widths``)
         alignments: explicit column alignment names, or an empty string to
             inherit the output style, for table blocks
+        source_span: character range ``[start, end)`` of an image destination
+            in the file bytes' decoded text, before comment stripping. ``None``
+            for every other block.
     """
 
     kind: str
@@ -34,9 +37,10 @@ class Block:
     path: str = ""
     options: tuple[tuple[str, str], ...] = ()
     alignments: tuple[str, ...] = ()
+    source_span: tuple[int, int] | None = None
 
     def as_dict(self) -> dict:
-        return {
+        payload = {
             "kind": self.kind,
             "text": self.text,
             "level": self.level,
@@ -46,6 +50,9 @@ class Block:
             "options": [list(item) for item in self.options],
             "alignments": list(self.alignments),
         }
+        if self.source_span is not None:
+            payload["source_span"] = list(self.source_span)
+        return payload
 
 
 @dataclass(frozen=True)

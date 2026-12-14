@@ -26,6 +26,7 @@ from .audit import MAPPING_MISMATCH, _workspace_audit
 from .inputs import FilePin, WorkspaceInputs, registry_paths, verify_files
 from .inspection import public_inspection
 from .lineage import expand_lineage
+from .markdown_sources import join_markdown_sources
 from .policy import ScientificPolicy, TargetPolicy
 
 if TYPE_CHECKING:
@@ -90,6 +91,8 @@ class DocumentProjection:
     usage: tuple[Mapping[str, Any], ...]
     citation_format: str = "bracket"
     canonical_revision: str | None = None
+    source_identity: tuple[tuple[str, str], ...] = ()
+    citation_record: Mapping[str, Any] | None = None
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -106,6 +109,8 @@ class DocumentProjection:
             "fragments": {key: digest_bytes(value.encode("utf-8") if isinstance(value, str) else value)
                           for key, value in self.fragments.items()},
             "inspection": self.inspection, "usage": list(self.usage), "citation_format": self.citation_format,
+            **({"source_identity": [{"path": path, "sha256": digest} for path, digest in self.source_identity]}
+               if self.source_identity else {}),
         })
 
 
@@ -150,7 +155,9 @@ class WorkspacePlan:
                         **stage.parameters, "pdf_renderer": self.toolchain["pdf_renderers"][target],
                     })
                 elif any(ref.kind == "citation" for ref in self.targets[target].document.references):
-                    if docx is not None and docx.writes_citations:
+                    if self.targets[target].citation_record is not None:
+                        consumed = ""
+                    elif docx is not None and docx.writes_citations:
                         consumed = docx.citations_artifact_id
                     elif not self.draft:
                         raise ValueError(f"scientific HTML citations for {target!r} need a template-backed Markdown DOCX in this request")
@@ -189,6 +196,8 @@ class WorkspacePlan:
                          "capabilities": figure.capabilities} for figure in projection.figures],
             "usage": list(projection.usage),
             "audit": dict(self.audit),
+            **({"sources": [{"path": path, "sha256": digest} for path, digest in projection.source_identity]}
+               if projection.source_identity else {}),
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -306,8 +315,10 @@ def _annotate_figures(
 
 def _source(build: PlannedBuild) -> str:
     if build.source.format == "markdown":
-        if len(build.source.inputs) != 1:
-            raise ValueError(f"scientific target {build.target!r} needs one canonical Markdown source")
+        if not build.source.inputs:
+            raise ValueError(f"scientific target {build.target!r} needs a Markdown source")
+        # Several author files share this path as the staged projection. Their
+        # own paths and digests stay on the projection identity.
         return build.source.inputs[0]
     if isinstance(build.config.value, TexDocxConfig) and build.config.value.target == "si":
         raise ValueError(f"scientific TeX target {build.target!r} must name its own primary file as source.main")
@@ -448,6 +459,7 @@ def _prepare_document(
     declared_paths = {}
     tex_revision = canonical_revision = None
     source_location = None
+    source_identity: tuple[tuple[str, str], ...] = ()
     include_findings = ()
     with materialized_inputs(inputs.root, build.pins) as scratch:
         for asset in staged:
@@ -459,6 +471,12 @@ def _prepare_document(
             tex_revision, canonical_revision, include_findings, source_location = _stage_tex_includes(
                 inputs, build.target, source, staged_source, draft=draft,
             )
+        elif build.source.format == "markdown" and len(build.source.inputs) > 1:
+            joined = join_markdown_sources(scratch, build.target, build.source.inputs)
+            staged_source.write_text(joined.text, encoding="utf-8")
+            tex_revision = joined.revision
+            source_location = joined.locate
+            source_identity = joined.identity
         result = read_bound_source(
             staged_source, document_id=build.target,
             resolver=_StagedSourceResolver(scratch, resolver), strict=resolver.mode == "pinned", required=policy.required,
@@ -510,7 +528,8 @@ def _prepare_document(
     return (
         DocumentProjection(build.target, source, result.resolved_source, result.source_revision, document,
                            tuple(staged), fragments, metadata, used, usage,
-                           getattr(build.config.value, "citation_format", "bracket"), canonical_revision),
+                           getattr(build.config.value, "citation_format", "bracket"), canonical_revision,
+                           source_identity=source_identity),
         findings,
     )
 
@@ -650,6 +669,10 @@ def _toolchain(builds: tuple[PlannedBuild, ...]) -> dict[str, Any]:
             targets[build.target] = identities[requested]
     if targets:
         packages["pdf_renderers"] = targets
+    if any(build.backend == "scientific-html" for build in builds):
+        from ..html.typeset import renderer_identity
+
+        packages["math_renderer"] = renderer_identity()
     return packages
 
 
@@ -713,6 +736,38 @@ def prepare_workspace(
         )
         for id, projection in projections.items()
     }
+    docx_citation_owners = {
+        item.target for item in builds if item.output_format == "docx" and item.writes_citations
+    }
+    citation_records: dict[str, Mapping[str, Any]] = {}
+    from .backends import HtmlConfig
+    from .citations import apply_html_citations
+
+    for item in builds:
+        if item.output_format != "html" or item.target in docx_citation_owners or item.target not in projections:
+            continue
+        config = item.config.value
+        if not isinstance(config, HtmlConfig) or config.bibliography is None:
+            continue
+        parent = item.citations_from
+        base = None
+        if parent:
+            parent_record = citation_records.get(parent)
+            if parent_record is None:
+                raise ValueError(
+                    f"scientific target {item.target!r}: citation base {parent!r} has no HTML citation map"
+                )
+            base = {key: value for key, value in parent_record["citation_map"].items() if isinstance(value, int)}
+        document, record, findings = apply_html_citations(
+            projections[item.target].document, root=root, target=item.target, bibliography=str(config.bibliography),
+            base=base, parent=parent, numbering=config.citation_numbering, inheritance=config.citation_inheritance,
+            scope=config.bibliography_scope, citation_format=config.citation_format,
+            profile=config.bibliography_profile, strict=strict, title=config.title,
+            metadata=None if config.metadata is None else str(config.metadata),
+        )
+        citation_records[item.target] = record
+        projections[item.target] = replace(projections[item.target], document=document, citation_record=record)
+        diagnostics.extend(findings)
     for id, projection in list(projections.items()):
         messages = [
             item.message for item in diagnostics
