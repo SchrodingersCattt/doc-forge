@@ -379,7 +379,7 @@ capabilities a page actually exercised are added to its diagnostics:
 | `pagination` | unsupported: one continuous page |
 | `math.typesetting` | degraded: KaTeX 0.16.25 writes MathML at build time when `node` is available. The scientific toolchain records the Node version and the vendored KaTeX and bridge digests. TeX KaTeX cannot parse, and every formula when Node is absent, stays visible as source with `html.math_renderer_missing` or `html.math_unsupported`. The page loads no math script. A formula span is an inspection handle only when one visible scalar in that MathML is the formatted value. A fraction, script, root, or phantom is not concatenated into a number |
 | `crossref.numbering` | unsupported: a cross-reference links to its label and shows the key |
-| `citation.formatting` | degraded: keys, linked to a reference entry with the same key |
+| `citation.formatting` | degraded without a citation map: keys, linked to a reference entry with the same key. A prepared map renders linked numbers instead |
 | `table.headers` | degraded: header cells only where the tree marks `header=true` |
 | `media.embedding` | degraded: PNG, JPEG and GIF can be embedded; other formats require a relative link or fragment |
 | `style.profile` | unsupported |

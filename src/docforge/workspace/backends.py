@@ -19,7 +19,24 @@ from ..semantic import BlockNode, InlineNode, SemanticDocument
 
 @dataclass(frozen=True)
 class HtmlConfig:
+    """Options for scientific HTML that do not go through a Word template.
+
+    ``bibliography`` and ``metadata`` are workspace-relative. When
+    ``bibliography`` is set, an HTML-only build numbers citations itself.
+    ``citation_inheritance`` ``command`` keeps companion ``\\mainref`` numbers
+    and an ``S`` sequence for ordinary citations. ``continue`` reuses the
+    companion number for ordinary citations and continues that sequence for
+    keys the companion did not use.
+    """
+
     title: str = ""
+    metadata: Path | None = None
+    bibliography: Path | None = None
+    citation_format: Literal["bracket", "bracketed", "superscript", "superscript-bracketed"] = "bracket"
+    citation_numbering: Literal["first-citation", "source-order"] = "first-citation"
+    bibliography_scope: Literal["auto", "all", "new-only"] = "auto"
+    bibliography_profile: Literal["plain", "markdown"] = "plain"
+    citation_inheritance: Literal["command", "continue"] = "command"
 
 
 @dataclass(frozen=True)
@@ -90,6 +107,10 @@ def _apply_citation_map(document: SemanticDocument, context: BuildContext, fallb
     return replace(document, blocks=tuple(block(item) for item in document.blocks))
 
 
+def _html_writes_citations(config: HtmlConfig) -> bool:
+    return config.bibliography is not None
+
+
 def build_html(context: BuildContext) -> BackendResult:
     from ..html import render_document, write_html
 
@@ -109,8 +130,17 @@ def build_html(context: BuildContext) -> BackendResult:
     sidecar = ArtifactRef(
         f"{context.target}.html-checksum", context.auxiliary_role, written.checksum.name, "text/plain",
     )
+    artifacts = [context.output_artifact("text/html"), sidecar]
+    if context.citations_output is not None:
+        record = projection.citation_record
+        if not isinstance(record, dict):
+            raise ValueError(f"target {context.target}: the HTML citation map was not prepared")
+        context.citations_output.write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+        )
+        artifacts.append(context.citations_artifact())
     return BackendResult(
-        (context.output_artifact("text/html"), sidecar),
+        tuple(artifacts),
         CapabilityReport(context.backend, (Capability("document.structure", "supported"),
                                            Capability("inspection.handles", "supported"))),
         html.diagnostics,
@@ -177,6 +207,7 @@ def build_pdf(context: BuildContext) -> BackendResult:
 
 WORKSPACE_BACKENDS = (
     Backend("scientific-html", ("markdown", "latex"), "html", HtmlConfig, build_html,
+            citations=_html_writes_citations,
             limitations=("continuous screen layout with offline inspection",)),
     Backend("scientific-pdf", ("markdown", "latex"), "pdf", PdfConfig, build_pdf,
             limitations=("the selected native render engine determines pagination",)),

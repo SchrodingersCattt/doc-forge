@@ -792,8 +792,31 @@ class _DocumentRenderer:
     # -- inlines -------------------------------------------------------------
 
     def inlines(self, nodes: Sequence[InlineNode], parent: Element, block: BlockNode, *, in_link: bool = False) -> None:
-        for node in nodes:
+        index = 0
+        sequence = tuple(nodes)
+        while index < len(sequence):
+            node = sequence[index]
+            if node.kind == "citation" and node.attr("cite-links"):
+                cluster = [node]
+                index += 1
+                while index < len(sequence):
+                    following = sequence[index]
+                    if following.kind == "citation" and following.attr("cite-links"):
+                        cluster.append(following)
+                        index += 1
+                        continue
+                    if (
+                        following.kind == "text" and not following.text.strip()
+                        and index + 1 < len(sequence) and sequence[index + 1].kind == "citation"
+                        and sequence[index + 1].attr("cite-links")
+                    ):
+                        index += 1
+                        continue
+                    break
+                parent.append(self._linked_citations(cluster, block, in_link))
+                continue
             parent.append(self.inline(node, block, in_link=in_link))
+            index += 1
 
     def inline(self, node: InlineNode, block: BlockNode, *, in_link: bool) -> Element | str:
         rendered = self._inline(node, block, in_link=in_link)
@@ -938,6 +961,48 @@ class _DocumentRenderer:
         clear_typeset_markers(rendered)
         rendered.attrs.pop("xmlns", None)
         return [rendered, *notes]
+
+    def _linked_citations(self, nodes: Sequence[InlineNode], block: BlockNode, in_link: bool) -> Element:
+        from ..markdown.citations import format_citation_labels
+        from .sanitize import check_link
+
+        items = []
+        for node in nodes:
+            try:
+                payload = json.loads(node.attr("cite-links"))
+            except json.JSONDecodeError:
+                payload = []
+            if isinstance(payload, list):
+                items.extend(item for item in payload if isinstance(item, dict) and "label" in item)
+        brackets = nodes[0].attr("cite-brackets") == "true"
+        superscript = nodes[0].attr("cite-superscript") == "true"
+        by_label = {str(item["label"]): str(item.get("href", "")) for item in items}
+        compressed = format_citation_labels(str(item["label"]) for item in items)
+        element = el("sup") if superscript else el("cite", {"class": "df-citation"})
+        element.append("[" if brackets else None)
+
+        def link(label: str) -> Element | str:
+            href = by_label.get(label, "")
+            if not href or in_link:
+                return label
+            decision = check_link(href)
+            if decision.url is None:
+                return label
+            return el("a", {"href": decision.url}, label)
+
+        for index, part in enumerate(compressed.split(",")):
+            element.append("," if index else None)
+            if "–" in part:
+                start, end = part.split("–", 1)
+                element.append(link(start))
+                element.append("–")
+                element.append(link(end))
+            else:
+                element.append(link(part))
+        element.append("]" if brackets else None)
+        if superscript:
+            return el("cite", {"class": "df-citation"}, element)
+        return element
 
     def _citation(self, node: InlineNode, in_link: bool) -> Element:
         self.page.exercised.add("citation.formatting")
