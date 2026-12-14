@@ -133,7 +133,24 @@ requiring their data payloads to be available. Use
 stages. A publication directory may share a parent with project inputs. Each
 output reports the same snapshot digest along with its own capabilities and
 the figures, source revision and usage it shares with the
-other outputs. HTML adds the authorized inspection metadata. The DOCX renderer
+other outputs. HTML adds the authorized inspection metadata. For each permitted data
+reference the page also walks that artifact's receipt inputs. A permitted
+input is another inspection record, so the existing inspector can open it.
+An input the target's `public_evidence` does not grant is unavailable, and an
+input that is not in the registry is unknown. Either way the page records
+only that status: the identifier is not an upstream reference or a resource
+key. Receipt parameters and limitations are not copied into the page; a
+resource grant does not publish receipt metadata. Selecting a derived value
+does not publish the rest of an upstream table or an unplotted sibling
+column. The walk is deduplicated. Values the document itself binds stay in
+the page. Newly expanded upstream evidence stops at 24 nodes or depth 8.
+A repeated visit of a node already recorded, including a shared ancestor,
+is not truncation. When an unvisited upstream node is past the limit, the
+inspection record sets `lineage_limited`, and the inspector says the chain
+may be incomplete. A required
+occurrence with no current binding is named on the draft page; strict mode
+refuses the release and leaves the previous publication unchanged, including
+when a producer or its inputs change while the displayed rounding does not. The DOCX renderer
 reads the exact resolved source bytes and figure PNGs in staging. A Markdown target may list several author files in `source.inputs`. Scientific
 compilation joins them in that order for one projection. The snapshot binds
 each file's path and byte digest, so reordering the files or moving a boundary
@@ -146,8 +163,7 @@ so a multiline HTML comment does not move that span onto another line.
 A binding is reported with that file's path, digest and line. A missing file,
 a path that leaves the workspace, or the same `\label` in more than one of
 those files is an error. One Markdown file, and TeX, keep their previous
-behavior. There is no include directive.
-HTML and
+behavior. There is no include directive. HTML and
 DOCX share the pinned authored raster files for Markdown and TeX. TeX graphics
 follow the native converter's lookup in the source's `figures/` subdirectory
 and then by their relative path in the source directory. A

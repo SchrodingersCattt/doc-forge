@@ -402,6 +402,15 @@ These may change without a new contract version:
 
 ## Limitations
 
+- An inspection record may include `gaps`: status objects with only `state`
+  and `evidence`, for an upstream node this page is not allowed to name.
+  `unknown` means the reference is not in the registry. `unavailable` means
+  it is not granted, or the walk stopped before expanding it (`evidence` is
+  `truncated`). `upstream` itself remains an array of resource references.
+  Receipt `parameters` and `limitations` are not part of the published
+  record. When the walk stops at its node or depth limit, the metadata
+  object sets `lineage_limited` to true and the inspector says the chain
+  may be incomplete.
 - The automated inspector test exercises direct selection, upstream
   navigation and Escape in a DOM fixture. Relative images depend on
   the browser's handling of `img-src 'self'` under `file:` URLs. Pages
