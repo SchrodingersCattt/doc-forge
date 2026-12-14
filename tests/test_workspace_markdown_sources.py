@@ -259,3 +259,13 @@ def test_python_and_cli_plans_match_for_ordered_markdown(tmp_path: Path, capsys:
     assert main(["compile", "--workspace", str(root), "--plan"]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["snapshot"]["digest"] == python.snapshot.digest
+
+def test_crlf_image_span_keeps_original_byte_pin(tmp_path: Path) -> None:
+    from docforge.workspace.markdown_sources import join_markdown_sources
+    _png(tmp_path / "two" / "plot.png", (1, 2, 3))
+    (tmp_path / "one.md").write_bytes(b"# Heading\r\n")
+    raw = b"An introduction.\r\n\r\n![Reading](plot.png)\r\n"
+    (tmp_path / "two" / "two.md").write_bytes(raw)
+    joined = join_markdown_sources(tmp_path, "doc", ("one.md", "two/two.md"))
+    assert "![Reading](two/plot.png)" in joined.text
+    assert joined.identity[-1][1] == digest_bytes(raw)
