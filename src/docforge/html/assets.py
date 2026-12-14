@@ -119,7 +119,7 @@ INSPECTOR_JS = """\
     state: "State recorded here"
   };
   var ORDER = Object.keys(LABELS);
-  var SKIP = { upstream: true, gaps: true, panels: true };
+  var SKIP = { upstream: true, gaps: true, panels: true, producer: true };
   var TYPES = { data: "Data", figure: "Figure", claim: "Claim", relation: "Relation" };
   var opener = null;
   var selected = null;
@@ -262,6 +262,22 @@ INSPECTOR_JS = """\
     });
     return Array.from(links).concat(gaps);
   }
+  function producerCard(entries) {
+    var operation = first(entries, "producer");
+    if (!isObject(operation) || typeof operation.title !== "string") { return null; }
+    var panel = make("div", undefined, "df-producer");
+    panel.appendChild(make("strong", operation.title));
+    if (typeof operation.stage === "string") {
+      panel.appendChild(make("span", " · " + operation.stage.replace(/-/g, " ")));
+    }
+    if (typeof operation.summary === "string" && operation.summary) {
+      panel.appendChild(make("p", operation.summary));
+    }
+    if (Array.isArray(operation.code) && operation.code.length) {
+      panel.appendChild(make("p", "Recorded code: " + operation.code.join(", ")));
+    }
+    return panel;
+  }
   function evidenceTree(items, depth, path, budget) {
     var list = make("ul", undefined, "df-lineage");
     var shown = 0;
@@ -279,6 +295,8 @@ INSPECTOR_JS = """\
         node.appendChild(refButton(item, titleFor(item, child)));
         if (state && state !== "current") { node.appendChild(make("span", " [" + state + "]")); }
         if (!path.has(item) && depth < 2) {
+          var step = producerCard(child);
+          if (step) { node.appendChild(step); }
           var nested = upstreamItems(child);
           if (nested.length) { node.appendChild(evidenceTree(nested, depth + 1, new Set(path).add(item), budget)); }
         }
@@ -340,6 +358,9 @@ INSPECTOR_JS = """\
       });
       if (parts.firstChild) { block("Figure panels", parts); }
     }
+
+    var producer = producerCard(entries);
+    if (producer) { block("Producing step", producer); }
     var upstream = upstreamItems(entries);
     if (upstream.length) {
       block("Upstream evidence", evidenceTree(upstream, 0, new Set([ref]), {left: 24}));

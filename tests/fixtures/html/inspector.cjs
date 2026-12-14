@@ -51,7 +51,7 @@ function visibleText(element) {
 }
 assert.equal(ids["df-inspector-title"].textContent, "Derived measurement");
 assert.match(visibleText(body), /12\.6 cm/);
-assert.match(visibleText(body), /Upstream evidence/);
+assert.match(visibleText(body), /Producing step.*Combine samples.*Reduce the input series.*reduce\.py.*Upstream evidence/);
 assert.match(visibleText(body), /Primary sample/);
 assert.match(visibleText(body), /Archive input/);
 assert.doesNotMatch(visibleText(body), /sha256:|Pinned version|Occurrence/);

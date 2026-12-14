@@ -60,6 +60,7 @@ from .lock import (
 )
 from .model import CONVENTIONAL_ROLES, DATA_SCHEMA, DataArtifact
 from .observe import Observation, observe
+from .operations import OperationDescription
 from .quantity import (
     UNCERTAINTY_NOTATIONS,
     Conversion,
@@ -89,7 +90,7 @@ __all__ = [
     "LOCK_STATES", "RECEIPT_SUFFIX", "RESOLVE_MODES", "UNCERTAINTY_NOTATIONS", "USAGE_SCHEMA", "VALUE_KINDS",
     "ArtifactStatus", "Consumer", "Conversion", "DataArtifact", "DataError", "DataLock", "DataRegistry",
     "DataResolver", "DerivedArtifact", "FormattedQuantity", "Impact", "Lineage", "LockChange", "LockDiff",
-    "LockEntry", "LockReport", "Observation", "Quantity", "RecordedRun", "ResolvedDatum", "ResolvedTable", "Table",
+    "LockEntry", "LockReport", "Observation", "OperationDescription", "Quantity", "RecordedRun", "ResolvedDatum", "ResolvedTable", "Table",
     "TableMatch", "TableSelector", "Trace", "TraceHop", "TraceInput", "UsageRecord", "UsageSet",
     "candidate_lock", "convert", "diff_lock", "format_pointer", "format_quantity", "impact", "import_artifact",
     "json_safe", "load_lock", "load_registry", "observe", "parse_payload", "parse_pointer", "parse_table_selector",

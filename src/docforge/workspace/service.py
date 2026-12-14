@@ -729,7 +729,7 @@ def prepare_workspace(
     for id, projection in projections.items():
         policy = settings.targets.get(id, TargetPolicy())
         if isinstance(projection.inspection, dict):
-            expand_lineage(projection.inspection, resolver, policy.permits)
+            expand_lineage(projection.inspection, resolver, policy.permits, authorize_operation=policy.permits_operation)
     projections = {
         id: _public_projection(
             projection, settings.targets.get(id, TargetPolicy()), markdown=chosen[id].source.format == "markdown",

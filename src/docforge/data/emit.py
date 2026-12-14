@@ -44,6 +44,7 @@ from .errors import DataError, single_line
 from .formats import parse_payload, table_delimiter
 from .model import DataArtifact
 from .observe import RECORDED_RUN_ACTOR, matches_input, observe
+from .operations import OperationDescription
 from .registry import DEFAULT_REGISTRY, _WRITER_LOCK, DataRegistry, _registry_writer, _staged_registry, load_registry
 
 
@@ -328,6 +329,7 @@ def recorded_run(
     kind: str = "data.transform",
     parameters: Mapping[str, Any] | None = None,
     code: Sequence[str | os.PathLike[str]] = (),
+    description: OperationDescription | None = None,
     registry: str | os.PathLike[str] = DEFAULT_REGISTRY,
 ) -> Iterator[RecordedRun]:
     """Run one analysis step and record its provenance when it succeeds.
@@ -335,6 +337,7 @@ def recorded_run(
     ``id`` is the step's logical id; ``kind`` the receipt kind;
     ``parameters`` strict JSON data describing the step's settings; ``code``
     workspace-relative files whose digests identify the code that ran.
+    A description optionally annotates that same receipt; it does not declare dependencies.
 
     On a clean exit, for every queued output: the payload is written at its
     path and a ``recorded`` receipt at ``<path>.receipt.json``, binding the
@@ -358,6 +361,9 @@ def recorded_run(
     except (TypeError, ValueError) as exc:
         raise DataError("data.payload_invalid", f"run {id}: parameters are not strict JSON data: {exc}") from exc
     code_digests = _code_digests(root, code)
+    if description is not None and not isinstance(description, OperationDescription):
+        raise DataError("data.operation_description", "description must be an OperationDescription")
+    annotation = description._receipt_fields(root, code_digests) if description is not None else None
     registry_path = str(registry)
     before = load_registry(root, registry_path)
     run = RecordedRun(root, before, id)
@@ -368,6 +374,8 @@ def recorded_run(
         "run": id, "arguments": arguments, "code": code_digests, "python": platform.python_version(),
         "unregistered_inputs": dict(sorted(run._unregistered.items())),
     }
+    if annotation is not None:
+        receipt_parameters["operation_description"] = annotation
     actor = Actor("tool", RECORDED_RUN_ACTOR, _version())
     limitations = ("inputs are the ones the run declared; undeclared reads are not detected",)
     files: list[tuple[DataArtifact, str, bytes]] = []

@@ -161,7 +161,7 @@ receipt.  A registry entry written by hand without a receipt has evidence
 `unknown`.  Nothing reconstructs a receipt after the fact.
 
 `recorded_run(workspace, *, id, kind="data.transform", parameters=None,
-code=(), registry=...)` wraps one analysis step:
+code=(), registry=..., description=None)` wraps one analysis step:
 
 - `run.input(ref_or_path, role="input")` reads the bytes and returns their
   digest. For a registered input it parses the declared format, verifies
@@ -213,6 +213,17 @@ except RuntimeError:
 assert not (workspace / "results" / "broken.json").exists()
 assert read_registry(workspace).ids == ("raw.samples", "result.summary")
 ```
+
+To explain a recorded step in the HTML inspector, optionally pass
+`description=OperationDescription("Reduce observations", "analysis", docstring_from="analysis/reduce.py")`
+(import `OperationDescription` from `docforge.data`). The stage is one of
+`analysis`, `plot-data`, or `render`. Supply either `summary` or
+`docstring_from`; the latter reads only the first paragraph of the module
+docstring from a declared, digest-matched UTF-8 Python file (up to 256 KiB).
+This parses text without importing or running the file. The optional
+`operation_description` receipt entry explains the step but does not add
+inputs or prove anything beyond the existing receipt. To display it, the
+target must explicitly grant it as described in [Workspace](workspace.md).
 
 `recorded_run`, `import_artifact` and `write_registry` coordinate through
 an operating-system lock on `.docforge-data-writer.lock` in the workspace.
