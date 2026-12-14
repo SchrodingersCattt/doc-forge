@@ -227,9 +227,13 @@ def test_inspector_upstream_uses_whole_resource_state_and_exact_text() -> None:
     document = _document(BlockNode("p1", "paragraph", inlines=(_inline(source), _inline(REF, OCCURRENCE))))
     result = render_document(document, document_id="main", inspection={
         "resources": {
-            source: {"state": "current", "upstream": [REF]},
-            REF: {"state": "current", "record": {"serial": "9007199254740993"}},
+            source: {"state": "current", "label": "Derived measurement",
+                     "value": {"value": "12.6", "unit": "cm"}, "upstream": [REF]},
+            REF: {"state": "current", "label": "Primary sample", "value": {"value": "2.6", "unit": "cm"},
+                  "record": {"serial": "9007199254740993"},
+                  "upstream": ["data:archive"]},
             whole: {"state": "stale"},
+            "data:archive": {"state": "current", "label": "Archive input", "upstream": [source]},
         },
         "occurrences": {OCCURRENCE: {"state": "unavailable"}},
     })

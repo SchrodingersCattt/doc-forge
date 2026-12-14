@@ -32,13 +32,27 @@ svg [data-df-ref]:not([data-df-state="current"]){outline:1px dashed}
 .df-align-left{text-align:left}
 .df-align-center{text-align:center}
 .df-align-right{text-align:right}
-.df-inspector{position:fixed;top:0;right:0;bottom:0;width:26rem;max-width:100%;overflow:auto;box-sizing:border-box;padding:1rem;z-index:10}
+:root{--df-inspector-width:26rem}
+.df-inspector{position:fixed;top:0;right:0;bottom:0;width:var(--df-inspector-width);max-width:100%;overflow:auto;box-sizing:border-box;padding:1rem;z-index:10}
 .df-inspector[hidden]{display:none}
-.df-inspector dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem .75rem;margin:0 0 1rem}
+.df-inspector dl{display:grid;grid-template-columns:minmax(0,9rem) minmax(0,1fr);gap:.25rem .75rem;margin:0 0 1rem}
 .df-inspector dt{font-weight:600}
 .df-inspector dd{margin:0;overflow-wrap:anywhere}
 .df-inspector ul{margin:0;padding-left:1.2rem}
 .df-inspector button{font:inherit;cursor:pointer}
+@media (min-width:72rem){body.df-inspector-open{padding-right:var(--df-inspector-width);box-sizing:border-box}}
+.df-inspector h2{margin:.25rem 0 .75rem;overflow-wrap:anywhere}
+.df-inspector h3{margin:.8rem 0 .35rem;font-size:1rem}
+.df-inspector p{margin:.35rem 0 .75rem;overflow-wrap:anywhere}
+.df-inspector-value{font-size:1.35rem;font-weight:650}
+.df-inspector-state{display:inline-block;padding:.15rem .45rem;border:1px solid;border-radius:.35rem;font-size:.85rem}
+.df-inspector .df-lineage{list-style:none;margin:.2rem 0 .65rem;padding-left:.75rem}
+.df-lineage li{margin:.3rem 0;overflow-wrap:anywhere}
+.df-lineage li>.df-lineage{border-left:1px solid;padding-left:.85rem;margin:.2rem 0}
+.df-lineage-arrow{display:inline-block;margin-right:.45rem}
+.df-inspector details{padding:.55rem 0;border-top:1px solid;margin-top:.8rem}
+.df-inspector details summary{cursor:pointer}
+.df-inspector details[open] summary{margin-bottom:.65rem}
 .df-ref-link{background:none;border:0;padding:0;text-decoration:underline;text-align:left;overflow-wrap:anywhere}
 @media print{.df-inspector{display:none}}
 """
@@ -67,6 +81,8 @@ blockquote{margin:1rem 0;padding-left:1rem;border-left:3px solid var(--df-line)}
 .df-summary,.df-page-footer{color:var(--df-muted);font-size:.9em}
 .df-inspector{color:var(--df-fg);background:var(--df-panel);border-left:1px solid var(--df-line)}
 .df-ref-link{color:var(--df-accent)}
+.df-inspector .df-lineage li>.df-lineage,.df-inspector details{border-color:var(--df-line)}
+.df-inspector-state[data-state='current']{color:var(--df-muted)}
 """
 
 INSPECTOR_JS = """\
@@ -103,7 +119,8 @@ INSPECTOR_JS = """\
     state: "State recorded here"
   };
   var ORDER = Object.keys(LABELS);
-  var SKIP = { upstream: true, gaps: true };
+  var SKIP = { upstream: true, gaps: true, panels: true };
+  var TYPES = { data: "Data", figure: "Figure", claim: "Claim", relation: "Relation" };
   var opener = null;
   var selected = null;
 
@@ -134,8 +151,8 @@ INSPECTOR_JS = """\
       return !panel.contains(node);
     });
   }
-  function refButton(ref) {
-    var button = make("button", ref, "df-ref-link");
+  function refButton(ref, label) {
+    var button = make("button", label || ref, "df-ref-link");
     button.type = "button";
     button.addEventListener("click", function () { show(ref, null); });
     return button;
@@ -174,24 +191,115 @@ INSPECTOR_JS = """\
     body.appendChild(make("h3", title));
     body.appendChild(node);
   }
-  function describe(title, entry) {
-    block(title, fields(entry, 0));
-    var upstreamItems = Array.isArray(entry.upstream) ? entry.upstream.slice() : [];
-    if (Array.isArray(entry.gaps)) { upstreamItems = upstreamItems.concat(entry.gaps); }
-    if (Array.isArray(entry.upstream) || Array.isArray(entry.gaps)) {
-      var list = make("ul");
-      upstreamItems.forEach(function (item) {
-        var line = list.appendChild(make("li"));
-        if (typeof item === "string" && knownEntry(item)) { line.appendChild(refButton(item)); }
-        else if (typeof item === "string") { line.appendChild(make("span", item + " (no metadata in this page)")); }
-        else if (isObject(item)) {
-          var state = typeof item.state === "string" && own(STATES, item.state) ? item.state : "unknown";
-          var evidence = typeof item.evidence === "string" ? item.evidence : "";
-          line.appendChild(make("span", STATES[state] + (evidence ? " (" + evidence + ")" : "")));
-        } else { line.appendChild(make("span", "unavailable")); }
-      });
-      block("Upstream", upstreamItems.length ? list : make("p", "(none recorded)"));
+  function describe(title, entry, detail) {
+    detail.appendChild(make("h3", title));
+    detail.appendChild(fields(entry, 0));
+  }
+  function records(ref) {
+    var whole = withoutSelector(ref);
+    return entriesFor(ref).concat(whole === ref ? [] : entriesFor(whole));
+  }
+  function first(entries, key) {
+    for (var i = 0; i < entries.length; i++) {
+      if (isObject(entries[i]) && own(entries[i], key) && entries[i][key] !== null) {
+        return entries[i][key];
+      }
     }
+  }
+  function titleFor(ref, entries, element) {
+    var label = first(entries, "label");
+    if (typeof label === "string" && label.trim()) { return label; }
+    var kind = ref.split(":", 1)[0];
+    if (kind === "figure" && element && element.querySelector) {
+      var caption = element.querySelector("figcaption");
+      if (caption && caption.textContent.trim()) { return caption.textContent.trim(); }
+    }
+    if (first(entries, "record")) { return "Plot data point"; }
+    var id = withoutVersion(withoutSelector(ref)).split(":").slice(1).join(":");
+    return (TYPES[kind] || "Evidence") + (id ? ": " + id.replace(/[-_]+/g, " ") : "");
+  }
+  function scalar(value) {
+    return typeof value === "number" ? (Object.is(value, -0) ? "-0" : String(value)) :
+      typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
+  }
+  function quantity(entries) {
+    var raw = first(entries, "value");
+    var value = isObject(raw) ? raw.value : raw;
+    var unit = scalar(isObject(raw) ? raw.unit : first(entries, "unit"));
+    var uncertainty = scalar(isObject(raw) ? raw.uncertainty : first(entries, "uncertainty"));
+    var text = scalar(value);
+    if (!text) { return ""; }
+    return text + (uncertainty ? " ± " + uncertainty : "") + (unit ? " " + unit : "");
+  }
+  function summary(entries, element) {
+    var display = scalar(first(entries, "display"));
+    if (display) {
+      var unit = scalar(first(entries, "display_unit"));
+      return display + (unit ? " " + unit : "");
+    }
+    var datum = quantity(entries);
+    if (datum) { return datum; }
+    var record = first(entries, "record");
+    var units = first(entries, "units") || {};
+    if (isObject(record)) {
+      return Object.keys(record).filter(function (field) {
+        return field !== "key" && scalar(record[field]);
+      }).slice(0, 3).map(function (field) {
+        return field.replace(/_/g, " ") + ": " + scalar(record[field]) +
+          (typeof units[field] === "string" && units[field] ? " " + units[field] : "");
+      }).join(" · ");
+    }
+    return scalar(first(entries, "statement")) ||
+      (element && element.classList.contains && element.classList.contains("df-data") ?
+        (element.textContent || "").trim().slice(0, 120) : "");
+  }
+  function upstreamItems(entries) {
+    var links = new Set();
+    var gaps = [];
+    entries.forEach(function (entry) {
+      if (Array.isArray(entry.upstream)) { entry.upstream.forEach(function (item) { links.add(item); }); }
+      if (Array.isArray(entry.gaps)) { gaps = gaps.concat(entry.gaps); }
+    });
+    return Array.from(links).concat(gaps);
+  }
+  function evidenceTree(items, depth, path, budget) {
+    var list = make("ul", undefined, "df-lineage");
+    var shown = 0;
+    for (var i = 0; i < items.length && shown < 8 && budget.left > 0; i++) {
+      var item = items[i];
+      budget.left -= 1;
+      shown += 1;
+      var node = list.appendChild(make("li"));
+      var arrow = make("span", "←", "df-lineage-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      node.appendChild(arrow);
+      if (typeof item === "string" && knownEntry(item)) {
+        var child = records(item);
+        var state = first(child, "state");
+        node.appendChild(refButton(item, titleFor(item, child)));
+        if (state && state !== "current") { node.appendChild(make("span", " [" + state + "]")); }
+        if (!path.has(item) && depth < 2) {
+          var nested = upstreamItems(child);
+          if (nested.length) { node.appendChild(evidenceTree(nested, depth + 1, new Set(path).add(item), budget)); }
+        }
+      } else if (isObject(item)) {
+        var gap = typeof item.state === "string" && own(STATES, item.state) ? item.state : "unknown";
+        node.appendChild(make("span", item.evidence === "truncated" ?
+          "More evidence beyond this page" : STATES[gap]));
+      } else {
+        node.appendChild(make("span", "Evidence not available in this page"));
+      }
+    }
+    if (shown < items.length) {
+      list.appendChild(make("li", (items.length - shown) + " more links; open an upstream item to inspect further."));
+    }
+    return list;
+  }
+  function collapsible(title) {
+    var detail = make("details");
+    detail.appendChild(make("summary", title));
+    body.appendChild(detail);
+    return detail;
   }
   function select(element) {
     if (selected) { selected.classList.remove("df-selected"); }
@@ -212,26 +320,35 @@ INSPECTOR_JS = """\
       ? states.find(function (state) { return state !== "current"; }) || "current"
       : "unknown";
     clear(body);
-    if (meta.lineage_limited === true) {
-      body.appendChild(make("p", "Lineage truncated: the walk stopped at its node or depth limit, so upstream evidence may be incomplete."));
-    }
     select(element);
-    heading.textContent = withoutVersion(ref);
-    var summary = make("dl");
-    row(summary, "Reference", make("span", ref));
-    if (whole !== ref) { row(summary, "Selector", make("span", ref.slice(whole.length + 1))); }
-    if (whole.indexOf("@") >= 0) { row(summary, "Pinned version", make("span", whole.slice(whole.indexOf("@") + 1))); }
-    row(summary, "State", make("span", STATES[state]));
-    if (occurrence) { row(summary, "Occurrence", make("span", occurrence)); }
-    body.appendChild(summary);
-    if (occurrence && own(occurrences, occurrence) && isObject(occurrences[occurrence])) {
-      block("This occurrence", fields(occurrences[occurrence], 0));
-    }
+    heading.textContent = titleFor(ref, entries, element);
+    var headline = summary((local ? [local] : []).concat(entries), element);
+    if (headline) { body.appendChild(make("p", headline, "df-inspector-value")); }
+    var badge = make("span", state === "current" ? "Current version" : STATES[state], "df-inspector-state");
+    badge.setAttribute("data-state", state);
+    body.appendChild(badge);
     if (!entries.length) {
-      body.appendChild(make("p", "No inspection metadata was supplied for this reference, so its state is unknown."));
+      body.appendChild(make("p", "No inspection metadata was supplied for this reference."));
     }
-    exact.forEach(function (entry) { describe("Recorded for this reference", entry); });
-    base.forEach(function (entry) { describe("Recorded for " + whole, entry); });
+    var panels = first(entries, "panels");
+    if (Array.isArray(panels)) {
+      var parts = make("ul");
+      panels.forEach(function (part) {
+        if (typeof part === "string" && knownEntry(part)) {
+          parts.appendChild(make("li")).appendChild(refButton(part, titleFor(part, records(part))));
+        }
+      });
+      if (parts.firstChild) { block("Figure panels", parts); }
+    }
+    var upstream = upstreamItems(entries);
+    if (upstream.length) {
+      block("Upstream evidence", evidenceTree(upstream, 0, new Set([ref]), {left: 24}));
+    } else if (entries.length && !(Array.isArray(panels) && panels.length)) {
+      body.appendChild(make("p", "No upstream evidence recorded for this selection."));
+    }
+    if (meta.lineage_limited === true) {
+      body.appendChild(make("p", "Lineage truncated: some upstream evidence is outside this preview."));
+    }
     var same = handles().filter(function (other) {
       return other !== element && other.getAttribute("data-df-ref") === ref;
     });
@@ -250,14 +367,25 @@ INSPECTOR_JS = """\
         });
         uses.appendChild(make("li")).appendChild(button);
       });
-      block(element ? "Also used in this page" : "Used in this page", uses);
+      collapsible(element ? "Also used in this page" : "Used in this page").appendChild(uses);
     }
+    var detail = collapsible("Verification details");
+    var pins = make("dl");
+    row(pins, "Reference", make("span", ref));
+    if (whole !== ref) { row(pins, "Selector", make("span", ref.slice(whole.length + 1))); }
+    if (occurrence) { row(pins, "Occurrence", make("span", occurrence)); }
+    detail.appendChild(pins);
+    if (local) { describe("This occurrence", local, detail); }
+    exact.forEach(function (entry) { describe("Recorded for this reference", entry, detail); });
+    base.forEach(function (entry) { describe("Recorded for the whole resource", entry, detail); });
     panel.hidden = false;
+    if (doc.body) { doc.body.classList.add("df-inspector-open"); }
     live.textContent = "Inspector: " + withoutVersion(ref) + ", state " + state;
     heading.focus();
   }
   function close() {
     panel.hidden = true;
+    if (doc.body) { doc.body.classList.remove("df-inspector-open"); }
     select(null);
     live.textContent = "Inspector closed";
     if (opener && opener.focus) { opener.focus(); }

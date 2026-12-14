@@ -400,6 +400,18 @@ These may change without a new contract version:
   attribute order and white space;
 - which tag a block uses beyond the semantic choices above.
 
+## Evidence-first inspection
+
+Selecting a handle opens its readable label, displayed value or plot record,
+freshness, and a linked tree of available upstream evidence. The initial
+tree is bounded; select a node to inspect more. Unknown or unavailable links
+are shown as such, without naming omitted nodes. A saved figure may advertise
+the pinned references of its own direct panels in `panels` (containment, not
+scientific provenance). Select a panel, series or mark to inspect its data.
+A reference, exact pinned version, selector, occurrence and receipt fields
+remain available in the collapsed **Verification details** section.
+References and DOM contracts are unchanged; this is a new default presentation.
+
 ## Limitations
 
 - An inspection record may include `gaps`: status objects with only `state`
