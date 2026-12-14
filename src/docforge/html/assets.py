@@ -222,12 +222,16 @@ INSPECTOR_JS = """\
     return typeof value === "number" ? (Object.is(value, -0) ? "-0" : String(value)) :
       typeof value === "string" ? value : typeof value === "boolean" ? String(value) : "";
   }
+  function summaryScalar(value) {
+    var text = scalar(value);
+    return /\\bsha-?256\\s*[:=]?\\s*[a-f0-9]{64}\\b/i.test(text) ? "" : text;
+  }
   function quantity(entries) {
     var raw = first(entries, "value");
     var value = isObject(raw) ? raw.value : raw;
     var unit = scalar(isObject(raw) ? raw.unit : first(entries, "unit"));
     var uncertainty = scalar(isObject(raw) ? raw.uncertainty : first(entries, "uncertainty"));
-    var text = scalar(value);
+    var text = summaryScalar(value);
     if (!text) { return ""; }
     return text + (uncertainty ? " ± " + uncertainty : "") + (unit ? " " + unit : "");
   }
@@ -243,15 +247,15 @@ INSPECTOR_JS = """\
     var units = first(entries, "units") || {};
     if (isObject(record)) {
       return Object.keys(record).filter(function (field) {
-        return field !== "key" && scalar(record[field]);
+        return field !== "key" && summaryScalar(record[field]);
       }).slice(0, 3).map(function (field) {
         return field.replace(/_/g, " ") + ": " + scalar(record[field]) +
           (typeof units[field] === "string" && units[field] ? " " + units[field] : "");
       }).join(" · ");
     }
-    return scalar(first(entries, "statement")) ||
+    return summaryScalar(first(entries, "statement")) ||
       (element && element.classList.contains && element.classList.contains("df-data") ?
-        (element.textContent || "").trim().slice(0, 120) : "");
+        summaryScalar(element.textContent || "").trim().slice(0, 120) : "");
   }
   function upstreamItems(entries) {
     var links = new Set();
@@ -291,7 +295,15 @@ INSPECTOR_JS = """\
       }
     }
     if (shown < items.length) {
-      list.appendChild(make("li", (items.length - shown) + " more links; open an upstream item to inspect further."));
+      var more = list.appendChild(make("li")).appendChild(make("details"));
+      more.appendChild(make("summary", "Show " + (items.length - shown) + " more links"));
+      var expanded = false;
+      more.addEventListener("toggle", function () {
+        if (more.open && !expanded) {
+          expanded = true;
+          more.appendChild(evidenceTree(items.slice(shown), 2, path, {left: 8}));
+        }
+      });
     }
     return list;
   }
