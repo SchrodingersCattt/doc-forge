@@ -9,6 +9,7 @@ rest of an upstream table.
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Any, Callable
 
 from ..contracts import ResourceRef, parse_ref
@@ -17,8 +18,6 @@ from ..data.resolver import json_safe
 from ..data.operations import public_operation
 
 
-MAX_NODES = 24
-MAX_DEPTH = 8
 _ROW = "row["
 
 
@@ -149,7 +148,7 @@ def expand_lineage(
             entry.pop("producer", None)
             _scrub(entry, authorize, resolver)
     roots: list[str] = []
-    queue: list[tuple[str, int]] = []
+    queue: deque[str] = deque()
     for key, entry in resources.items():
         try:
             ref = parse_ref(key)
@@ -160,15 +159,13 @@ def expand_lineage(
         if isinstance(entry, dict):
             for item in entry.get("upstream", ()):
                 if isinstance(item, str):
-                    queue.append((item, 1))
+                    queue.append(item)
     root_ids = set(roots)
     seen: set[str] = set()
     resolved: set[str] = set()
     unknown: list[str] = []
-    truncated: list[str] = []
-    limited = False
 
-    def absorb(ref_text: str, depth: int) -> None:
+    def absorb(ref_text: str) -> None:
         try:
             ref = parse_ref(ref_text)
         except ValueError:
@@ -198,7 +195,7 @@ def expand_lineage(
             record["gaps"] = gaps
         for item in record.get("upstream", ()):
             if isinstance(item, str):
-                queue.append((item, depth + 1))
+                queue.append(item)
         record = json_safe(record)
         previous = resources.get(ref_text)
         if isinstance(previous, dict):
@@ -214,25 +211,12 @@ def expand_lineage(
         if ref_text in seen:
             continue
         seen.add(ref_text)
-        absorb(ref_text, 0)
-    expanded = 0
+        absorb(ref_text)
     while queue:
-        ref_text, depth = queue.pop(0)
-        if ref_text in seen:
-            continue
-        if depth > MAX_DEPTH or expanded >= MAX_NODES:
-            limited = True
-            truncated.append(ref_text)
+        ref_text = queue.popleft()
+        if ref_text not in seen:
             seen.add(ref_text)
-            continue
-        seen.add(ref_text)
-        expanded += 1
-        absorb(ref_text, depth)
+            absorb(ref_text)
     for ref_text in unknown:
         if ref_text not in root_ids:
             _retire(resources, resolved, ref_text, _status("unknown", "unknown"))
-    for ref_text in truncated:
-        if ref_text not in root_ids:
-            _retire(resources, resolved, ref_text, _status("unavailable", "truncated"))
-    if limited:
-        metadata["lineage_limited"] = True

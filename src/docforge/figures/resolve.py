@@ -35,6 +35,7 @@ class ProviderContext:
 class ProviderRender:
     payload: bytes
     capabilities: CapabilityReport
+    interactive: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ class ResolvedPanel:
     raster: bytes = b""
     raster_size: tuple[int, int] = (0, 0)
     provider_report: CapabilityReport | None = None
+    interactive: Mapping[str, Any] | None = None
 
     @property
     def table_fields(self) -> tuple[str, ...]:
@@ -236,7 +238,15 @@ def resolve_figure(
             source = ResourceRef("figure", spec.id, part=f"{panel.id}/capture", version=digest)
             pins.append(InputPin("scene-capture", panel.id, digest))
             bindings.append(Binding("scene-capture", str(source), digest))
-            rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size, provider_report=capture.capabilities)
+            if capture.interactive is not None:
+                from .interactive import validate_panel
+
+                validate_panel(capture.interactive)
+                if capture.interactive["id"] != panel.id:
+                    raise ValueError("interactive representation belongs to another panel")
+                pins.append(InputPin("scene-interactive", panel.id, digest_json(capture.interactive)))
+            rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size,
+                                     provider_report=capture.capabilities, interactive=capture.interactive)
         panels.append(rendered)
     version = Snapshot(tuple(pins)).digest
     figure_ref = ResourceRef("figure", spec.id, version=version)

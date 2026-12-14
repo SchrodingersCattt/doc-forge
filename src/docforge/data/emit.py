@@ -44,7 +44,7 @@ from .errors import DataError, single_line
 from .formats import parse_payload, table_delimiter
 from .model import DataArtifact
 from .observe import RECORDED_RUN_ACTOR, matches_input, observe
-from .operations import OperationDescription
+from .operations import OperationDescription, describe_script
 from .registry import DEFAULT_REGISTRY, _WRITER_LOCK, DataRegistry, _registry_writer, _staged_registry, load_registry
 
 
@@ -363,6 +363,14 @@ def recorded_run(
     code_digests = _code_digests(root, code)
     if description is not None and not isinstance(description, OperationDescription):
         raise DataError("data.operation_description", "description must be an OperationDescription")
+    if description is None and len(code_digests) == 1:
+        source, expected = next(iter(code_digests.items()))
+        if source.endswith(".py"):
+            try:
+                description = describe_script(root / source, expected=expected)
+            except (ValueError, OSError, TypeError):
+                # An optional annotation must never break a legacy data run.
+                description = None
     annotation = description._receipt_fields(root, code_digests) if description is not None else None
     registry_path = str(registry)
     before = load_registry(root, registry_path)
@@ -376,6 +384,7 @@ def recorded_run(
     }
     if annotation is not None:
         receipt_parameters["operation_description"] = annotation
+        receipt_parameters["operation_declaration"] = {**description.to_dict(), **annotation}
     actor = Actor("tool", RECORDED_RUN_ACTOR, _version())
     limitations = ("inputs are the ones the run declared; undeclared reads are not detected",)
     files: list[tuple[DataArtifact, str, bytes]] = []

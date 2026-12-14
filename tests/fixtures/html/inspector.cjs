@@ -38,6 +38,7 @@ const [opener, measurement] = handles.map(attrs => new Element(attrs));
 const document = new Element();
 document.getElementById = id => ids[id];
 document.createElement = tag => new Element({}, tag);
+document.createElementNS = (_, tag) => document.createElement(tag);
 document.body = new Element();
 document.querySelectorAll = () => [opener, measurement];
 vm.runInNewContext(script, { document, window: {} });
@@ -51,9 +52,13 @@ function visibleText(element) {
 }
 assert.equal(ids["df-inspector-title"].textContent, "Derived measurement");
 assert.match(visibleText(body), /12\.6 cm/);
-assert.match(visibleText(body), /Producing step.*Combine samples.*Reduce the input series.*reduce\.py.*Upstream evidence/);
+assert.match(visibleText(body), /Upstream evidence.*Combine samples/);
+findText(body, "Combine samples").listeners.click();
+assert.match(visibleText(body), /Reduce the input series/);
+assert.ok(body.children.some(el => el.tag === "details" && visibleText(el).includes("Verification details")));
+document.listeners.click({target: opener});
 assert.match(visibleText(body), /Primary sample/);
-assert.match(visibleText(body), /Archive input/);
+assert.ok(findText(body, "Primary sample"));
 assert.doesNotMatch(visibleText(body), /sha256:|Pinned version|Occurrence/);
 assert.ok(body.children.some(child => child.tag === "details" && child.children[0].textContent === "Verification details"));
 assert.equal(document.body.classList.has("df-inspector-open"), true);
@@ -62,14 +67,13 @@ function findText(element, text) {
   return element.children.map(child => findText(child, text)).find(Boolean);
 }
 assert.doesNotMatch(visibleText(body), /Observation 8/);
-const more = body.children.find(child => child.tag === "ul").children.at(-1).firstChild;
-assert.equal(more.firstChild.textContent, "Show 1 more links");
-more.open = true;
-more.listeners.toggle();
+const more = findText(body, "Show 1 more links");
+more.listeners.click();
 assert.match(visibleText(body), /Observation 8/);
 findText(body, "Observation 8").listeners.click();
 assert.equal(ids["df-inspector-title"].textContent, "Observation 8");
 document.listeners.click({ target: opener });
+findText(body, "Primary sample").listeners.click();
 findText(body, "Archive input").listeners.click();
 assert.doesNotMatch(visibleText(body), /SHA-256|Local source/);
 assert.ok(findText(body, "Local source | SHA-256 " + "b".repeat(64)));

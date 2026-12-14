@@ -1,0 +1,35 @@
+.df-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+[data-df-ref]{cursor:pointer}
+[data-df-ref]:focus{outline:2px solid;outline-offset:2px}
+[data-df-ref][data-df-state="stale"]::after{content:" [stale]"}
+[data-df-ref][data-df-state="unknown"]::after{content:" [unknown]"}
+[data-df-ref][data-df-state="unavailable"]::after{content:" [unavailable]"}
+svg [data-df-ref]:not([data-df-state="current"]){outline:1px dashed}
+.df-invalid-handle::after{content:" [invalid reference]"}
+.df-selected{outline:2px dotted;outline-offset:2px}
+.df-align-left{text-align:left}
+.df-align-center{text-align:center}
+.df-align-right{text-align:right}
+:root{--df-inspector-width:26rem}
+.df-inspector{position:fixed;top:0;right:0;bottom:0;width:var(--df-inspector-width);max-width:100%;overflow:auto;box-sizing:border-box;padding:1rem;z-index:10}
+.df-inspector[hidden]{display:none}
+.df-inspector dl{display:grid;grid-template-columns:minmax(0,9rem) minmax(0,1fr);gap:.25rem .75rem;margin:0 0 1rem}
+.df-inspector dt{font-weight:600}
+.df-inspector dd{margin:0;overflow-wrap:anywhere}
+.df-inspector ul{margin:0;padding-left:1.2rem}
+.df-inspector button{font:inherit;cursor:pointer}
+@media (min-width:72rem){body.df-inspector-open{padding-right:var(--df-inspector-width);box-sizing:border-box}}
+.df-inspector h2{margin:.25rem 0 .75rem;overflow-wrap:anywhere}
+.df-inspector h3{margin:.8rem 0 .35rem;font-size:1rem}
+.df-inspector p{margin:.35rem 0 .75rem;overflow-wrap:anywhere}
+.df-inspector-value{font-size:1.35rem;font-weight:650}
+.df-inspector-state{display:inline-block;padding:.15rem .45rem;border:1px solid;border-radius:.35rem;font-size:.85rem}
+.df-inspector .df-lineage{list-style:none;margin:.2rem 0 .65rem;padding-left:.75rem}
+.df-lineage li{margin:.3rem 0;overflow-wrap:anywhere}
+.df-lineage li>.df-lineage{border-left:1px solid;padding-left:.85rem;margin:.2rem 0}
+.df-lineage-arrow{display:inline-block;margin-right:.45rem}
+.df-inspector details{padding:.55rem 0;border-top:1px solid;margin-top:.8rem}
+.df-inspector details summary{cursor:pointer}
+.df-inspector details[open] summary{margin-bottom:.65rem}
+.df-ref-link{background:none;border:0;padding:0;text-decoration:underline;text-align:left;overflow-wrap:anywhere}
+@media print{.df-inspector{display:none}}

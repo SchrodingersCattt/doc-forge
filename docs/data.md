@@ -560,3 +560,29 @@ selector that starts with `/`; read the artifact id from
   machine paths with `data.inspection_private`. JSON pointer selectors appear
   in inspection records as URI fragments, for example `#/mean`.
 - `register_format` is per process.
+
+## Static operation declarations
+
+Import `describe_script` and `OperationDescription` from
+`docforge.provenance`. A single declared Python source supplies a
+first-paragraph module docstring by default. An explicit description
+takes precedence. Missing, oversized or unsupported annotations do not
+prevent a legacy run from completing. Direct extraction reports errors.
+The parser reads at most 256 KiB plus one byte, checks the code pin
+when supplied and never imports the source.
+
+```python
+"""Aggregate observations by sample."""
+OPERATION = {"title": "Average observations", "stage": "analysis",
+             "inputs": ["observations"], "outputs": ["summary"],
+             "parameters": {"group": "sample identifier"}}
+```
+
+One literal dictionary may override title, summary, stage (import,
+analysis, plot-data, render), inputs, outputs and parameters.
+The `docforge.operation.v1` declaration records intent in
+`operation_declaration`. Only actual receipt bindings form edges.
+Target grants continue to govern summaries separately from data.
+The activity key uses the receipt digest. An operation node reveals
+only the allowed description and code basenames, never the declared
+parameters or code body.

@@ -161,11 +161,13 @@ def _check_html_payload(payload: bytes, *, asset_root: Path | None = None) -> Va
         # Older libxml2 may silently truncate a script after crossing its
         # input lookahead limit, even though the exact trusted bytes are
         # present. Reparse only that diagnosed case, within a byte limit.
+        # MathML diagnostics can fill the libxml error buffer before the
+        # lookup limit is reached. Require the exact bytes and a prefix.
         # All structural, network, exact script and CSP checks still run.
         trusted_script = f"<script>{INSPECTOR_JS}</script>".encode("utf-8")
         if (
             len(payload) <= 32 * 1024 * 1024
-            and any(error.message == "Huge input lookup" for error in parser.error_log)
+            and (len(payload) > 10_000_000 or any(error.message == "Huge input lookup" for error in parser.error_log))
             and payload.count(trusted_script) == 1
         ):
             scripts = root.xpath('//script[not(@type)]')
