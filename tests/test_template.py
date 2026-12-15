@@ -1724,6 +1724,14 @@ def test_citation_base_reuses_shared_keys_for_all_commands(tmp_path: Path) -> No
     assert "S1.\tSI only." in text
 
 
+def test_shared_only_supplement_omits_bibliography_by_default(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(tmp_path, r"Reused \citep{shared}.")
+    assert "Reused [1]." in text
+    assert result.reference_keys == ()
+    assert "REFERENCES" not in text
+    assert "Shared. Journal" not in text
+
+
 def test_sparse_main_numbers_do_not_offset_si_labels() -> None:
     from docforge.markdown.template import _citation_plan
     _, mapping, _ = _citation_plan(
