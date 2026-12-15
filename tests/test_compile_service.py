@@ -139,15 +139,15 @@ def test_template_backed_build_matches_legacy_and_hands_off_citations(tmp_path: 
     assert _part(out / "main.docx") == _part(legacy)
 
 
-def test_supplement_uses_local_numbers_for_citep_even_for_a_shared_key(tmp_path: Path) -> None:
+def test_supplement_inherits_shared_key_for_citep(tmp_path: Path) -> None:
     root = _workspace(tmp_path / "ws")
     (root / "text" / "si.md").write_text("# Supplement\n\nLocal \\citep{shared,extra}.\n", encoding="utf-8")
     result = compile_targets(root, _spec(), BuildRequest(targets=("si",)), output_dir=tmp_path / "out")
     assert result.success, result.pipeline.report
     paragraphs = [paragraph.text for paragraph in Document(tmp_path / "out" / "si.docx").paragraphs]
-    assert "Local [S1–S2]." in paragraphs
-    assert any(text.startswith("S1.\tShared.") for text in paragraphs)
-    assert any(text.startswith("S2.\tExtra.") for text in paragraphs)
+    assert "Local [1,S1]." in paragraphs
+    assert not any(text.startswith("S1.\tShared.") for text in paragraphs)
+    assert any(text.startswith("S1.\tExtra.") for text in paragraphs)
 
 
 def test_manifest_records_resolved_config_and_one_snapshot(tmp_path: Path) -> None:

@@ -1714,17 +1714,24 @@ def _si_with_citation_base(tmp_path: Path, si_text: str, **options):
     return result, "\n".join(paragraph.text for paragraph in Document(si_output).paragraphs)
 
 
-def test_citation_base_applies_only_to_mainref(tmp_path: Path) -> None:
-    """``\\cite`` of a key in the base gets a local number, as in tex2docx."""
-
+def test_citation_base_reuses_shared_keys_for_all_commands(tmp_path: Path) -> None:
     result, text = _si_with_citation_base(
-        tmp_path, "SI main \\mainref{shared}, local \\cite{shared}, new \\citep{si_only}."
+        tmp_path, r"SI main \mainref{shared}, reused \cite{shared}, new \citep{si_only}."
     )
-    assert "SI main [1], local [S1], new [S2]." in text
-    assert result.citation_map == {"shared": "S1", "si_only": "S2"}
-    assert result.reference_keys == ("shared", "si_only")
-    assert "S1.\tShared." in text
-    assert "S2.\tSI only." in text
+    assert "SI main [1], reused [1], new [S1]." in text
+    assert result.citation_map == {"shared": 1, "si_only": "S1"}
+    assert result.reference_keys == ("si_only",)
+    assert "S1.\tSI only." in text
+
+
+def test_sparse_main_numbers_do_not_offset_si_labels() -> None:
+    from docforge.markdown.template import _citation_plan
+    _, mapping, _ = _citation_plan(
+        [("new", False), ("shared", False), ("next", False)],
+        {"shared": "Existing", "new": "First", "next": "Second"},
+        {"shared": 15, "last": 30},
+    )
+    assert mapping == {"shared": 15, "new": "S1", "next": "S2"}
 
 
 def test_citation_base_mainref_only_keeps_inherited_number(tmp_path: Path) -> None:

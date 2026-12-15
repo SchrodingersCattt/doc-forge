@@ -221,10 +221,8 @@ writes `<target>.citations.json` (schema `docforge.compile.citations.v1`: the
 `citation_map`, used citations, reference keys, numbering policy, scope and
 prefix of the assembly, without paths) as artifact `<target>.citations`.  A
 dependent target consumes that artifact as `--citation-base`. In the
-supplement, `\mainref{key}` uses the main document's number when the key
-occurs in its map. `\cite{key}` and `\citep{key}` assign local supplement
-numbers, including for a key also cited by the main document and for a key
-written with both commands. The supplement's
+supplement, Markdown citation commands reuse the main number for each shared
+key. New keys receive S1, S2 and subsequent labels. The supplement's
 automatic bibliography lists its local entries. When a target depends on several such targets,
 `citations_from` must name one.  Setting the `citation_base` option and
 inheriting from a dependency at the same time is refused.  `tex-docx` does

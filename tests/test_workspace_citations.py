@@ -94,9 +94,9 @@ def test_main_and_supplement_citations_match_in_word_and_html(
             [visible("1–3")],
         ),
         "si": (
-            f"Cluster{space}{visible('1–3,S1–S2')} onward{space}{visible('1')}"
-            f" then{space}{visible('S1')} and{space}{visible('S2')}.",
-            [visible(value) for value in ("1–3,S1–S2", "1", "S1", "S2")],
+            f"Cluster{space}{visible('1–3,S1')} onward{space}{visible('1')}"
+            f" then{space}{visible('1')} and{space}{visible('S1')}.",
+            [visible(value) for value in ("1–3,S1", "1", "1", "S1")],
         ),
     }
     for target, (text, labels) in expected.items():
@@ -111,7 +111,7 @@ def test_main_and_supplement_citations_match_in_word_and_html(
         record = json.loads((output / f"{target}.citations.json").read_text(encoding="utf-8"))
         assert record["citation_format"] == resolved_format
         assert record["inherited_citation_map"] == ({"alpha": 1, "beta": 2, "gamma": 3} if target == "si" else {})
-        assert record["citation_map"]["alpha"] == ("S1" if target == "si" else 1)
+        assert record["citation_map"]["alpha"] == 1
         if target == "main":
             html_cell, = page.xpath("//table//td")
             native_cell = native.tables[0].cell(1, 0)

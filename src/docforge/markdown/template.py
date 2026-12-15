@@ -358,22 +358,13 @@ def _citation_plan(
     cited: Sequence[tuple[str, bool]], bibliography: Mapping[str, str | BibliographyEntry],
     base: Mapping[str, int] | None, *, numbering: str = "first-citation"
 ) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
-    """Number citations the way ``tex2docx`` does.
-
-    ``cited`` comes from :func:`_citation_uses`. An inherited command
-    (``\\mainref``) uses the number from ``base`` when the key has one.
-    Every other citation, including ``\\cite`` of a key that is in ``base``,
-    gets the document's own number (``S1``, ``S2`` ... when a base is given).
-
-    Returns ``(used, mapping, inherited)``. ``mapping`` is one number per key
-    for the manifest and the reference list: the local number when the key
-    has one, otherwise the inherited number. ``inherited`` holds the base
-    numbers used by inherited commands.
-    """
-
+    """Reuse main numbers by key and assign independent S labels to new keys."""
     from ..bibliography.resolver import plan_citation_keys
 
-    return plan_citation_keys(cited, bibliography, base, numbering=numbering)
+    return plan_citation_keys(
+        cited,
+        bibliography, base, numbering=numbering,
+    )
 
 
 def _extract_abstract(blocks: Iterable[Block]) -> tuple[str, tuple[Block, ...]]:
@@ -769,6 +760,8 @@ def _override_run_size(element, points: float) -> None:
 
 def _remove_run_emphasis(element, *, preserve_math: bool = False) -> None:
     for properties in element.iter(qn("w:rPr")):
+        if preserve_math and properties.find(qn("w:vertAlign")) is not None:
+            continue
         tags = ("b", "bCs") if preserve_math else ("b", "bCs", "i", "iCs")
         for tag in tags:
             for node in list(properties.findall(qn("w:" + tag))):
