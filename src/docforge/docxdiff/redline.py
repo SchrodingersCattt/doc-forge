@@ -2352,8 +2352,20 @@ def _table_is_deleted(table: etree._Element) -> bool:
     return bool(rows) and all(row.find("./w:trPr/w:del", NS) is not None for row in rows)
 
 
+def _uncommented_drawing(paragraph: etree._Element) -> etree._Element:
+    """Prepare a drawing for revision markup without tracking the review itself."""
+    result = copy.deepcopy(paragraph)
+    for local in _COMMENT_MARKERS:
+        for marker in list(result.iter(f"{{{W}}}{local}")):
+            parent = marker.getparent()
+            parent.remove(marker)
+            if parent.tag == f"{{{W}}}r" and all(c.tag == f"{{{W}}}rPr" for c in parent):
+                parent.getparent().remove(parent)
+    return result
+
+
 def _carry_drawing_anchors(base: etree._Element, current: etree._Element) -> etree._Element:
-    """Keep both point and range comments on the same side of an identical image."""
+    """Keep both point and range comments on the same side of the image."""
     result = copy.deepcopy(current)
     existing = _comment_counts(current)
     insert_at = 1 if len(result) and result[0].tag == f"{{{W}}}pPr" else 0
@@ -3225,8 +3237,23 @@ def create_tracked_docx(
                 )
                 needs_passthrough = _needs_passthrough(old.element) or _needs_passthrough(new.element)
                 if (_normalize(old.text) != _normalize(new.text) and needs_passthrough) or changed_drawing:
-                    children.append(_mark_paragraph(carry_base(old.element), "del", context))
-                    children.append(_mark_paragraph(new.element, "ins", context))
+                    previous, replacement = carry_base(old.element), new.element
+                    transfer = (
+                        changed_drawing and _bare_drawing_paragraph(old.element)
+                        and _bare_drawing_paragraph(new.element)
+                        and (_comment_counts(old.element) or _comment_counts(new.element))
+                    )
+                    if transfer:
+                        previous = _uncommented_drawing(previous)
+                        replacement = _uncommented_drawing(replacement)
+                    children.append(_mark_paragraph(previous, "del", context))
+                    inserted = _mark_paragraph(replacement, "ins", context)
+                    if transfer:
+                        # Keep references outside the revision so accepting the change
+                        # leaves each comment attached to the new picture.
+                        inserted = _carry_drawing_anchors(new.element, inserted)
+                        inserted = _carry_drawing_anchors(old.element, inserted)
+                    children.append(inserted)
                     summary["changed"] += 1
                     record(
                         "paragraph-replace",

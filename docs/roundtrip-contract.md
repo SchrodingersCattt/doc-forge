@@ -174,3 +174,5 @@ When an image is unchanged, the redline keeps the current drawing and its
 relationship ID. Review comments retain their positions before or around the
 image. Styles referenced by comments and their anchors are resolved against
 the current styles, including inherited and linked styles from the review.
+When one picture replaces another, its comment anchors surround the inserted
+drawing outside the revision so that acceptance preserves the selection.

@@ -118,3 +118,25 @@ def test_identical_figure_retains_comment_positions_and_styles(tmp_path: Path) -
         return [(n.tag, n.get(qn("w:id"))) for n in paragraph.iter()
                 if n.tag == qn("w:drawing") or "comment" in n.tag]
     assert positions(result.paragraphs[-1]._p) == positions(p)
+
+
+def test_replaced_picture_keeps_comment_range_after_acceptance(tmp_path: Path) -> None:
+    from docforge.docxdiff.redline import _accepted_revision_view, NS
+
+    base, current, tracked = (tmp_path / name for name in ("base.docx", "now.docx", "out.docx"))
+    _write(base, _png(tmp_path, "a.png"), "See figure.")
+    _write(current, _png(tmp_path, "b.png", second=True), "See figure.")
+    doc = Document(base)
+    for label in ("Check marker.", "Check caption."):
+        doc.add_comment(doc.paragraphs[-1].runs[0], label, author="Reviewer")
+    doc.save(base)
+    create_tracked_docx(base, current, tracked, workers=1)
+    with zipfile.ZipFile(tracked) as archive:
+        document = etree.fromstring(archive.read("word/document.xml"))
+    for root in (document, _accepted_revision_view(document)):
+        paragraph = root.find(".//w:drawing", NS).xpath("ancestor::w:p[1]", namespaces=NS)[0]
+        assert len(root.findall(".//w:commentReference", NS)) == 2
+        assert len(paragraph.findall("./w:r/w:commentReference", NS)) == 2
+        sequence = [etree.QName(node).localname for node in paragraph.iter()
+                    if node.tag.endswith(("}drawing", "}commentRangeStart", "}commentRangeEnd"))]
+        assert sequence == ["commentRangeStart"] * 2 + ["drawing"] + ["commentRangeEnd"] * 2
