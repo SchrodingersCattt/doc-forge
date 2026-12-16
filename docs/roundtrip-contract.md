@@ -167,3 +167,10 @@ Template-backed Markdown reuses main numbers by bibliography key for
 `\cite`, `\citep` and `\mainref` when a citation base is supplied.
 New entries start at S1. Legacy `tex2docx` retains command-specific
 inheritance through `\mainref`.
+
+## Tracked Word drawings
+
+When an image is unchanged, the redline keeps the current drawing and its
+relationship ID. Review comments retain their positions before or around the
+image. Styles referenced by comments and their anchors are resolved against
+the current styles, including inherited and linked styles from the review.

@@ -2352,6 +2352,27 @@ def _table_is_deleted(table: etree._Element) -> bool:
     return bool(rows) and all(row.find("./w:trPr/w:del", NS) is not None for row in rows)
 
 
+def _carry_drawing_anchors(base: etree._Element, current: etree._Element) -> etree._Element:
+    """Keep both point and range comments on the same side of an identical image."""
+    result = copy.deepcopy(current)
+    existing = _comment_counts(current)
+    insert_at = 1 if len(result) and result[0].tag == f"{{{W}}}pPr" else 0
+    after = False
+    for child in base:
+        if child.find(".//w:drawing", NS) is not None:
+            after = True
+        for event in _events(child):
+            identifier = _comment_event_id(event)
+            if identifier is None or identifier in existing:
+                continue
+            if after:
+                result.append(event.element)
+            else:
+                result.insert(insert_at, event.element)
+                insert_at += 1
+    return result
+
+
 def _carry_comment_markers(
     base: etree._Element, current: etree._Element, skip: set[str] | frozenset[str] = frozenset()
 ) -> etree._Element:
@@ -2616,6 +2637,41 @@ def _carry_missing_comment_markers(raw: etree._Element, merged: etree._Element) 
             updated = list(counts)
             updated[position] += 1
             present[identifier] = tuple(updated)
+
+
+def _copy_comment_styles(base: Package, current: Package) -> None:
+    """Resolve the styles used in copied comments and their document anchors."""
+    key = "word/styles.xml"
+    if "word/comments.xml" not in base.parts or key not in base.parts or key not in current.parts:
+        return
+    source, target = base.xml(key), current.xml(key)
+    mapping = _style_id_crosswalk(source, target)
+    comments = current.xml("word/comments.xml")
+    val, style_id = f"{{{W}}}val", f"{{{W}}}styleId"
+    refs = comments.xpath(".//w:pStyle | .//w:rStyle", namespaces=NS)
+    pending = [node.get(val) for node in refs]
+    if any(name in mapping for name in pending):
+        _apply_style_crosswalk(comments, mapping)
+        current.set_xml("word/comments.xml", comments)
+    pending.extend(node.get(val) for node in current.xml("word/document.xml").xpath(
+        ".//w:r[w:commentReference]/w:rPr/w:rStyle", namespaces=NS
+    ))
+    available = {node.get(style_id) for node in target.findall("w:style", NS)}
+    originals = {node.get(style_id): node for node in source.findall("w:style", NS)}
+    while pending:
+        name = pending.pop()
+        if name in available or name in mapping or name not in originals:
+            continue
+        style = copy.deepcopy(originals[name])
+        available.add(name)
+        for dep in style.xpath("./w:basedOn | ./w:link | ./w:next", namespaces=NS):
+            parent = dep.get(val)
+            if parent in mapping:
+                dep.set(val, mapping[parent])
+            else:
+                pending.append(parent)
+        target.append(style)
+    current.set_xml(key, target)
 
 
 def _copy_comment_parts(base: Package, current: Package) -> None:
@@ -3194,7 +3250,7 @@ def create_tracked_docx(
                     # current paragraph whole. Word-level merging compares
                     # relationship ids, so it would report an unchanged figure
                     # as a deleted and an inserted image.
-                    children.append(copy.deepcopy(new.element))
+                    children.append(_carry_drawing_anchors(old.element, new.element))
                     summary["matched"] += 1
                     record("match", "identical-drawing", base_index, current_index,
                            ratio=ratio, summary_key="matched")
@@ -3328,6 +3384,7 @@ def create_tracked_docx(
     current_package.set_xml("word/document.xml", current_root)
     save_base_relationships()
     _copy_comment_parts(base_package, current_package)
+    _copy_comment_styles(base_package, current_package)
     _enable_tracking(current_package)
     _validate_package_relationships(current_package)
     _validate_tracking_position(current_package)

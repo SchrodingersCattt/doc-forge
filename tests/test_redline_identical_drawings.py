@@ -80,3 +80,41 @@ def test_changed_figure_is_still_marked(tmp_path: Path) -> None:
 
     marks = _drawing_marks(tracked)
     assert marks in (["ins"], ["del", "ins"], ["ins", "del"]), marks
+
+
+def test_identical_figure_retains_comment_positions_and_styles(tmp_path: Path) -> None:
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml.ns import qn
+
+    base, current, tracked = (tmp_path / name for name in ("base.docx", "now.docx", "out.docx"))
+    _write(current, _png(tmp_path, "image.png"), "See figure.")
+    doc = Document(current)
+    picture = doc.paragraphs[-1].runs[0]
+    note = doc.add_comment(picture, "Check marker.", author="Reviewer")
+    parent = doc.styles.add_style("Review parent", WD_STYLE_TYPE.PARAGRAPH)
+    style = doc.styles.add_style("Review text", WD_STYLE_TYPE.PARAGRAPH)
+    style.base_style = parent
+    note.paragraphs[0].style = style
+    ref = doc.styles.add_style("Review reference", WD_STYLE_TYPE.CHARACTER)
+    doc.paragraphs[-1].runs[-1].style = ref
+    point = doc.add_comment(picture, "Check caption.", author="Editor")
+    # A comment on a removed paragraph can be parked just before the image.
+    p = doc.paragraphs[-1]._p
+    for child in list(p):
+        if child.get(qn("w:id")) == str(point.comment_id) or any(
+            n.get(qn("w:id")) == str(point.comment_id) for n in child.iter(qn("w:commentReference"))
+        ):
+            picture._r.addprevious(child)
+    doc.save(base)
+    create_tracked_docx(base, current, tracked, workers=1)
+    assert _drawing_marks(tracked) == [""]
+    result = Document(tracked)
+    assert result.styles["Review text"].base_style.name == "Review parent"
+    assert result.styles["Review reference"].type == WD_STYLE_TYPE.CHARACTER
+    assert [(c.author, c.text) for c in result.comments] == [
+        ("Reviewer", "Check marker."), ("Editor", "Check caption.")
+    ]
+    def positions(paragraph):
+        return [(n.tag, n.get(qn("w:id"))) for n in paragraph.iter()
+                if n.tag == qn("w:drawing") or "comment" in n.tag]
+    assert positions(result.paragraphs[-1]._p) == positions(p)
