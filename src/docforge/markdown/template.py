@@ -1090,6 +1090,18 @@ def _terminal_heading(
     return heading
 
 
+def _suppress_heading_list(element, style) -> None:
+    """Keep H2 numbering opt-in even when a base style defines a list."""
+    _remove_paragraph_numbering(element)
+    seen = set()
+    while style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        if style.element.find("./" + qn("w:pPr") + "/" + qn("w:numPr")) is not None:
+            element.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+            return
+        style = style.base_style
+
+
 def _number_heading(element, number: int) -> None:
     paragraph = next(iter(element.iter(qn("w:p"))), None)
     if paragraph is None:
@@ -1956,6 +1968,8 @@ def _clone_rendered_block(
         # when a template uses an uppercase Heading 1 style; style formatting
         # must not rewrite the source text.
         heading = _new_paragraph(target, styles[role], block.text, prototype=p.get(role), bold_default=False)
+        if level == 2:
+            _suppress_heading_list(heading, Paragraph(heading, target._body).style)
         _set_paragraph_flag(heading, "w:keepNext")
         return [heading]
     if block.kind in {"paragraph", "reference", "quote", "ordered", "bullet", "code", "equation", "table", "separator"}:

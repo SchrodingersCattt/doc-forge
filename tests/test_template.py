@@ -2444,3 +2444,21 @@ def test_excluding_title_still_requires_source_title_metadata(tmp_path: Path) ->
             metadata_path=metadata,
             include_title=False,
         )
+
+
+def test_h2_suppresses_inherited_list_without_editing_template():
+    from docx import Document
+    from docforge.markdown.template import _suppress_heading_list, _number_heading
+
+    doc = Document()
+    base = doc.styles["Heading 1"]
+    base.element.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 7
+    style = doc.styles["Heading 2"]
+    style.base_style = base
+    para = doc.add_paragraph("Methods", style)
+    _suppress_heading_list(para._p, style)
+    assert para._p.pPr.numPr.numId.val == 0
+    assert base.element.pPr.numPr.numId.val == 7
+    assert para.text == "Methods"
+    _number_heading(para._p, 2)
+    assert para.text == "2. Methods"
