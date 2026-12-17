@@ -60,7 +60,8 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
 
     resources: dict[str, Any] = {
         str(figure.ref): {"state": "current", "version": figure.version, "width_mm": figure.spec.width_mm,
-                          "height_mm": figure.spec.height_mm},
+                          "height_mm": figure.spec.height_mm,
+                          "panels": [str(figure.panel_ref(panel.spec.id)) for panel in figure.panels]},
     }
     for panel in figure.panels:
         panel_ref = str(figure.panel_ref(panel.spec.id))

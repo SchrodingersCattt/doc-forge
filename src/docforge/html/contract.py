@@ -156,7 +156,25 @@ def _check_html_payload(payload: bytes, *, asset_root: Path | None = None) -> Va
     if not text.lstrip("﻿").lower().startswith("<!doctype html>"):
         findings.error("html.contract.doctype", "the page does not start with <!DOCTYPE html>")
     try:
-        root = lxml_html.document_fromstring(payload, parser=lxml_html.HTMLParser(encoding="utf-8", no_network=True))
+        parser = lxml_html.HTMLParser(encoding="utf-8", no_network=True)
+        root = lxml_html.document_fromstring(payload, parser=parser)
+        # Older libxml2 may silently truncate a script after crossing its
+        # input lookahead limit, even though the exact trusted bytes are
+        # present. Reparse only that diagnosed case, within a byte limit.
+        # MathML diagnostics can fill the libxml error buffer before the
+        # lookup limit is reached. Require the exact bytes and a prefix.
+        # All structural, network, exact script and CSP checks still run.
+        trusted_script = f"<script>{INSPECTOR_JS}</script>".encode("utf-8")
+        if (
+            len(payload) <= 32 * 1024 * 1024
+            and (len(payload) > 10_000_000 or any(error.message == "Huge input lookup" for error in parser.error_log))
+            and payload.count(trusted_script) == 1
+        ):
+            scripts = root.xpath('//script[not(@type)]')
+            if len(scripts) == 1 and scripts[0].text and scripts[0].text != INSPECTOR_JS and INSPECTOR_JS.startswith(scripts[0].text):
+                root = lxml_html.document_fromstring(
+                    payload, parser=lxml_html.HTMLParser(encoding="utf-8", no_network=True, huge_tree=True)
+                )
     except (etree.ParserError, etree.XMLSyntaxError, ValueError) as error:
         findings.error("html.contract.parse", f"the page does not parse as HTML: {error}")
         return _report(findings, metrics)
