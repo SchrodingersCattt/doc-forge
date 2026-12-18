@@ -61,3 +61,40 @@ Listen for the bubbling `resource.select` CustomEvent. Its detail carries
 resource, selector, figure, panel and optional record. Call dispose before
 discarding an instance. The reader only builds a local neighborhood and
 pages wide branches. Full verification is folded by default.
+
+## Versioned files and interactive charts
+
+Pass successful capture_files receipts to
+`docforge.provenance.lineage.Lineage(graph).observe(receipt, summary)` in
+execution order on the same Lineage instance. The graph connects a later read
+to the most recent matching path and digest. Rewrites produce distinct outputs.
+This records observed dependencies, not causal explanations or hidden subprocess I/O.
+
+`lineage.series(root, name, x, y, digest)` verifies the CSV snapshot and emits
+one mark per record with a source key, CSV record number and column selector.
+The header is record 1. Duplicate coordinates retain independent identities.
+Use `renderer="echarts"` on line or scatter panels. Optional initialEnd sets
+the first visible x window. Optional reference specifies a numeric value and label.
+The series picker, zoom and sample control preserve the original index.
+Panels use only structured data. No external runtime or arbitrary JS option
+objects are loaded. Offline dependency: Apache ECharts 6.1.0, npm package
+echarts/dist/echarts.min.js, with upstream LICENSE, NOTICE and d3 license.
+
+## Compact reading mode
+
+Use `compile_workbench(..., compact=True)` when the viewer limits HTML size.
+Ship the entire directory. Each article keeps the text, stylesheet and WebP
+thumbnails. Shared local scripts load data from one escaped JSON assignment
+per panel when the panel enters the viewport, including when opened from disk.
+The standalone pages use the same assets. A viewer that disables scripts can
+show the manuscript and thumbnails but cannot inspect provenance. Keep the
+manifest with the release. Rebuild in a fresh directory to avoid obsolete files.
+
+Set publicationFirst on the first panel to preserve the source image on first
+read, and columns to 1, 2 or 3. Set compare for multi-series line, bar, scatter
+or flow plots. A compact numeric series has resource, field and samples
+`[x, y, firstRecord, low?, high?, lastRecord?]`. Include both bounds or neither.
+Point contributors specify resource, selector and label for each contributing
+record. Scene siteResources and siteLabels map source indices to evidence
+keys and labels. An image crop is a left, top, right, bottom rectangle in source
+pixels. Raster selection alone establishes no underlying numeric observation.

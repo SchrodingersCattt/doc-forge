@@ -4,7 +4,28 @@
   const side = document.getElementById("df-inspector");
   const body = document.getElementById("df-inspector-body");
   const title = document.getElementById("df-inspector-title");
-  const graph = data.graph;
+  const graph = data.compact ? window.DocForgeRecords : data.graph;
+  const loaded=new Map();
+  window.DocForgePanels=Object.create(null);
+  function load(name) {
+    if (!loaded.has(name)) loaded.set(name,new Promise((resolve,reject)=>{
+      const el=document.createElement("script");
+      el.src=data.prefix+"assets/"+name+".js";
+      el.onload=resolve; el.onerror=()=>reject(new Error(name));
+      document.body.appendChild(el);
+    }));
+    return loaded.get(name);
+  }
+  async function prepare(key,i) {
+    const desc=data.figures[key][i];
+    if (desc.kind==="scene") {
+      for (const name of ["plotly.min","mattervis","atomaestro"]) await load(name);
+    }
+    if (desc.renderer==="echarts") await load("echarts.min");
+    const name="panel-"+key+"-"+i;
+    await load(name);
+    return window.DocForgePanels[name];
+  }
   let active, opener;
   const stack = [];
   const inspector = new window.ProvenanceInspector(body,graph,key=>display(key));
@@ -14,8 +35,8 @@
     inspector.inspect(key);
     if (stack.length>1) {
       const back=document.createElement("button");
-      back.textContent="← Back to selection";
-      back.addEventListener("click",()=>{stack.length=1;display(stack[0],false);});
+      back.textContent="← Back";
+      back.addEventListener("click",()=>{stack.pop();display(stack.at(-1),false);});
       body.prepend(back);
     }
     side.hidden=false;
@@ -52,8 +73,20 @@
         summary:[graph.nodes[d.origin].title,d.axes?.join(" / "),Array.isArray(d.selector)?d.selector.length+" contributing records":
           point?.element ? "Site "+point.index : null].filter(Boolean).join(" · "),
         verification:d, status:graph.nodes[source].status,
-        preview:point ? [["x","y",...(point.z==null?[]:["z"])],[point.x,point.y,...(point.z==null?[]:[point.z])]] : undefined};
-      inspector.up.set(key,new Set([source]));
+        preview:point ? [[d.axes?.[0] || "x",d.axes?.[1] || "y",...(point.z==null?[]:["z"])],[point.x,point.y,...(point.z==null?[]:[point.z])]] : undefined};
+      const upstream=new Set([source]);
+      for (const item of point?.contributors || []) {
+        if (!Object.hasOwn(graph.nodes,item.resource)) continue;
+        const id="record:"+JSON.stringify([item.resource,item.selector]);
+        graph.nodes[id]={kind:"entity",title:item.label,status:graph.nodes[item.resource].status,
+          verification:{selector:item.selector,source:item.resource}};
+        inspector.up.set(id,new Set([item.resource]));
+        upstream.add(id);
+      }
+      inspector.up.set(key,upstream);
+      if (point?.row && graph.nodes[d.origin]) {
+        inspector.up.get(key).add(d.origin);
+      }
     }
     display(key);
     const rect=active.getBoundingClientRect();
@@ -77,6 +110,14 @@
     const key=fig.dataset.figure;
     const grid=fig.querySelector(".wb-grid"), img=fig.querySelector(":scope > img");
     const toggle=fig.querySelector("[data-toggle]");
+    if(img?.dataset.full) {
+
+      const upgrade=()=>{img.src=img.dataset.full;};
+      if(window.IntersectionObserver) {
+        const o=new IntersectionObserver(entries=>{if(entries[0].isIntersecting){upgrade();o.disconnect();}});
+        o.observe(img);
+      } else upgrade();
+    }
     let mounted=false;
     function show(interactive) {
       img.hidden=interactive;
@@ -84,23 +125,46 @@
       toggle.textContent=interactive?"Publication image":"Explore panels";
       toggle.setAttribute("aria-pressed",String(interactive));
       if (interactive && !mounted) {
-        for (const panel of data.figures[key]) {
+        data.figures[key].forEach((desc,i)=>{
           const box=grid.appendChild(document.createElement("section"));
-          box.className="wb-panel"; box.id="panel-"+key+"-"+panel.id;
-          window.DocForgeFigure.mount(box,"figure:"+key,panel);
-        }
+          box.className="wb-panel"; box.id="panel-"+key+"-"+desc.id;
+          const mount=async()=>{
+            try {
+              const panel=data.compact?await prepare(key,i):desc;
+              if (panel.kind==="image" && !panel.image) panel.image=img.dataset.full;
+              box.textContent="";
+              window.DocForgeFigure.mount(box,"figure:"+key,panel);
+            } catch {
+              box.textContent="Panel unavailable. Check the extracted assets folder.";
+              img.hidden=false;
+            }
+          };
+          if (data.compact && window.IntersectionObserver) {
+            box.style.minHeight="340px";
+            box.textContent="Loading panel…";
+            const observer=new IntersectionObserver(entries=>{
+              if(entries.some(e=>e.isIntersecting)){observer.disconnect();mount();}
+            },{rootMargin:"240px"});
+            observer.observe(box);
+          } else mount();
+        });
         mounted=true;
       }
       if (interactive) window.dispatchEvent(new Event("resize"));
     }
     toggle.addEventListener("click",()=>show(grid.hidden));
-    if (data.standalone) show(true);
+    if (data.standalone || (!fig.dataset.original && data.figures[key].some(p=>p.renderer==="echarts"))) show(true);
+    if (fig.dataset.original && !data.standalone) toggle.textContent="Inspect data";
     fig.addEventListener("explore",()=>show(true));
+  }
+  for (const a of document.querySelectorAll('a[href*="#panel-"]')) {
+    const hash=a.hash.slice(1), [,key,id]=hash.split("-");
+    if (data.figures[key] && !data.figures[key].some(p=>p.id===id)) a.hash="figure-"+key;
   }
   function locate() {
     if (!location.hash.startsWith("#panel-")) return;
     const key=location.hash.split("-")[1];
-    const fig=document.getElementById("figure-"+key);
+    const fig=document.getElementById("figure-"+key)?.closest("figure");
     fig?.dispatchEvent(new Event("explore"));
     const wanted=document.getElementById(location.hash.slice(1)) ||
       Array.from(fig?.querySelectorAll(".wb-panel") || []).find(panel=>panel.id.startsWith(location.hash.slice(1)));
