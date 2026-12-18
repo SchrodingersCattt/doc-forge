@@ -101,3 +101,8 @@ article h1{font-size:clamp(1.9rem,3vw,2.8rem);text-wrap:balance}
 .wb-paper .wb-nav{max-height:7em;overflow:auto}
 .wb-paper .df-math{max-width:100%;overflow-x:auto}
 .wb-paper figure>img[hidden]{display:none}
+
+.wb-paper .wb-panel:last-child:nth-child(odd):has(.wb-tools label){grid-column:1/-1}
+.wb-paper .wb-panel .wb-head button{font-weight:600;text-align:left}
+.wb-paper article header>p{max-width:65ch;margin:.35rem auto}
+.wb-paper article section>p:has(.df-math){overflow-wrap:anywhere}
