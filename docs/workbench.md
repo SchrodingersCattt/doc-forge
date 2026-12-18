@@ -98,3 +98,35 @@ Point contributors specify resource, selector and label for each contributing
 record. Scene siteResources and siteLabels map source indices to evidence
 keys and labels. An image crop is a left, top, right, bottom rectangle in source
 pixels. Raster selection alone establishes no underlying numeric observation.
+
+## Draft directory preview
+
+Run `docforge preview --draft-dir drafts` to serve the native reader on
+127.0.0.1:8765. Use --port 0 to allocate a port, --watch to refresh after
+source changes, or --export NEW_DIRECTORY to publish offline and exit.
+Only the release manifest and its listed files are served. No directory
+listing, write endpoint, shell execution or raw workspace route is exposed.
+Watch keeps the previous publication if rebuilding fails. Stop with Ctrl+C.
+
+The default reader looks for numbered sections, main.md, article.md or a
+single Markdown file. Optional inputs are si.md, metadata.md, refs.json
+and numbered equivalents. A numbered image such as
+`![Figure 1](curve.png)` with a two-column numeric curve.csv produces an
+interactive chart. A missing data binding remains a publication image.
+Keep inputs beneath the draft root. Set manuscript.main and manuscript.si
+to ordered filename lists in docforge.json or docforge.yaml for explicit
+selection. The YAML option requires the pipeline extra. Example:
+
+```json
+{"manuscript":{"title":"Observations","main":["results.md"]},
+ "figures":{"1":{"csv":"table.csv","x":"time","y":"value"}}}
+```
+
+Domain-specific code lives in installed packages. Register a callable under
+docforge.preview and select it with --provider NAME. It receives the draft
+path, a fresh working directory and config mapping and returns a Publication.
+A provider may opt in to docforge.preview.auto with a matches(draft) predicate.
+Explicit configuration disables implicit provider matching. No Python module
+path or shell command is loaded from manuscript metadata. Providers must
+declare extra watch dependencies and decide what content may be published.
+Existing workspace preview syntax remains available without --draft-dir.

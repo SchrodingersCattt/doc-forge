@@ -361,6 +361,8 @@ def _page(tree, out, doc, index, panels, assets, standalone=False, compact=False
         ("main", "Article"),
         ("si", "Supporting information"),
     ]:
+        if name == "si" and not index.get("has_si", True):
+            continue
         a = _add(nav, "a", label, href=prefix + name + ".html")
         if name == doc and not standalone:
             a.set("aria-current", "page")
@@ -484,6 +486,7 @@ def compile_workbench(
                 _figure(fig, key, figures[key], evidence, source, root)
             pages[doc] = (tree, groups)
     graph = evidence.to_dict()
+    graph["has_si"] = "si" in documents
     (out / "data/evidence.json").write_text(script_json(graph), encoding="utf8")
     if compact:
         (out / "assets/records.js").write_text(
