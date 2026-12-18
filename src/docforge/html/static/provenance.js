@@ -42,7 +42,7 @@
     draw(ref, target, downstream = false) {
       const relations = downstream ? this.down : this.up;
       const view = make("div", null, "df-graph");
-      const row = (keys, active) => {
+      const row = (keys, active, prefix=[]) => {
         const list = make("div", null, "df-tier");
         const show = start => {
           for (const key of keys.slice(start, start + 8)) {
@@ -51,7 +51,7 @@
               (n?.kind === "activity" ? "df-activity" : ""));
             const title = n?.title || "Unavailable evidence";
             item.appendChild(!active && n && !n.gap
-              ? button(title, () => this.navigate(key), "df-edge") : make("strong", title));
+              ? button(title, () => this.navigate(key,[...prefix,key],downstream), "df-edge") : make("strong", title));
             item.appendChild(make("small", n?.stage || ({occurrence:"In document",entity:"Data source"})[n?.kind] || n?.kind || "Unknown"));
             list.appendChild(item);
           }
@@ -68,32 +68,40 @@
       };
       row([ref], true);
       let keys = [ref];
+      const prefix=[];
       // Only extend a single unambiguous branch. A fork is explored by selection.
       const visited = new Set([ref]);
       for (let level = 0; level < 3; level++) {
         keys = Array.from(relations.get(keys[0]) || []).filter(k => !visited.has(k));
         if (!keys.length) break;
         connect(view, !downstream);
-        row(keys, false);
+        row(keys, false, prefix.slice());
+        prefix.push(keys[0]);
         if (keys.length !== 1) break;
         visited.add(keys[0]);
       }
       target.appendChild(view);
     }
-    graph(ref, target) {
-      const canvas = make("div");
-      const upstream = this.up.has(ref);
-      const redraw = down => {
-        while (canvas.firstChild) canvas.removeChild(canvas.firstChild);
-        this.draw(ref, canvas, down);
+    graph(ref, target, direction) {
+      const canvas=make("div");
+      const actions=target.appendChild(make("div",null,"df-directions"));
+      const counts=[this.up.get(ref)?.size || 0,this.down.get(ref)?.size || 0];
+      const tabs=[];
+      const redraw=down=>{
+        canvas.replaceChildren();
+        tabs.forEach((b,i)=>b.setAttribute("aria-pressed",String(i===Number(down))));
+        this.onDirection?.(down);
+        this.draw(ref,canvas,down);
       };
-      const actions = target.appendChild(make("div", null, "df-directions"));
-      if (upstream) actions.appendChild(button("Upstream evidence", () => redraw(false)));
-      if (this.down.has(ref)) actions.appendChild(button("Downstream uses", () => redraw(true)));
+      for (const [i,name] of ["Upstream evidence","Downstream uses"].entries()){
+        const tab=button(name+" · "+counts[i],()=>redraw(Boolean(i)));
+        tab.disabled=!counts[i];
+        tabs.push(tab);actions.appendChild(tab);
+      }
       target.appendChild(canvas);
-      redraw(!upstream);
+      redraw(!counts[0] || (Boolean(direction) && !!counts[1]));
     }
-    inspect(ref) {
+    inspect(ref,direction) {
       const n = this.nodes[ref];
       if (!n) throw new Error("Unknown evidence node");
       const box = this.container;
@@ -102,7 +110,7 @@
       box.appendChild(make("h3", n.title));
       if (n.summary) box.appendChild(make("p", n.summary));
       if (n.status) box.appendChild(make("small", n.status, "df-status"));
-      if (this.up.has(ref) || this.down.has(ref)) this.graph(ref, box);
+      if (this.up.has(ref) || this.down.has(ref)) this.graph(ref, box,direction);
       if (n.preview?.length) {
         const details = box.appendChild(make("details"));
         details.appendChild(make("summary", "Source preview"));

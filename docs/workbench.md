@@ -130,3 +130,38 @@ Explicit configuration disables implicit provider matching. No Python module
 path or shell command is loaded from manuscript metadata. Providers must
 declare extra watch dependencies and decide what content may be published.
 Existing workspace preview syntax remains available without --draft-dir.
+
+## Structure evidence in the inspector
+
+The optional structure provider uses the AtomAestro format registry,
+canonical loader and read-only point representation. Install the structures
+extra with the matching AtomAestro checkout at revision
+`63e9d86714318035464993e46755eb03ce326b39` and Plotly 6.9.0.
+Older distributions without mat_viewer.formats cannot provide this feature.
+The reader still works without the extra for ordinary drafts.
+
+Link a local file in Markdown or use a declarative structure attachment:
+
+```json
+{"evidence":{"structures":[{"path":"cell.cif"},{"path":"frame.dump","frame":0,"type_map":["Si","O"]}]}}
+```
+
+An optional figure key links the attachment to a numbered figure.
+Providers can call ReviewGraph.attach_structure with a previously bound
+node, authorized path, optional frame, format and element map. Do not
+substitute a nearby file for an unavailable input. The loader rejects
+numeric LAMMPS types without an explicit element mapping.
+The local server renders only registered content-addressed requests.
+Preview URLs never accept paths or arbitrary frame queries. The offline
+export precomputes the selected structure views. Previews contain coordinates.
+Consider disclosure requirements before distributing them. Set
+DOCFORGE_STRUCTURE_CACHE to a private, trusted local directory to reuse
+prepared views. Remove old cache entries after changing local style defaults.
+
+The inspector retains the original selection, every traversed intermediate
+record, the current upstream or downstream direction and a forward history.
+Expand the path and change a fork to compare another input. Selecting the
+origin returns to the source occurrence. A structure view can be inspected
+without leaving the current node. Displayed indices refer to scene images;
+source labels, symmetry operator, periodic shift and occupancy are shown
+separately.

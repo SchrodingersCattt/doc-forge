@@ -106,3 +106,30 @@ article h1{font-size:clamp(1.9rem,3vw,2.8rem);text-wrap:balance}
 .wb-paper .wb-panel .wb-head button{font-weight:600;text-align:left}
 .wb-paper article header>p{max-width:65ch;margin:.35rem auto}
 .wb-paper article section>p:has(.df-math){overflow-wrap:anywhere}
+.wb-journey{position:sticky;top:-22px;z-index:4;background:var(--df-panel);border-bottom:1px solid #c3d4da;padding:10px 0 12px;margin:6px 0 14px;font:13px/1.45 system-ui}
+.wb-journey button{font:inherit;cursor:pointer;border:0;color:#135676;background:none;text-align:left;overflow-wrap:anywhere;padding:3px 5px;border-radius:4px}
+.wb-journey button:hover:not(:disabled){background:#e4f1f7;text-decoration:underline}
+.wb-journey-controls{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.wb-journey-controls span{margin-left:auto;color:#546572}
+.wb-journey button:disabled,.df-directions button:disabled{opacity:.48;cursor:default}
+.wb-journey .wb-origin-link{display:block;width:100%;font-weight:600;background:#f1f6f8;border-left:3px solid #216288;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:7px 10px}
+.wb-route{max-height:min(26vh,230px);overflow:auto;padding:0;margin:4px 0 0;list-style:none}
+.wb-route li{display:flex;align-items:baseline;gap:4px;margin-left:8px;border-left:1px solid #adc4d3;padding-left:8px}
+.wb-route li>span{flex:0 0 48px;color:#627781;font-size:11px}
+.wb-route button{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.wb-route button[aria-current]{color:#152f40;font-weight:650}
+.wb-journey .wb-path-more{margin:4px 0 0 12px;font-size:12px}
+.df-directions{gap:4px}
+.df-directions button{font-size:12px;flex:1;padding:7px 3px}
+.df-directions button[aria-pressed=true]{background:#173b50;color:white;border-color:#173b50}
+#df-inspector-close{position:relative;z-index:5;margin-left:6px}
+@media(max-width:71.99rem){.wb-route{max-height:12vh}.wb-journey{position:static}}
+
+.wb-view-structure{margin-top:12px;padding:7px 12px;color:#fff;background:#125a66;cursor:pointer;border:0;border-radius:5px}
+.wb-structure-source .wb-scene{height:310px;max-height:42vh;border:1px solid #dbe4eb}
+.wb-structure-source p{font:13px/1.45 system-ui;color:#355867}
+.wb-structure-source p:empty{display:none}
+
+.wb-route button{min-width:0}
+.wb-branches{margin-left:auto;flex:0 0 77px;min-width:0;max-width:77px;font:11px system-ui;padding:2px;border:1px solid #bdd0d8;border-radius:4px;background:white;color:#215467}
+.wb-route li:has([aria-current]){border-left:2px solid #146984;background:#eff7fa}

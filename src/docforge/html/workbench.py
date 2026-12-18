@@ -156,8 +156,15 @@ def _annotate(el, doc, binder, evidence):
                 if not entry:
                     continue
                 selector = f"{doc}#{el.get('id')}:{offset + start}"
-                key = evidence.occurrence(selector, text, entry)
-                link = etree.Element("span")
+                text = entry.get("display", text)
+                if entry.get("entity") and "display" in entry:
+                    key = entry["entity"]
+                    if key not in evidence.nodes:
+                        raise ValueError("Unknown structure")
+                    link = etree.Element("button")
+                else:
+                    key = evidence.occurrence(selector, text, entry)
+                    link = etree.Element("span")
                 _stamp(link, key, "wb-value")
             setattr(prev, slot, str(part[pos:start]))
             link.text = text
@@ -171,7 +178,7 @@ def _annotate(el, doc, binder, evidence):
 
 
 def _bind(article, doc, binder, evidence):
-    for p in article.xpath(".//section//p[not(ancestor::table)] | .//caption"):
+    for p in article.xpath(".//p[not(ancestor::table)] | .//caption"):
         if (p.get("id") or "").startswith("df-b-bib-"):
             continue
         _annotate(p, doc, binder, evidence)
@@ -428,13 +435,19 @@ def compile_workbench(
     evidence: EvidenceGraph,
     figures: dict[str, list[dict]],
     compact: bool = False,
+    defer_structures: bool = False,
 ) -> dict:
     """Publish linked local pages. The application owns source selection and disclosure."""
     root = root.resolve()
     for sub in ("assets", "figures", "data"):
         (out / sub).mkdir(parents=True, exist_ok=True)
     assets = {"reader.css": (BASE_CSS + THEME_CSS + static("workbench.css")).encode()}
-    if any(p["kind"] == "scene" for group in figures.values() for p in group):
+    structures = getattr(evidence, "structures", {})
+    if structures and not compact:
+        raise ValueError("Structure attachments require compact mode")
+    if structures or any(
+        p["kind"] == "scene" for group in figures.values() for p in group
+    ):
         from ..figures.atomaestro import assets as scene_assets
 
         assets.update(scene_assets())
@@ -449,6 +462,9 @@ def compile_workbench(
     assets.update({name: static(name).encode() for name in _CORE})
     for name, data in assets.items():
         (out / "assets" / name).write_bytes(data)
+    if not defer_structures:
+        for name, asset in structures.items():
+            (out / "assets" / (name + ".js")).write_bytes(asset.read_bytes())
     pages = {}
     with TemporaryDirectory() as tmp:
         release, images = _stage(root, Path(tmp), documents, metadata, bibliography)
@@ -467,6 +483,15 @@ def compile_workbench(
             groups = {}
             nav = html.Element("div", {"class": "wb-nav"})
             article.find("header").addnext(nav)
+            if doc == "main":
+                for key, node in evidence.nodes.items():
+                    if (
+                        key.startswith("structure:")
+                        and "structure" in node
+                        and key not in getattr(evidence, "source_links", {}).values()
+                        and not any(edge["source"] == key for edge in evidence.edges)
+                    ):
+                        _stamp(_add(nav, "button", node["title"]), key, "wb-structure")
             for h in article.xpath("./section/h2"):
                 _add(nav, "a", _plain(h), href="#" + h.get("id"))
             for fig in article.xpath(".//figure[img]"):

@@ -17,9 +17,11 @@ from urllib.parse import urlsplit
 from .draft import prepare, read_config
 
 
-def publication(draft: Path, stage: Path, config: dict, provider: str | None):
+def publication(
+    draft: Path, stage: Path, config: dict, provider: str | None, *, deferred=False
+):
     prepared = prepare(draft, stage, config, provider)
-    manifest = prepared.render(stage)
+    manifest = prepared.render(stage, deferred=deferred)
     root = stage / "preview"
     paths = {}
     for name, digest in manifest["files"].items():
@@ -31,6 +33,10 @@ def publication(draft: Path, stage: Path, config: dict, provider: str | None):
             raise ValueError(f"Bad preview artifact: {name}")
         paths["/" + name] = path
     paths["/manifest.json"] = root / "manifest.json"
+    if deferred:
+        for name, asset in getattr(prepared.evidence, "structures", {}).items():
+            paths["/assets/" + name + ".js"] = asset
+            prepared.dependencies.add(asset.path)
     return paths, prepared.dependencies
 
 
@@ -72,17 +78,22 @@ class Request(BaseHTTPRequestHandler):
             mime = "application/json"
         elif key in files:
             path = files[key]
-            data = path.read_bytes()
+            try:
+                data = path.read_bytes()
+            except Exception as exc:
+                print(f"Preview asset failed: {exc}", file=sys.stderr, flush=True)
+                self.send_error(422)
+                return
             mime = (
                 {
                     ".js": "text/javascript",
                     ".html": "text/html; charset=utf-8",
                     ".css": "text/css",
-                }.get(path.suffix)
+                }.get(Path(key).suffix)
                 or mimetypes.guess_type(path.name)[0]
                 or "application/octet-stream"
             )
-            if self.server.watch and path.suffix == ".html":
+            if self.server.watch and key.endswith(".html"):
                 data = data.replace(
                     b"default-src 'none';",
                     b"default-src 'none'; connect-src 'self';",
@@ -118,8 +129,13 @@ class Request(BaseHTTPRequestHandler):
 def snapshot(draft, dependencies):
     state = {}
     for path in set(draft.rglob("*")) | set(dependencies):
-        if path.is_file():
+        try:
+            if not path.is_file():
+                continue
             stat = path.stat()
+        except FileNotFoundError:
+            continue
+        else:
             state[path] = (stat.st_mtime_ns, stat.st_size)
     return state
 
@@ -148,7 +164,9 @@ def run_preview(args: argparse.Namespace) -> int:
 
     def build(stage):
         config = read_config(cfg)
-        files, deps = publication(draft, stage, config, args.provider)
+        files, deps = publication(
+            draft, stage, config, args.provider, deferred=dest is None
+        )
         if cfg:
             deps.add(cfg)
         return files, deps

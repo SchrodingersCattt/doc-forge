@@ -11,7 +11,7 @@
     if (!loaded.has(name)) loaded.set(name,new Promise((resolve,reject)=>{
       const el=document.createElement("script");
       el.src=data.prefix+"assets/"+name+".js";
-      el.onload=resolve; el.onerror=()=>reject(new Error(name));
+      el.onload=resolve; el.onerror=()=>{loaded.delete(name);reject(new Error(name));};
       document.body.appendChild(el);
     }));
     return loaded.get(name);
@@ -26,19 +26,145 @@
     await load(name);
     return window.DocForgePanels[name];
   }
-  let active, opener;
-  const stack = [];
-  const inspector = new window.ProvenanceInspector(body,graph,key=>display(key));
+  let active, opener, viewer, originLabel;
+  const trail=[];
+  let position=-1, expanded=false;
+  const inspector=new window.ProvenanceInspector(body,graph,(key,route,down)=>{
+    trail.splice(position+1);
+    for(const next of route || [key]){
+      if(next!==trail[position]?.key){
+        trail.push({key:next,via:down?"used by":"from"});
+        position++;
+      }
+    }
+    display(trail[position].key,false);
+  });
+  const nav=document.createElement("nav");
+  nav.className="wb-journey";
+  nav.setAttribute("aria-label","Evidence path");
+  body.before(nav);
+  function control(parent,label,action,cls=""){
+    const b=document.createElement("button");
+    b.type="button"; b.textContent=label; b.className=cls;
+    b.addEventListener("click",action);
+    parent.appendChild(b);
+    return b;
+  }
+  function jump(index){
+    position=index;
+    display(trail[position].key,false);
+  }
+  function drawTrail(){
+    nav.replaceChildren();
+    const bar=document.createElement("div");
+    bar.className="wb-journey-controls";
+    nav.appendChild(bar);
+    control(bar,"← Back",()=>jump(position-1)).disabled=position===0;
+    control(bar,"Forward →",()=>jump(position+1)).disabled=position+1===trail.length;
+    const label=document.createElement("span");
+    label.textContent=position?position+(position===1?" step":" steps")+" from start":"Start";
+    bar.appendChild(label);
+    const origin=control(nav,originLabel,()=>{
+      jump(0);
+      active?.scrollIntoView({block:"center",behavior:"instant"});
+    },"wb-origin-link");
+    origin.title=originLabel;
+    origin.setAttribute("aria-label","Return to "+originLabel);
+    if(!position)origin.setAttribute("aria-current","step");
+    if(position>3){
+      control(nav,expanded?"Collapse path":"Show "+(position-2)+" earlier steps",()=>{
+        expanded=!expanded;drawTrail();
+      },"wb-path-more");
+    }
+    const route=document.createElement("ol");
+    route.className="wb-route";
+    nav.appendChild(route);
+    for(let i=expanded||position<=3?1:position-1;i<=position;i++){
+      const item=trail[i], node=graph.nodes[item.key];
+      const line=document.createElement("li");
+      const relation=document.createElement("span");
+      relation.textContent=item.via;
+      line.appendChild(relation);
+      const link=control(line,node.title,()=>jump(i));
+      link.title=node.title;
+      if(i===position) link.setAttribute("aria-current","step");
+      const peers=item.via==="from"?inspector.up:inspector.down;
+      const choices=[...(peers.get(trail[i-1].key)||[])].filter(k=>graph.nodes[k]&&!graph.nodes[k].gap);
+      if(choices.length>1){
+        const choose=document.createElement("select");
+        choose.className="wb-branches";
+        choose.setAttribute("aria-label","Switch branch at step "+i);
+        choose.title=choices.length+" alternatives from "+graph.nodes[trail[i-1].key].title;
+        choose.add(new Option(choices.length+" paths","",true,true));
+        for(const k of choices) choose.add(new Option((k===item.key?"✓ ":"")+graph.nodes[k].title,k));
+        choose.addEventListener("change",()=>{
+          if (!choose.value) return;
+          if(choose.value===item.key){jump(i);return;}
+          position=i-1;
+          inspector.navigate(choose.value,[choose.value],item.via==="used by");
+        });
+        line.appendChild(choose);
+      }
+      route.appendChild(line);
+    }
+    route.scrollTop=route.scrollHeight;
+  }
+  function structureButton(node){
+    if(!node.structure || !/^structure-[0-9a-f]{64}$/.test(node.structure.asset))return;
+    const area=document.createElement("section");
+    area.className="wb-structure-source";
+    const message=document.createElement("p");
+    const mount=document.createElement("div");
+    mount.className="wb-scene";mount.hidden=true;
+    const toggle=control(area,"View structure",async()=>{
+      if(!mount.hidden){
+        viewer?.dispose();viewer=null;mount.hidden=true;
+        toggle.textContent="View structure";message.textContent="";return;
+      }
+      toggle.disabled=true;
+      message.textContent="Preparing the selected structure…";
+      try{
+        for(const asset of ["plotly.min","mattervis","atomaestro",node.structure.asset])await load(asset);
+        if(!body.contains(area)||side.hidden)return;
+        const payload=window.DocForgePanels[node.structure.asset];
+        const info=payload.structure;
+        mount.hidden=false;
+        viewer=window.DocForgeScene.mount(mount,payload,(_,selected)=>{
+          const site=info.sites[selected.index];
+          if(!site)return;
+          message.textContent=site.label+" · source index "+site.source+" · occupancy "+site.occupancy+
+            " · symmetry #"+(site.symmetry+1)+" · image ["+site.image.join(", ")+"] · "+
+            site.position.map(x=>x.toFixed(3)).join(", ")+" Å";
+        });
+        toggle.textContent="Hide structure";
+        message.textContent=info.format+" · frame "+info.frame+" · "+info.sites.length+
+          " displayed sites · "+info.bonds+" bonds. Select a site for its source identity.";
+      }catch{
+        message.textContent="View unavailable. Check the file digest, format and element mapping.";
+        mount.hidden=true;
+      }finally{toggle.disabled=false;}
+    },"wb-view-structure");
+    area.append(mount,message);
+    message.setAttribute("aria-live","polite");
+    const status=body.querySelector(".df-status") || body.querySelector("h3");
+    status.after(area);
+  }
   function display(key,push=true) {
     if (!Object.hasOwn(graph.nodes,key)) return;
-    if (push && stack.at(-1)!==key) stack.push(key);
-    inspector.inspect(key);
-    if (stack.length>1) {
-      const back=document.createElement("button");
-      back.textContent="← Back";
-      back.addEventListener("click",()=>{stack.pop();display(stack.at(-1),false);});
-      body.prepend(back);
+    if(push){
+      trail.length=0; trail.push({key}); position=0; expanded=false;
+      const tag=active?.closest(".wb-table")?.id || active?.closest("[data-figure]")?.dataset.figure;
+      const section=active?.closest("section")?.querySelector("h2,h3")?.textContent;
+      const context=tag?(tag.startsWith("table-")?tag.replace("table-","Table "):"Figure "+tag):section || "Article";
+      const suffix=active?.nextSibling?.textContent?.match(/^\s*(%|[a-zA-ZµÅ°]+)(?=[.,;\s)]|$)/);
+      const unit=active?.classList.contains("wb-value") && suffix && /^(?:%|°C|K|[fpnum]?s|[µnm]?m|Å|eV|Hz|kJ|mol|Pa)$/.test(suffix[1]) ? " "+suffix[1]:"";
+      originLabel=context+" · "+graph.nodes[key].title+unit;
     }
+    viewer?.dispose();viewer=null;
+    const state=trail[position];
+    inspector.inspect(key,state.down);
+    structureButton(graph.nodes[key]);
+    drawTrail();
     side.hidden=false;
     title.textContent="Evidence inspector";
     document.body.classList.add("df-inspector-open");
@@ -46,7 +172,9 @@
     title.focus({preventScroll:true});
     window.dispatchEvent(new Event("resize"));
   }
+  inspector.onDirection=down=>{trail[position].down=down;};
   function close() {
+    viewer?.dispose();viewer=null;
     side.hidden=true;
     document.body.classList.remove("df-inspector-open");
     active?.classList.remove("wb-active");
@@ -61,7 +189,7 @@
     active?.classList.remove("wb-active");
     active=event.target;
     active.classList.add("wb-active");
-    stack.length=0;
+
     let key=d.resource;
     if (d.origin && d.origin!==key) {
       const source=key;

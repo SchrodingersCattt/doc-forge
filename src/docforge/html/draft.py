@@ -25,6 +25,30 @@ class ReviewGraph(EvidenceGraph):
     def __init__(self, directory: Path):
         super().__init__()
         self.directory = directory
+        self.structures = {}
+
+    def attach_structure(
+        self, key: str, path: Path, *, frame=0, input_format=None, type_map=None
+    ):
+        """Attach actual evidence only. Keep the path private."""
+        from .structures import StructureAsset, digest_file, structure_format
+
+        path = Path(path)
+        fmt = structure_format(path, input_format)
+        if not fmt:
+            return False
+        node = self.nodes[key]
+        digest = digest_file(path)
+        if node.get("verification", {}).get("sha256", digest) != digest:
+            raise ValueError("Structure digest does not match its evidence node")
+        asset = StructureAsset(
+            path, digest, dict(frame=frame, input_format=fmt, type_map=type_map)
+        )
+        self.structures.setdefault(asset.name, asset)
+        node["structure"] = dict(
+            asset=asset.name, format=fmt, sha256=digest, frame=frame
+        )
+        return True
 
     def add(self, k, title, status="recorded", summary="", kind="entity", **extra):
         self.nodes[k] = dict(
@@ -66,7 +90,7 @@ class Publication:
     figures: dict[str, list[dict]]
     dependencies: set[Path] = field(default_factory=set)
 
-    def render(self, work: Path) -> dict:
+    def render(self, work: Path, *, deferred=False) -> dict:
         with capture_files(work, Path(__file__)) as receipt:
             manifest = compile_workbench(
                 work,
@@ -78,6 +102,7 @@ class Publication:
                 evidence=self.evidence,
                 figures=self.figures,
                 compact=True,
+                defer_structures=deferred,
             )
         (work / "compile.receipt.json").write_text(
             json.dumps(receipt, indent=2), encoding="utf8"
@@ -204,6 +229,9 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
                 selector="#image",
             )
             mapping = config.get("figures", {}).get(key, {})
+            if not isinstance(mapping, dict):
+                raise ValueError("Each figure entry must be a mapping")
+
             table = (
                 local(mapping["csv"]) if "csv" in mapping else path.with_suffix(".csv")
             )
@@ -211,6 +239,11 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
                 table = local(table)
                 with table.open(encoding="utf-8-sig", newline="") as f:
                     header = next(csv.reader(f), [])
+                if mapping and (
+                    len(header) < 2
+                    or (len(header) != 2 and not ("x" in mapping and "y" in mapping))
+                ):
+                    raise ValueError("Declare x and y columns for this table")
                 if len(header) == 2 or ("x" in mapping and "y" in mapping):
                     x, y = mapping.get("x", header[0]), mapping.get("y", header[1])
                     origin = stage(table)
@@ -235,6 +268,11 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
             figures[key] = [panel]
         return f"![{alt}]({name})"
 
+    from .structures import structure_format, digest_file
+
+    referenced = set()
+    graph.source_links = {}
+    labels = {}
     for doc, names in (("main", sources), ("si", si)):
         if not names:
             continue
@@ -242,6 +280,26 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
         for i, name in enumerate(names):
             src = local(name)
             content = src.read_text(encoding="utf-8-sig")
+
+            def attachment(m):
+                dest = unquote(m[2])
+                if ":" in dest or dest.startswith(("/", "#")):
+                    return m[0]
+                path = (src.parent / dest).resolve()
+                if (
+                    path.is_relative_to(draft)
+                    and path.is_file()
+                    and structure_format(path, include_ase=False)
+                ):
+                    rel = path.relative_to(draft).as_posix()
+                    referenced.add(rel)
+                    token = "DfSite" + hashlib.sha256((rel+m[0]).encode()).hexdigest()
+                    graph.source_links[token] = "structure:" + rel
+                    labels[token] = m[1]
+                    return token
+                return m[0]
+
+            content = re.sub(r"(?<!!)\[([^\]\n]+)\]\(([^)\n]+)\)", attachment, content)
             if not i and doc == "main":
                 heading = re.search(r"^#\s+(.+)$", content, re.M)
                 title = spec.get("title") or (heading[1] if heading else draft.name)
@@ -282,8 +340,48 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
             encoding="utf8",
         )
 
+    records = list(config.get("evidence", {}).get("structures", []))
+    explicit = {r["path"] for r in records}
+    # Only publish structure attachments that were explicitly referenced by the draft.
+    # Never scan arbitrary project folders for extra data.
+    for name in sorted(referenced):
+        if name in explicit:
+            continue
+        path = local(name)
+        if structure_format(path):
+            records.append({"path": name})
+    for record in records:
+        path = local(record["path"])
+        key = graph.add(
+            "structure:" + record["path"],
+            record.get("title", path.name),
+            "source only",
+            verification={"sha256": digest_file(path)},
+        )
+        if graph.attach_structure(
+            key,
+            path,
+            frame=record.get("frame", 0),
+            type_map=record.get("type_map"),
+            input_format=record.get("format"),
+        ):
+            graph.nodes[key]["status"] = "verified"
+        else:
+            graph.nodes[key]["summary"] = (
+                "Optional structure provider or format unavailable."
+            )
+        if "figure" in record:
+            figure = str(record["figure"])
+            if figure not in figures:
+                raise ValueError("Unknown figure " + figure)
+            graph.link(key, "figure:" + figure, "used")
+
     class Binder:
-        TOKEN = re.compile(r"(?!)")
+        TOKEN = re.compile(r"DfSite[0-9a-f]{64}")
+
+        def value(self, doc, paragraph, text, offset):
+            if text in labels:
+                return {"entity": graph.source_links[text], "display": labels[text]}
 
         def cell(self, n, row, col, text):
             return {
