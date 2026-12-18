@@ -1,10 +1,13 @@
 # Offline Cartesian panels
 
-The optional provider in `docforge.figures.atomaestro` uses
-[Atomaestro 82cb015](https://github.com/SchrodingersCattt/Atomaestro/commit/82cb0153d3f6b68a36d4027d298f519fa565f0af)
-and Python `plotly==6.9.0` (Plotly.js 3.7.0) at build time. The host
-and Plotly scripts have pinned SHA-256 digests. Review and update those
-digests with each provider upgrade. No dependency is downloaded at read time.
+The optional provider in `docforge.figures.atomaestro` loads the reviewed
+[AtomAestro WebGL core](https://github.com/SchrodingersCattt/Atomaestro/blob/63e9d86714318035464993e46755eb03ce326b39/mat_viewer/render/assets/crystal_gl.js).
+The adapter verifies the full source digest before exposing the original mesh,
+shader and instanced ball-and-stick preparation functions in crystal-core.js.
+The upstream standalone UI stays outside the reader. The point payload remains
+a data interchange format. Marker size and line width in that payload are
+never used to size rendered geometry. Both the inspector and figure panels use
+the same orthographic WebGL 2 host. No Plotly JavaScript is loaded.
 
 ```python
 from pathlib import Path
@@ -25,10 +28,10 @@ Coordinates are Cartesian Å and optional `cell` vectors are rows.
 Pass the zero-based source indices for selected or reordered atoms. They
 default to positions in the displayed array. Bond endpoints always
 index the displayed array. Only supplied bonds are shown. Optional
-`eye` sets the initial camera. The point representation is a second
+`eye` sets the initial camera. The interactive representation is a second
 view of the structure and leaves the static publication asset unchanged.
 
-Load the three runtime assets in order once per page. Give each container
+Load crystal-core.js and atomaestro.js in order once per page. Give each container
 its own width and height. Pass the JSON payload as data.
 
 ```js
@@ -41,6 +44,18 @@ await viewer.dispose();
 
 Selections expose `atom[index]` and the corresponding Cartesian site.
 The containing figure supplies the resource and panel identity.
-The viewer requires WebGL, releases offscreen contexts on long pages,
-and shares the runtime across mounted panels. Plotly uses inline CSS.
+The viewer requires WebGL 2, releases offscreen contexts on long pages,
+and shares the runtime across mounted panels.
 Keep script authorization scoped to the trusted runtime assets.
+
+Panels inside the same .wb-grid share a fit scale and linked zoom, measured
+in CSS pixels per ångström. Zooming changes all model dimensions together.
+Use Shift-drag to pan, drag to rotate, or double-click to reset. Off-screen
+panels release their GPU context. A newly loaded larger panel can reduce the
+common fit scale. Without WebGL 2 the reader reports an unavailable view.
+
+A panel can specify structureKey in place of Cartesian data. It must identify
+a registered structure attachment; panels and the inspector reuse its payload.
+For symmetry-expanded data, siteResources keys are displayed image indices.
+Keep the source index, symmetry operation and lattice shift in the associated
+evidence node. Set showCell to false on an explicitly isolated selection.

@@ -43,19 +43,21 @@ class StructureAsset:
         self.name = "structure-" + token
         self.cached = None
 
+    def payload(self):
+        """Return validated, data-only coordinates to the compiling application."""
+        from mat_viewer.render.structure_preview import structure_preview
+
+        if self.path.resolve() != self.path or digest_file(self.path) != self.digest:
+            raise ValueError("Structure no longer matches the evidence digest")
+        value = self._cached_preview(structure_preview)
+        if digest_file(self.path) != self.digest:
+            raise ValueError("Structure changed during preparation")
+        return value
+
     def read_bytes(self):
         with self.lock:
             if self.cached is None:
-                from mat_viewer.render.structure_preview import structure_preview
-
-                if (
-                    self.path.resolve() != self.path
-                    or digest_file(self.path) != self.digest
-                ):
-                    raise ValueError("Structure no longer matches the evidence digest")
-                value = self._cached_preview(structure_preview)
-                if digest_file(self.path) != self.digest:
-                    raise ValueError("Structure changed during preparation")
+                value = self.payload()
                 encoded = script_json(script_json(value))
                 self.cached = f'window.DocForgePanels["{self.name}"]=JSON.parse({encoded});'.encode()
             return self.cached

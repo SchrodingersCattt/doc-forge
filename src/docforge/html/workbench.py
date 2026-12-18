@@ -312,7 +312,14 @@ def _figure(fig, key, panels, evidence, source, root):
                 key not in evidence.nodes for key in p.get("siteResources", {}).values()
             ):
                 raise ValueError("Unresolved site selector")
-            p["scene"] = prepare(root, p["scene"])
+            if "structureKey" in p:
+                node = evidence.nodes[p["structureKey"]]
+                asset = node["structure"]["asset"]
+                if asset not in evidence.structures:
+                    raise ValueError("Missing registered structure")
+                p["scene"] = {"asset": asset}
+            else:
+                p["scene"] = prepare(root, p["scene"])
         validate_panel(p)
         if p.get("renderer") == "echarts":
             for series in p["series"]:

@@ -19,12 +19,19 @@
   async function prepare(key,i) {
     const desc=data.figures[key][i];
     if (desc.kind==="scene") {
-      for (const name of ["plotly.min","mattervis","atomaestro"]) await load(name);
+      for (const name of ["crystal-core","atomaestro"]) await load(name);
     }
     if (desc.renderer==="echarts") await load("echarts.min");
     const name="panel-"+key+"-"+i;
     await load(name);
-    return window.DocForgePanels[name];
+    const panel=window.DocForgePanels[name];
+    if(panel.kind==="scene" && panel.scene.asset){
+      const ref=panel.scene.asset;
+      if(!/^structure-[0-9a-f]{64}$/.test(ref))throw Error("Unregistered structure");
+      await load(ref);
+      return {...panel,scene:window.DocForgePanels[ref]};
+    }
+    return panel;
   }
   let active, opener, viewer, originLabel;
   const trail=[];
@@ -124,7 +131,7 @@
       toggle.disabled=true;
       message.textContent="Preparing the selected structure…";
       try{
-        for(const asset of ["plotly.min","mattervis","atomaestro",node.structure.asset])await load(asset);
+        for(const asset of ["crystal-core","atomaestro",node.structure.asset])await load(asset);
         if(!body.contains(area)||side.hidden)return;
         const payload=window.DocForgePanels[node.structure.asset];
         const info=payload.structure;
@@ -199,7 +206,7 @@
         value:point ? [point.x,point.y,point.z].filter(x=>x!=null).map(x=>Number(x.toPrecision(7))).join(" · ") : undefined,
         unit:point?.unit,
         summary:[graph.nodes[d.origin].title,d.axes?.join(" / "),Array.isArray(d.selector)?d.selector.length+" contributing records":
-          point?.element ? "Site "+point.index : null].filter(Boolean).join(" · "),
+          point?.element ? "Display index "+point.index : null].filter(Boolean).join(" · "),
         verification:d, status:graph.nodes[source].status,
         preview:point ? [[d.axes?.[0] || "x",d.axes?.[1] || "y",...(point.z==null?[]:["z"])],[point.x,point.y,...(point.z==null?[]:[point.z])]] : undefined};
       graph.nodes[key].flow=graph.nodes[d.origin]?.flow || graph.nodes[source]?.flow;

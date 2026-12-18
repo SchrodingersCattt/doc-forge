@@ -265,7 +265,7 @@
     let viewer;
     if (p.kind==="scene") {
       const canvas=box.appendChild(el("div",null,"wb-scene"));
-      viewer=host.DocForgeScene.mount(canvas,p.scene,(selector,record)=>select([p.selector,selector].join("/"),p.siteResources?.[record.index] || p.resource,(p.siteLabels?.[record.index] || record.element)+" · "+p.title,record));
+      viewer=host.DocForgeScene.mount(canvas,{...p.scene,showCell:p.showCell},(selector,record)=>select([p.selector,selector].join("/"),p.siteResources?.[record.index] || p.resource,(p.siteLabels?.[record.index] || record.element)+" · "+p.title,record));
     } else if (p.kind==="image") {
       const img=box.appendChild(el("img"));
       img.src=p.image; img.alt=p.title;
