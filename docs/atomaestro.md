@@ -59,3 +59,9 @@ a registered structure attachment; panels and the inspector reuse its payload.
 For symmetry-expanded data, siteResources keys are displayed image indices.
 Keep the source index, symmetry operation and lattice shift in the associated
 evidence node. Set showCell to false on an explicitly isolated selection.
+
+Run `python tests/webgl_scale/run.py PATH_TO_CHROME` explicitly with the
+structure provider, Pillow, NumPy and Node 22+. The synthetic two-panel
+regression measures projected sphere diameter, bond thickness and separation
+from the actual framebuffer. It checks group zoom, 2× device pixel ratio,
+a narrower layout, and selection of a noncontiguous source index.
