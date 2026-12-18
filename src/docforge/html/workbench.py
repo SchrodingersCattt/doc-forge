@@ -195,6 +195,24 @@ def _bind(article, doc, binder, evidence):
             summary=_plain(caption) if caption is not None else "",
             status="imported",
         )
+        table_binding = getattr(binder, "table", None)
+        if callable(table_binding):
+            entry = table_binding(doc, n) or {}
+            for field in (
+                "status",
+                "summary",
+                "links",
+                "flow",
+                "stage",
+                "preview",
+                "verification",
+            ):
+                if field in entry:
+                    evidence.nodes[key][field] = entry[field]
+            for parent in entry.get("sources", []):
+                if parent not in evidence.nodes:
+                    raise ValueError(f"Unresolved input for {key}")
+                evidence.link(parent, key, "used")
         if caption is None:
             caption = html.Element("caption")
             table.insert(0, caption)
@@ -228,7 +246,9 @@ def _figure(fig, key, panels, evidence, source, root):
     evidence.nodes[figref] = dict(
         kind="entity", title="Figure " + key, status="imported"
     )
-    evidence.link(evidence.file(source), figref, "used")
+    image_id = evidence.file(source)
+    evidence.nodes[figref]["flow"] = evidence.nodes[image_id].get("flow", [])
+    evidence.link(image_id, figref, "used")
     tabs = html.Element("div", {"class": "wb-tabs", "id": "figure-" + key})
     fig.insert(0, tabs)
     _stamp(_add(tabs, "button", "Figure " + key), figref, "wb-figure-title")

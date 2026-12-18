@@ -63,7 +63,12 @@ class ReviewGraph(EvidenceGraph):
         return name
 
     def panel(self, panel):
-        self.add(panel["ref"], panel["title"])
+        self.add(
+            panel["ref"],
+            panel["title"],
+            stage="Figure panel",
+            flow=panel.get("flow", []),
+        )
         self.link(panel["resource"], panel["ref"], "used")
 
     def occurrence(self, selector, text, entry):
@@ -77,6 +82,9 @@ class ReviewGraph(EvidenceGraph):
         )
         for source in entry.get("sources", []):
             self.link(source, key, "used")
+            for field in ("flow", "links"):
+                if self.nodes[source].get(field) and field not in self.nodes[key]:
+                    self.nodes[key][field] = self.nodes[source][field]
         return key
 
 
@@ -293,7 +301,7 @@ def discover(draft: Path, work: Path, config: dict) -> Publication:
                 ):
                     rel = path.relative_to(draft).as_posix()
                     referenced.add(rel)
-                    token = "DfSite" + hashlib.sha256((rel+m[0]).encode()).hexdigest()
+                    token = "DfSite" + hashlib.sha256((rel + m[0]).encode()).hexdigest()
                     graph.source_links[token] = "structure:" + rel
                     labels[token] = m[1]
                     return token

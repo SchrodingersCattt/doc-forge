@@ -13,17 +13,34 @@
     b.addEventListener("click", action);
     return b;
   }
-  function connect(group, reverse) {
-    const ns = "http" + "://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 100 28");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("class", "df-wire");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", "M50 0V26 M44 20L50 26L56 20");
-    if (reverse) path.setAttribute("transform", "rotate(180 50 14)");
-    svg.appendChild(path);
-    group.appendChild(svg);
+  const roles={occurrence:"In document",entity:"Data",activity:"Processing step"};
+  const captions={used:"input to",generated:"produces",identified:"select row",record:"contains",
+    implements:"defines",reads:"read by",resolves:"resolves to",pins:"pins revision",listed:"listed in",
+    "same bytes":"same file digest","archived association":"archived with","inventory":"listed for"};
+  function addReferences(box,node){
+    for(const link of node.links || []){
+      let url;
+      try {url=new URL(link.url);} catch {continue;}
+      if(url.protocol!=="https:" || url.username || url.password)continue;
+      const a=make("a",link.label,"df-source-link");
+      a.href=url.href;a.title=url.href;a.rel="noopener noreferrer";a.target="_blank";a.referrerPolicy="no-referrer";
+      box.appendChild(a);
+    }
+  }
+  function overview(box,steps){
+    if(!steps?.length)return;
+    const region=make("details",null,"df-flow");
+    region.open=true;
+    region.appendChild(make("summary","How this result was produced"));
+    const seq=make("ol");
+    for(const step of steps){
+      const li=make("li");
+      li.appendChild(make("small",step.stage));
+      li.appendChild(make("strong",step.title));
+      if(step.detail)li.appendChild(make("span",step.detail));
+      seq.appendChild(li);
+    }
+    region.appendChild(seq);box.appendChild(region);
   }
   class ProvenanceInspector {
     constructor(container, graph, navigate) {
@@ -32,7 +49,9 @@
       this.navigate = navigate || (ref => this.inspect(ref));
       this.up = new Map();
       this.down = new Map();
-      for (const {source, target} of graph.edges) {
+      this.edgeLabels=new Map();
+      for (const {source, target, relation} of graph.edges) {
+        this.edgeLabels.set(JSON.stringify([source,target]),relation);
         if (!this.up.has(target)) this.up.set(target, new Set());
         if (!this.down.has(source)) this.down.set(source, new Set());
         this.up.get(target).add(source);
@@ -42,7 +61,18 @@
     draw(ref, target, downstream = false) {
       const relations = downstream ? this.down : this.up;
       const view = make("div", null, "df-graph");
-      const row = (keys, active, prefix=[]) => {
+      const levels=[{keys:[ref],active:true}];
+      const seen=new Set([ref]), prefix=[];
+      let current=ref;
+      for(let i=0;i<4;i++){
+        const keys=[...(relations.get(current)||[])].filter(k=>!seen.has(k));
+        if(!keys.length)break;
+        levels.push({keys,prefix:prefix.slice(),parent:current});
+        if(keys.length!==1)break;
+        current=keys[0];seen.add(current);prefix.push(current);
+      }
+      if(!downstream)levels.reverse();
+      const row = ({keys, active, prefix=[],parent}) => {
         const list = make("div", null, "df-tier");
         const show = start => {
           for (const key of keys.slice(start, start + 8)) {
@@ -50,9 +80,14 @@
             const item = make("div", null, "df-node " + (active ? "df-origin " : "") +
               (n?.kind === "activity" ? "df-activity" : ""));
             const title = n?.title || "Unavailable evidence";
+            item.appendChild(make("small", (active?"Selected · ":"")+(n?.stage || roles[n?.kind] || n?.kind || "Unknown")));
             item.appendChild(!active && n && !n.gap
               ? button(title, () => this.navigate(key,[...prefix,key],downstream), "df-edge") : make("strong", title));
-            item.appendChild(make("small", n?.stage || ({occurrence:"In document",entity:"Data source"})[n?.kind] || n?.kind || "Unknown"));
+            if(n?.kind==="activity" && n.summary && !active) item.appendChild(make("div",n.summary,"df-method"));
+            if(!active && keys.length>1){
+              const edge=this.edgeLabels.get(JSON.stringify(downstream?[parent,key]:[key,parent]));
+              if(edge)item.appendChild(make("div",captions[edge] || edge,"df-relation"));
+            }
             list.appendChild(item);
           }
           if (start + 8 < keys.length) {
@@ -66,20 +101,16 @@
         show(0);
         view.appendChild(list);
       };
-      row([ref], true);
-      let keys = [ref];
-      const prefix=[];
-      // Only extend a single unambiguous branch. A fork is explored by selection.
-      const visited = new Set([ref]);
-      for (let level = 0; level < 3; level++) {
-        keys = Array.from(relations.get(keys[0]) || []).filter(k => !visited.has(k));
-        if (!keys.length) break;
-        connect(view, !downstream);
-        row(keys, false, prefix.slice());
-        prefix.push(keys[0]);
-        if (keys.length !== 1) break;
-        visited.add(keys[0]);
-      }
+      levels.forEach((level,i)=>{
+        if(i){
+          const prev=levels[i-1];
+          const single=prev.keys.length===1 && level.keys.length===1;
+          const edge=single?this.edgeLabels.get(JSON.stringify([prev.keys[0],level.keys[0]])):null;
+          const label=edge?(captions[edge] || edge):(single?"feeds":downstream?"used by":"inputs & references");
+          view.appendChild(make("div","↓  "+label,"df-transition"));
+        }
+        row(level);
+      });
       target.appendChild(view);
     }
     graph(ref, target, direction) {
@@ -110,6 +141,8 @@
       box.appendChild(make("h3", n.title));
       if (n.summary) box.appendChild(make("p", n.summary));
       if (n.status) box.appendChild(make("small", n.status, "df-status"));
+      addReferences(box,n);
+      overview(box,n.flow);
       if (this.up.has(ref) || this.down.has(ref)) this.graph(ref, box,direction);
       if (n.preview?.length) {
         const details = box.appendChild(make("details"));

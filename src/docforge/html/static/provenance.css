@@ -13,3 +13,22 @@
 .df-reading{font:600 1.65rem/1.25 system-ui;overflow-wrap:anywhere}
 .df-status{text-transform:uppercase;letter-spacing:.1em;color:#476679}
 .df-verification pre{font:12px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.df-graph .df-tier{grid-template-columns:minmax(0,1fr);gap:5px}
+.df-graph .df-node{text-align:left;border-radius:5px;padding:8px 11px;min-width:0}
+.df-node.df-activity:not(.df-origin){border-left:4px solid #348972}
+.df-node.df-origin{background:#153c56;color:white}
+.df-graph .df-node small{font-size:10px;margin:0 0 3px;opacity:.86}
+.df-transition{font:600 12px/1.2 system-ui;color:#376176;padding:6px 12px}
+.df-method,.df-relation{font-size:12px;margin-top:3px}
+.df-relation{color:#426670}
+.df-flow{border:1px solid #cbdbe1;border-radius:6px;margin:12px 0;background:white;padding:10px 12px}
+.df-flow summary{cursor:pointer;font-weight:600;color:#153c56}
+.df-flow ol{padding:0;margin:0;list-style:none}
+.df-flow li{display:grid;padding:6px 0;gap:2px;line-height:1.35}
+.df-flow li+li:before{content:"↓";color:#337e85;font-weight:bold}
+.df-flow li+li{padding-top:0}
+.df-flow small{font:600 11px system-ui;color:#216b70;letter-spacing:.03em;text-transform:uppercase}
+.df-flow span{font-size:13px;color:#415965}
+.df-source-link{display:block;color:#12577c;text-decoration:underline;font:12px/1.5 monospace;overflow-wrap:anywhere;margin:6px 0}
+.df-source-link:after{content:" ↗"}

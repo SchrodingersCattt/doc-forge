@@ -165,3 +165,21 @@ origin returns to the source occurrence. A structure view can be inspected
 without leaving the current node. Displayed indices refer to scene images;
 source labels, symmetry operator, periodic shift and occupancy are shown
 separately.
+
+## Explain processing and source locations
+
+The evidence inspector orders its visible graph from source to result in
+both directions. Upstream / downstream selects the neighborhood. The selected
+node may therefore be the last or first tier respectively. Explicit relation
+labels distinguish generation and inputs from inventory references. A visited
+path is navigation history, not another set of scientific dependencies.
+
+A node can carry a flow list of stage, title and detail strings for a
+reader-facing explanation, plus links with label and HTTPS url. Link text
+uses textContent and links with credentials or non-HTTPS schemes are ignored.
+ReviewGraph occurrences inherit these fields from their first applicable
+source. A binder can expose table(document_id, number) to attach table-level
+sources, verification, flow and source references independently of cell bindings.
+An unknown table-level reference fails compilation. Panel explanations can be
+supplied on the corresponding panel record. A flow summarizes provider claims
+and does not establish execution on its own.

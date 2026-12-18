@@ -202,6 +202,7 @@
           point?.element ? "Site "+point.index : null].filter(Boolean).join(" · "),
         verification:d, status:graph.nodes[source].status,
         preview:point ? [[d.axes?.[0] || "x",d.axes?.[1] || "y",...(point.z==null?[]:["z"])],[point.x,point.y,...(point.z==null?[]:[point.z])]] : undefined};
+      graph.nodes[key].flow=graph.nodes[d.origin]?.flow || graph.nodes[source]?.flow;
       const upstream=new Set([source]);
       for (const item of point?.contributors || []) {
         if (!Object.hasOwn(graph.nodes,item.resource)) continue;
@@ -212,7 +213,7 @@
         upstream.add(id);
       }
       inspector.up.set(key,upstream);
-      if (point?.row && graph.nodes[d.origin]) {
+      if (point && !point.element && graph.nodes[d.origin]) {
         inspector.up.get(key).add(d.origin);
       }
     }
