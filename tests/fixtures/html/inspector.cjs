@@ -52,7 +52,11 @@ function visibleText(element) {
 }
 assert.equal(ids["df-inspector-title"].textContent, "Derived measurement");
 assert.match(visibleText(body), /12\.6 cm/);
-assert.match(visibleText(body), /Upstream evidence/);
+assert.match(visibleText(body), /Upstream evidence.*Combine samples/);
+findText(body, "Combine samples").listeners.click();
+assert.match(visibleText(body), /Reduce the input series/);
+assert.ok(body.children.some(el => el.tag === "details" && visibleText(el).includes("Verification details")));
+document.listeners.click({target: opener});
 assert.match(visibleText(body), /Primary sample/);
 assert.ok(findText(body, "Primary sample"));
 assert.doesNotMatch(visibleText(body), /sha256:|Pinned version|Occurrence/);

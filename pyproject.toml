@@ -29,6 +29,7 @@ dependencies = [
 # `soffice` (render gates) and, without PyMuPDF, poppler `pdftoppm` (page
 # receipts) must be on PATH where those features run.
 [project.optional-dependencies]
+structures = ["atomaestro[plotly]", "plotly==6.9.0"]
 # PyMuPDF rasterizes PDF figures (Markdown templates and TeX) and reads
 # rendered PDFs in the render gates, contract receipts and `--render` checks.
 pdf = ["PyMuPDF>=1.24.3"]

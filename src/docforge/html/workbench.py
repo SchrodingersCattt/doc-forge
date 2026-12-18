@@ -10,6 +10,7 @@ import base64
 import copy
 import hashlib
 import json
+import io
 import re
 import shutil
 from pathlib import Path
@@ -155,8 +156,15 @@ def _annotate(el, doc, binder, evidence):
                 if not entry:
                     continue
                 selector = f"{doc}#{el.get('id')}:{offset + start}"
-                key = evidence.occurrence(selector, text, entry)
-                link = etree.Element("span")
+                text = entry.get("display", text)
+                if entry.get("entity") and "display" in entry:
+                    key = entry["entity"]
+                    if key not in evidence.nodes:
+                        raise ValueError("Unknown structure")
+                    link = etree.Element("button")
+                else:
+                    key = evidence.occurrence(selector, text, entry)
+                    link = etree.Element("span")
                 _stamp(link, key, "wb-value")
             setattr(prev, slot, str(part[pos:start]))
             link.text = text
@@ -170,7 +178,7 @@ def _annotate(el, doc, binder, evidence):
 
 
 def _bind(article, doc, binder, evidence):
-    for p in article.xpath(".//section//p[not(ancestor::table)] | .//caption"):
+    for p in article.xpath(".//p[not(ancestor::table)] | .//caption"):
         if (p.get("id") or "").startswith("df-b-bib-"):
             continue
         _annotate(p, doc, binder, evidence)
@@ -187,6 +195,24 @@ def _bind(article, doc, binder, evidence):
             summary=_plain(caption) if caption is not None else "",
             status="imported",
         )
+        table_binding = getattr(binder, "table", None)
+        if callable(table_binding):
+            entry = table_binding(doc, n) or {}
+            for field in (
+                "status",
+                "summary",
+                "links",
+                "flow",
+                "stage",
+                "preview",
+                "verification",
+            ):
+                if field in entry:
+                    evidence.nodes[key][field] = entry[field]
+            for parent in entry.get("sources", []):
+                if parent not in evidence.nodes:
+                    raise ValueError(f"Unresolved input for {key}")
+                evidence.link(parent, key, "used")
         if caption is None:
             caption = html.Element("caption")
             table.insert(0, caption)
@@ -220,7 +246,9 @@ def _figure(fig, key, panels, evidence, source, root):
     evidence.nodes[figref] = dict(
         kind="entity", title="Figure " + key, status="imported"
     )
-    evidence.link(evidence.file(source), figref, "used")
+    image_id = evidence.file(source)
+    evidence.nodes[figref]["flow"] = evidence.nodes[image_id].get("flow", [])
+    evidence.link(image_id, figref, "used")
     tabs = html.Element("div", {"class": "wb-tabs", "id": "figure-" + key})
     fig.insert(0, tabs)
     _stamp(_add(tabs, "button", "Figure " + key), figref, "wb-figure-title")
@@ -230,6 +258,17 @@ def _figure(fig, key, panels, evidence, source, root):
     _add(tabs, "a", "Open separately ↗", href=f"figures/{key}.html")
     grid = html.Element("div", {"class": "wb-grid", "hidden": ""})
     img.addnext(grid)
+    if any(p.get("renderer") == "echarts" for p in panels):
+        fig.set("data-renderer", "echarts")
+        if panels[0].get("publicationFirst"):
+            fig.set("data-original", "true")
+            columns = panels[0].get("columns", 2)
+            if type(columns) is not int or columns not in (1, 2, 3):
+                raise ValueError("Unsupported panel column count")
+            grid.set("style", f"--cols:{columns}")
+        caption = fig.find("figcaption")
+        if caption is not None and _plain(caption) == "Figure " + key:
+            fig.remove(caption)
     if not panels:
         raise ValueError(f"Figure {key} has no panels")
     if len(set(p["id"] for p in panels)) != len(panels):
@@ -237,26 +276,76 @@ def _figure(fig, key, panels, evidence, source, root):
     for p in panels:
         p["ref"] = figref + "/" + p["id"]
         p["resource"] = evidence.file(p["source"])
+        if p.get("evidenceKey"):
+            if p["evidenceKey"] not in evidence.nodes:
+                raise ValueError("Unresolved panel source")
+            p["resource"] = p["evidenceKey"]
         evidence.panel(p)
         for series in p.get("series", []):
-            for point in series["points"]:
+            for point in series.get("points", []):
                 if point.get("source"):
                     point["resource"] = evidence.file(point.pop("source"))
         if p["kind"] == "image":
             image = confined_path(root, p["image"], allow_missing=False)
             fmt = "png" if image.suffix.lower() == ".png" else "jpeg"
-            p["image"] = (
-                f"data:image/{fmt};base64,"
-                + base64.b64encode(image.read_bytes()).decode()
-            )
+            if "crop" in p:
+                from PIL import Image
+
+                rect = p.pop("crop")
+                with Image.open(image) as original:
+                    x0, y0, x1, y1 = rect
+                    if not (
+                        0 <= x0 < x1 <= original.width
+                        and 0 <= y0 < y1 <= original.height
+                    ):
+                        raise ValueError("Image crop outside source")
+                    buffer = io.BytesIO()
+                    original.crop(rect).save(buffer, format="PNG")
+                    data, fmt = buffer.getvalue(), "png"
+            else:
+                data = image.read_bytes()
+            p["image"] = f"data:image/{fmt};base64," + base64.b64encode(data).decode()
         if p["kind"] == "scene":
             from ..figures.atomaestro import prepare
 
-            p["scene"] = prepare(root, p["scene"])
+            if any(
+                key not in evidence.nodes for key in p.get("siteResources", {}).values()
+            ):
+                raise ValueError("Unresolved site selector")
+            if "structureKey" in p:
+                node = evidence.nodes[p["structureKey"]]
+                asset = node["structure"]["asset"]
+                if asset not in evidence.structures:
+                    raise ValueError("Missing registered structure")
+                p["scene"] = {"asset": asset}
+            else:
+                p["scene"] = prepare(root, p["scene"])
         validate_panel(p)
+        if p.get("renderer") == "echarts":
+            for series in p["series"]:
+                for point in series.get("points", []):
+                    for c in point.get("contributors", []):
+                        if (
+                            c.get("resource") not in evidence.nodes
+                            or not c.get("selector")
+                            or not c.get("label")
+                        ):
+                            raise ValueError("Missing contributing record")
+            if p["kind"] not in {"line", "scatter", "bar", "sankey"}:
+                raise ValueError("Unsupported ECharts panel")
+            for series in p["series"]:
+                if "samples" in series:
+                    if series["resource"] not in evidence.nodes:
+                        raise ValueError("Missing sample table")
+                    continue
+                if not series["points"] or any(
+                    point.get("resource", p["resource"]) not in evidence.nodes
+                    for point in series["points"]
+                ):
+                    raise ValueError("Point source is unresolved")
 
 
-def _page(tree, out, doc, index, panels, assets, standalone=False):
+def _page(tree, out, doc, index, panels, assets, standalone=False, compact=False):
     prefix = "../" if standalone else ""
     head, body = tree.find("head"), tree.find("body")
     for tag in tree.xpath(
@@ -272,28 +361,66 @@ def _page(tree, out, doc, index, panels, assets, standalone=False):
         )
         tree.xpath("//div[@class='wb-tabs']/a")[0].text = "Read in context"
     _add(head, "meta", **{"http-equiv": "Content-Security-Policy", "content": _CSP})
-    _add(head, "link", rel="stylesheet", href=prefix + "assets/reader.css")
+    if compact:
+        _add(head, "style", assets["reader.css"].decode())
+        from PIL import Image
+
+        for fig in tree.xpath("//figure[@data-figure]"):
+            key = fig.get("data-figure")
+            img = fig.find("img")
+            raw = base64.b64decode(img.get("src").split(",", 1)[1])
+            asset = "plate-" + key + ".png"
+            full = out.parent / prefix / "assets" / asset
+            with Image.open(io.BytesIO(raw)) as picture:
+                picture.save(full, format="PNG")
+                picture.thumbnail((850, 680) if doc == "main" else (510, 390))
+                thumb = io.BytesIO()
+                picture.save(thumb, format="WEBP", quality=76)
+            img.set(
+                "src",
+                "data:image/webp;base64," + base64.b64encode(thumb.getvalue()).decode(),
+            )
+            img.set("data-full", prefix + "assets/" + asset)
+            img.set("loading", "lazy")
+            img.set("decoding", "async")
+    else:
+        _add(head, "link", rel="stylesheet", href=prefix + "assets/reader.css")
+    if "echarts.min.js" in assets:
+        body.set("class", (body.get("class", "") + " wb-paper").strip())
     nav = html.Element("nav", {"class": "wb-bar"})
     body.insert(0, nav)
-    _add(nav, "strong", "Research Workbench")
+    _add(nav, "strong", "Doc-Forge")
     for name, label in [
         ("index", "Contents"),
         ("main", "Article"),
         ("si", "Supporting information"),
     ]:
+        if name == "si" and not index.get("has_si", True):
+            continue
         a = _add(nav, "a", label, href=prefix + name + ".html")
         if name == doc and not standalone:
             a.set("aria-current", "page")
-    _add(
-        body,
-        "script",
-        script_json({"graph": index, "figures": panels, "standalone": standalone}),
-        type="application/json",
-        id="wb-data",
-    )
-    scripts = [n for n in assets if n.endswith(".js")]
-    if not any(p["kind"] == "scene" for ps in panels.values() for p in ps):
-        scripts = [n for n in scripts if n in _CORE]
+    if compact:
+        descriptors = {
+            k: [
+                {field: p[field] for field in ("id", "kind", "renderer") if field in p}
+                for p in ps
+            ]
+            for k, ps in panels.items()
+        }
+        config = dict(
+            figures=descriptors, standalone=standalone, compact=True, prefix=prefix
+        )
+        scripts = ["records.js", *_CORE]
+    else:
+        config = dict(graph=index, figures=panels, standalone=standalone)
+        scripts = [n for n in assets if n.endswith(".js")]
+        if not any(p["kind"] == "scene" for ps in panels.values() for p in ps):
+            scripts = [n for n in scripts if n in _CORE]
+        if any(p.get("renderer") == "echarts" for ps in panels.values() for p in ps):
+            scripts.insert(0, "echarts.min.js")
+        scripts = list(dict.fromkeys(scripts))
+    _add(body, "script", script_json(config), type="application/json", id="wb-data")
     for name in scripts:
         _add(body, "script", src=prefix + "assets/" + name)
     _save(tree, out, scripts)
@@ -334,19 +461,37 @@ def compile_workbench(
     binder: Any,
     evidence: EvidenceGraph,
     figures: dict[str, list[dict]],
+    compact: bool = False,
+    defer_structures: bool = False,
 ) -> dict:
     """Publish linked local pages. The application owns source selection and disclosure."""
     root = root.resolve()
     for sub in ("assets", "figures", "data"):
         (out / sub).mkdir(parents=True, exist_ok=True)
     assets = {"reader.css": (BASE_CSS + THEME_CSS + static("workbench.css")).encode()}
-    if any(p["kind"] == "scene" for group in figures.values() for p in group):
+    structures = getattr(evidence, "structures", {})
+    if structures and not compact:
+        raise ValueError("Structure attachments require compact mode")
+    if structures or any(
+        p["kind"] == "scene" for group in figures.values() for p in group
+    ):
         from ..figures.atomaestro import assets as scene_assets
 
         assets.update(scene_assets())
+    if any(p.get("renderer") == "echarts" for ps in figures.values() for p in ps):
+        for name in (
+            "echarts.min.js",
+            "echarts-LICENSE.txt",
+            "echarts-NOTICE.txt",
+            "echarts-LICENSE-d3.txt",
+        ):
+            assets[name] = static(name).encode()
     assets.update({name: static(name).encode() for name in _CORE})
     for name, data in assets.items():
         (out / "assets" / name).write_bytes(data)
+    if not defer_structures:
+        for name, asset in structures.items():
+            (out / "assets" / (name + ".js")).write_bytes(asset.read_bytes())
     pages = {}
     with TemporaryDirectory() as tmp:
         release, images = _stage(root, Path(tmp), documents, metadata, bibliography)
@@ -365,6 +510,15 @@ def compile_workbench(
             groups = {}
             nav = html.Element("div", {"class": "wb-nav"})
             article.find("header").addnext(nav)
+            if doc == "main":
+                for key, node in evidence.nodes.items():
+                    if (
+                        key.startswith("structure:")
+                        and "structure" in node
+                        and key not in getattr(evidence, "source_links", {}).values()
+                        and not any(edge["source"] == key for edge in evidence.edges)
+                    ):
+                        _stamp(_add(nav, "button", node["title"]), key, "wb-structure")
             for h in article.xpath("./section/h2"):
                 _add(nav, "a", _plain(h), href="#" + h.get("id"))
             for fig in article.xpath(".//figure[img]"):
@@ -384,7 +538,30 @@ def compile_workbench(
                 _figure(fig, key, figures[key], evidence, source, root)
             pages[doc] = (tree, groups)
     graph = evidence.to_dict()
+    graph["has_si"] = "si" in documents
     (out / "data/evidence.json").write_text(script_json(graph), encoding="utf8")
+    if compact:
+        (out / "assets/records.js").write_text(
+            "window.DocForgeRecords=JSON.parse("
+            + script_json(script_json(graph))
+            + ");",
+            encoding="utf8",
+        )
+        for key, group in figures.items():
+            if not re.fullmatch(r"S?\d+", key):
+                raise ValueError("Invalid panel key")
+            for ordinal, panel in enumerate(group):
+                name = f"panel-{key}-{ordinal}"
+                export = panel
+                if panel["kind"] == "image":
+                    raw = base64.b64decode(panel["image"].split(",", 1)[1])
+                    if panel["source"] == images.get(hashlib.sha256(raw).hexdigest()):
+                        export = dict(panel, image=None)
+                payload = script_json(script_json(export))
+                (out / "assets" / (name + ".js")).write_text(
+                    f'window.DocForgePanels["{name}"]=JSON.parse({payload});',
+                    encoding="utf8",
+                )
     index = html.fromstring(
         "<html><head><meta charset='utf-8'><title>Research Workbench</title></head><body></body></html>"
     )
@@ -431,8 +608,9 @@ def compile_workbench(
                 {key: group},
                 assets,
                 True,
+                compact,
             )
-        _page(tree, out / f"{doc}.html", doc, graph, groups, assets)
+        _page(tree, out / f"{doc}.html", doc, graph, groups, assets, compact=compact)
     _add(sheet, "h2", "Figures")
     for key in (k for _, groups in pages.values() for k in groups):
         _add(
