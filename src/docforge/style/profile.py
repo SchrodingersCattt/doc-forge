@@ -60,6 +60,7 @@ class ParagraphSpec:
     first_line_pt: float | None = None
     keep_with_next: bool | None = None
     page_break_before: bool | None = None
+    suppress_auto_hyphens: bool | None = None
 
     def explicit(self) -> dict[str, object]:
         return {key: value for key, value in self.to_dict().items() if value is not None}
@@ -73,6 +74,7 @@ class ParagraphSpec:
             "first_line_pt": self.first_line_pt,
             "keep_with_next": self.keep_with_next,
             "page_break_before": self.page_break_before,
+            "suppress_auto_hyphens": self.suppress_auto_hyphens,
         }
 
 
@@ -235,7 +237,7 @@ def _font(spec: object) -> FontSpec:
 def _paragraph(spec: object) -> ParagraphSpec:
     if not isinstance(spec, Mapping):
         raise StyleProfileError("paragraph must be a mapping")
-    unknown = set(spec) - {"alignment", "line_spacing", "before_pt", "after_pt", "first_line_pt", "keep_with_next", "page_break_before"}
+    unknown = set(spec) - {"alignment", "line_spacing", "before_pt", "after_pt", "first_line_pt", "keep_with_next", "page_break_before", "suppress_auto_hyphens"}
     if unknown:
         raise StyleProfileError(f"paragraph has unknown fields: {sorted(unknown)}")
     return ParagraphSpec(
@@ -246,6 +248,7 @@ def _paragraph(spec: object) -> ParagraphSpec:
         first_line_pt=_optional_float(spec.get("first_line_pt")),
         keep_with_next=_optional_bool(spec.get("keep_with_next")),
         page_break_before=_optional_bool(spec.get("page_break_before")),
+        suppress_auto_hyphens=_optional_bool(spec.get("suppress_auto_hyphens")),
     )
 
 
