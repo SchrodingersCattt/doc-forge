@@ -259,3 +259,15 @@ def test_python_and_cli_plans_match_for_ordered_markdown(tmp_path: Path, capsys:
     assert main(["compile", "--workspace", str(root), "--plan"]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["snapshot"]["digest"] == python.snapshot.digest
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\r", b"\n"])
+def test_image_offsets_match_parser_newlines(tmp_path: Path, newline: bytes) -> None:
+    (tmp_path / "part").mkdir()
+    (tmp_path / "start.md").write_bytes(b"Introduction")
+    raw = newline.join([b"Paragraph", b"", b"![Figure](image.png)"])
+    (tmp_path / "part/body.md").write_bytes(raw)
+    _png(tmp_path / "part/image.png", (1, 2, 3))
+    joined = join_markdown_sources(tmp_path, "main", ("start.md", "part/body.md"))
+    assert "Paragraph\n\n![Figure](part/image.png)" in joined.text
+    assert b"\r" not in joined.text.encode()

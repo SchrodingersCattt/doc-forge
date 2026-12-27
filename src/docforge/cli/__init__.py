@@ -1054,7 +1054,11 @@ def _cmd_gate(args: argparse.Namespace) -> int:
 def _cmd_slides(args: argparse.Namespace) -> int:
     from ..slides import load_slides, write_pptx
 
-    write_pptx(args.output, load_slides(args.slides), force=args.force)
+    try:
+        slides = load_slides(args.slides)
+    except OSError as exc:
+        raise ValueError(f"Cannot read {args.slides}: {exc.strerror}") from exc
+    write_pptx(args.output, slides, force=args.force)
     print(args.output)
     return 0
 
