@@ -159,6 +159,7 @@ class MarkdownDocxConfig:
     omit_metadata_back_matter: bool = False
     no_title: bool = False
     skip_images: bool = False
+    require_author_info: bool = False
 
     def __post_init__(self) -> None:
         _normalize_fields(self)
@@ -199,7 +200,7 @@ class MarkdownDocxConfig:
         defaults = {item.name: item.default for item in dataclasses.fields(self)}
         names = (
             "metadata", "bibliography", "citation_base", "end_matter_placement", "inline_math", "style_profile",
-            "preserve_metadata_prototypes", "preserve_caption_prototypes", "line_numbers", "figure_span",
+            "require_author_info", "preserve_metadata_prototypes", "preserve_caption_prototypes", "line_numbers", "figure_span",
             "table_span", "body_font_size", "abstract_font_size", "caption_font_size", "reference_font_size",
         )
         return [name for name in names if getattr(self, name) != defaults[name]]

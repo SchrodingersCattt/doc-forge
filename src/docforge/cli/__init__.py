@@ -61,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     md.add_argument("--caption-font-size", type=float, help="Generated figure and table caption size in points")
     md.add_argument("--reference-font-size", type=float, help="Generated bibliography entry size in points")
     md.add_argument("--style", dest="style_profile", default="template", help="Template style profile or JSON semantic-style map")
+    md.add_argument("--require-author-info", action="store_true", help="Require authors, affiliation and contact metadata before template assembly")
     md.add_argument("--preserve-metadata-prototypes", action="store_true", help="Keep detected cover samples' alignment and run formatting instead of an unused named style (requires --template)")
     md.add_argument("--preserve-caption-prototypes", action="store_true", help="Use discovered figure and table caption samples as formatting prototypes (requires --template)")
     md.add_argument("--standalone-style", choices=("legacy", "manuscript"), default="legacy", help="Standalone preset; manuscript maps Markdown headings to the same Word levels, with black left-aligned 11 pt text")

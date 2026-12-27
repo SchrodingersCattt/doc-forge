@@ -168,6 +168,7 @@ class AssemblyResult:
     reference_font_size: float | None = None
     metadata_style_conflicts: tuple[Mapping[str, object], ...] = ()
     caption_prototype_roles: tuple[str, ...] = ()
+    require_author_info: bool = False
 
 
 def sha256_file(path: Path) -> str:
@@ -2690,6 +2691,7 @@ def assemble_markdown_template(
     font_family: str | None = None,
     east_asia_font: str | None = None,
     style_profile: str = "template",
+    require_author_info: bool = False,
     preserve_metadata_prototypes: bool = False,
     preserve_caption_prototypes: bool = False,
     line_numbers: str = "template",
@@ -2883,6 +2885,17 @@ def assemble_markdown_template(
         )
 
     metadata = parse_metadata(metadata_path) if metadata_path else ManuscriptMetadata()
+    if require_author_info:
+        missing = [
+            field for field, value in (
+                ("authors", metadata.authors),
+                ("affiliations", metadata.affiliations),
+            ) if not _is_filled_metadata(value)
+        ]
+        if not metadata.contacts or not all(map(_is_filled_metadata, metadata.contacts)):
+            missing.append("contacts")
+        if missing:
+            raise ValueError("Missing required author information: " + ", ".join(missing))
     resolved_title = title.strip() or metadata.title
     if not resolved_title:
         raise ValueError("Template assembly requires --title or a TITLE metadata value")
@@ -3583,6 +3596,7 @@ def assemble_markdown_template(
         preserve_metadata_prototypes=preserve_metadata_prototypes,
         preserve_caption_prototypes=preserve_caption_prototypes,
         line_numbers=line_numbers,
+        require_author_info=require_author_info,
         contacts=metadata.contacts,
         include_title=include_title,
         strip_level_one_headings=strip_level_one_headings,
@@ -3997,6 +4011,7 @@ def write_assembly_sidecars(
         "output": output,
         "title": result.title,
         "metadata_fields": {
+            "require_author_info": result.require_author_info,
             "contacts": list(result.contacts),
             "include_back_matter": result.include_metadata_back_matter,
         },

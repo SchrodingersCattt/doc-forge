@@ -2462,3 +2462,41 @@ def test_h2_suppresses_inherited_list_without_editing_template():
     assert para.text == "Methods"
     _number_heading(para._p, 2)
     assert para.text == "2. Methods"
+
+@pytest.mark.parametrize(("fields", "missing"), [
+    ("", "authors, affiliations, contacts"),
+    ("# AUTHOR\nTBD\n# AFFILIATION\nInstitute\n# EMAILS\na@example.org", "authors"),
+    ("# AUTHOR\nA. Example\n# EMAILS\na@example.org", "affiliations"),
+    ("# AUTHOR\nA. Example\n# AFFILIATION\nInstitute\n# EMAILS\nTODO", "contacts"),
+])
+def test_required_author_info_preserves_previous_output(tmp_path: Path, fields: str, missing: str) -> None:
+    template = tmp_path / "template.docx"
+    _style_complete_template(template)
+    source = tmp_path / "body.md"
+    source.write_text("Study body.", encoding="utf-8")
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\nA study\n" + fields, encoding="utf-8")
+    output = tmp_path / "out.docx"
+    output.write_bytes(b"previous")
+    with pytest.raises(ValueError, match=f"Missing required author information: {missing}$"):
+        assemble_markdown_template([source], template_path=template, output=output,
+                                   metadata_path=metadata, require_author_info=True, force=True)
+    assert output.read_bytes() == b"previous"
+
+
+def test_cli_required_author_info(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _style_complete_template(template)
+    source = tmp_path / "body.md"
+    source.write_text("Study body.", encoding="utf-8")
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\nA study\n# AUTHOR\nA. Example\n# AFFILIATION\nInstitute\n"
+                        "# EMAILS\na@example.org", encoding="utf-8")
+    output = tmp_path / "signed.docx"
+    assert main(["md2docx", str(source), "-o", str(output), "--template", str(template),
+                 "--metadata", str(metadata), "--require-author-info"]) == 0
+    assert [p.text for p in Document(output).paragraphs[:4]] == [
+        "A study", "A. Example", "Institute", "a@example.org",
+    ]
+    manifest = tmp_path / "_manifests/signed.manifest.json"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["metadata_fields"]["require_author_info"]
