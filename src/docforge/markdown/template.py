@@ -3368,7 +3368,9 @@ def assemble_markdown_template(
         output_nodes.append(_page_break_node())
         output_nodes.extend(native_end)
     if deferred:
-        output_nodes.append(_page_break_node())
+        # Deferred content starts with its level-one heading. A separate
+        # break paragraph can occupy a blank page at a page boundary.
+        first_deferred_paragraph = True
         for preceding, image, caption in _figure_groups(deferred):
             fit_section = end_section
             span_restore_after: int | None = None
@@ -3397,6 +3399,9 @@ def assemble_markdown_template(
                         _section_width_twips(fit_section),
                         widths=_table_widths_mode(preceding_blocks, index),
                     )
+                if first_deferred_paragraph and nodes:
+                    _set_page_break_before(nodes[0])
+                    first_deferred_paragraph = False
                 output_nodes.extend(nodes)
                 if block.kind == "equation":
                     equation_index += 1

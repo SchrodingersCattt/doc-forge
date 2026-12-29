@@ -104,8 +104,23 @@ def test_end_matter_placement(fixture, placement):
     assert (index > texts.index("[1] Reference.")) == (placement == "end")
     assert next(p for p in doc.paragraphs if p.text == "A summary.").style.name == "TableOfContentText"
     if placement == "end":
-        assert doc.paragraphs[index - 1]._p.xpath('.//w:br[@w:type="page"]')
+        assert doc.paragraphs[index].paragraph_format.page_break_before
+        assert not doc.paragraphs[index - 1]._p.xpath('.//w:br[@w:type="page"]')
+    else:
+        assert not doc.paragraphs[index].paragraph_format.page_break_before
     assert result.end_matter_placement == placement
+
+
+def test_deferred_heading_before_image_owns_only_break(fixture):
+    root, _, _, _, _, build = fixture
+    Image.new("RGB", (80, 40), "white").save(root / "image.png")
+    doc, _ = build(
+        "# TOC\n\n![image.png](image.png)\n\n# Introduction\n\nBody.\n",
+        end_matter_placement="end",
+    )
+    assert [p.text for p in doc.paragraphs if p.paragraph_format.page_break_before] == ["TOC"]
+    assert not doc.element.body.xpath('.//w:br[@w:type="page"]')
+    assert len(doc.inline_shapes) == 1
 
 
 @pytest.mark.parametrize("policy", ["clear_all", "clear_conflicting", "preserve"])
