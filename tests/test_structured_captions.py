@@ -243,3 +243,9 @@ def test_delivery_profile_resolves_captions_and_companion(tmp_path):
     texts = [_text(path) for path in (tmp_path / "delivery").rglob("*.docx")]
     assert any("See Figure S1." in text for text in texts)
     assert any("Figure S1. Response" in text for text in texts)
+
+
+def test_lead_with_its_own_number_is_a_competing_source(tmp_path):
+    _, sidecar = _write(tmp_path, "", [_figure(lead="**Figure 3.** Doubled.")])
+    with pytest.raises(ValueError, match="its own number"):
+        load_captions(sidecar)

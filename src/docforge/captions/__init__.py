@@ -110,6 +110,8 @@ def load_captions(path: Path) -> dict[str, Caption]:
         for name, values in (("label", [p.label for p in panels]), ("id", [p.id for p in panels])):
             if len(values) != len(set(values)):
                 raise ValueError(f"{where}: duplicate panel {name}")
+        if _LITERAL_CAPTION.match(_MARKUP.sub("", _text(item, "lead", where)).strip()):
+            raise ValueError(f"{where}: 'lead' must not carry its own number; numbers are generated")
         metadata = item.get("metadata")
         if metadata is not None and not isinstance(metadata, dict):
             raise ValueError(f"{where}: 'metadata' must be an object")
