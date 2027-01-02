@@ -504,7 +504,7 @@ def test_overlapping_build_is_refused(client: Client) -> None:
 
 
 def test_edit_compile_and_open_every_output(tmp_path: Path) -> None:
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     if _soffice() is None:
         pytest.skip("this native-PDF test needs LibreOffice")
     root = _workspace(tmp_path, ["docx", "html", "pdf"])
