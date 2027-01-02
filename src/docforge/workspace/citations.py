@@ -146,8 +146,8 @@ def apply_html_citations(
     brackets, superscript, format_name = _style(citation_format)
     if scope not in {"auto", "all", "new-only"}:
         raise ValueError("bibliography_scope must be auto, all or new-only")
-    if inheritance not in {"command", "continue"}:
-        raise ValueError("citation_inheritance must be command or continue")
+    if inheritance not in {"shared", "command", "continue"}:
+        raise ValueError("citation_inheritance must be shared, command or continue")
     path = confined_path(root, bibliography, allow_missing=False)
     entries = load_json(path)
     cited = _uses(document)
@@ -163,7 +163,7 @@ def apply_html_citations(
     known = tuple(item for item in cited if item[0] not in set(missing))
     base_numbers = dict(base or {})
     used, mapping, inherited = plan_citation_keys(
-        known, entries, base_numbers, numbering=numbering, inheritance=inheritance,  # type: ignore[arg-type]
+        known, entries, base_numbers or None, numbering=numbering, inheritance=inheritance,  # type: ignore[arg-type]
     )
     resolved_scope = "new-only" if scope == "auto" and base_numbers else "all" if scope == "auto" else scope
     if resolved_scope == "all":

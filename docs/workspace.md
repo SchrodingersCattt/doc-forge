@@ -182,7 +182,7 @@ request can number citations without Word: set
 shared plan groups adjacent citation commands, sorts their labels and collapses
 consecutive numbers into ranges. Each number is a link to the bibliography
 entry in this document, or in the companion document when the entry is not
-repeated locally. `citation_inheritance` `command` is the historical rule: in
+repeated locally. The default `shared` policy reuses matching main numbers and assigns S1 onward to new keys. `citation_inheritance` `command` is the historical rule: in
 a supplement with a citation base, `\mainref` uses inherited numbers where
 available, and `\cite` and `\citep` use the supplement's local `S` numbers,
 including when the same key is written with both commands. `continue` gives ordinary

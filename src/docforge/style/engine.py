@@ -353,6 +353,7 @@ def _apply_paragraph(properties: etree._Element, paragraph) -> None:
         _child(properties, "ind").set(_q("firstLine"), str(int(round(paragraph.first_line_pt * 20))))
     _toggle(properties, "keepNext", paragraph.keep_with_next)
     _toggle(properties, "pageBreakBefore", paragraph.page_break_before)
+    _toggle(properties, "suppressAutoHyphens", paragraph.suppress_auto_hyphens)
 
 
 def _apply_direct(paragraph: etree._Element, role, policy: str,
@@ -400,6 +401,8 @@ def _apply_direct(paragraph: etree._Element, role, policy: str,
                     _clear_property_conflicts(properties, child, para_tags[child.tag])
             elif (child.tag == _q("keepNext") and role.paragraph.keep_with_next is not None) or (
                 child.tag == _q("pageBreakBefore") and role.paragraph.page_break_before is not None
+            ) or (
+                child.tag == _q("suppressAutoHyphens") and role.paragraph.suppress_auto_hyphens is not None
             ):
                 properties.remove(child)
 

@@ -1714,17 +1714,32 @@ def _si_with_citation_base(tmp_path: Path, si_text: str, **options):
     return result, "\n".join(paragraph.text for paragraph in Document(si_output).paragraphs)
 
 
-def test_citation_base_applies_only_to_mainref(tmp_path: Path) -> None:
-    """``\\cite`` of a key in the base gets a local number, as in tex2docx."""
-
+def test_citation_base_reuses_shared_keys_for_all_commands(tmp_path: Path) -> None:
     result, text = _si_with_citation_base(
-        tmp_path, "SI main \\mainref{shared}, local \\cite{shared}, new \\citep{si_only}."
+        tmp_path, r"SI main \mainref{shared}, reused \cite{shared}, new \citep{si_only}."
     )
-    assert "SI main [1], local [S1], new [S2]." in text
-    assert result.citation_map == {"shared": "S1", "si_only": "S2"}
-    assert result.reference_keys == ("shared", "si_only")
-    assert "S1.\tShared." in text
-    assert "S2.\tSI only." in text
+    assert "SI main [1], reused [1], new [S1]." in text
+    assert result.citation_map == {"shared": 1, "si_only": "S1"}
+    assert result.reference_keys == ("si_only",)
+    assert "S1.\tSI only." in text
+
+
+def test_shared_only_supplement_omits_bibliography_by_default(tmp_path: Path) -> None:
+    result, text = _si_with_citation_base(tmp_path, r"Reused \citep{shared}.")
+    assert "Reused [1]." in text
+    assert result.reference_keys == ()
+    assert "REFERENCES" not in text
+    assert "Shared. Journal" not in text
+
+
+def test_sparse_main_numbers_do_not_offset_si_labels() -> None:
+    from docforge.markdown.template import _citation_plan
+    _, mapping, _ = _citation_plan(
+        [("new", False), ("shared", False), ("next", False)],
+        {"shared": "Existing", "new": "First", "next": "Second"},
+        {"shared": 15, "last": 30},
+    )
+    assert mapping == {"shared": 15, "new": "S1", "next": "S2"}
 
 
 def test_citation_base_mainref_only_keeps_inherited_number(tmp_path: Path) -> None:
@@ -2429,3 +2444,59 @@ def test_excluding_title_still_requires_source_title_metadata(tmp_path: Path) ->
             metadata_path=metadata,
             include_title=False,
         )
+
+
+def test_h2_suppresses_inherited_list_without_editing_template():
+    from docx import Document
+    from docforge.markdown.template import _suppress_heading_list, _number_heading
+
+    doc = Document()
+    base = doc.styles["Heading 1"]
+    base.element.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 7
+    style = doc.styles["Heading 2"]
+    style.base_style = base
+    para = doc.add_paragraph("Methods", style)
+    _suppress_heading_list(para._p, style)
+    assert para._p.pPr.numPr.numId.val == 0
+    assert base.element.pPr.numPr.numId.val == 7
+    assert para.text == "Methods"
+    _number_heading(para._p, 2)
+    assert para.text == "2. Methods"
+
+@pytest.mark.parametrize(("fields", "missing"), [
+    ("", "authors, affiliations, contacts"),
+    ("# AUTHOR\nTBD\n# AFFILIATION\nInstitute\n# EMAILS\na@example.org", "authors"),
+    ("# AUTHOR\nA. Example\n# EMAILS\na@example.org", "affiliations"),
+    ("# AUTHOR\nA. Example\n# AFFILIATION\nInstitute\n# EMAILS\nTODO", "contacts"),
+])
+def test_required_author_info_preserves_previous_output(tmp_path: Path, fields: str, missing: str) -> None:
+    template = tmp_path / "template.docx"
+    _style_complete_template(template)
+    source = tmp_path / "body.md"
+    source.write_text("Study body.", encoding="utf-8")
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\nA study\n" + fields, encoding="utf-8")
+    output = tmp_path / "out.docx"
+    output.write_bytes(b"previous")
+    with pytest.raises(ValueError, match=f"Missing required author information: {missing}$"):
+        assemble_markdown_template([source], template_path=template, output=output,
+                                   metadata_path=metadata, require_author_info=True, force=True)
+    assert output.read_bytes() == b"previous"
+
+
+def test_cli_required_author_info(tmp_path: Path) -> None:
+    template = tmp_path / "template.docx"
+    _style_complete_template(template)
+    source = tmp_path / "body.md"
+    source.write_text("Study body.", encoding="utf-8")
+    metadata = tmp_path / "metadata.md"
+    metadata.write_text("# TITLE\nA study\n# AUTHOR\nA. Example\n# AFFILIATION\nInstitute\n"
+                        "# EMAILS\na@example.org", encoding="utf-8")
+    output = tmp_path / "signed.docx"
+    assert main(["md2docx", str(source), "-o", str(output), "--template", str(template),
+                 "--metadata", str(metadata), "--require-author-info"]) == 0
+    assert [p.text for p in Document(output).paragraphs[:4]] == [
+        "A study", "A. Example", "Institute", "a@example.org",
+    ]
+    manifest = tmp_path / "_manifests/signed.manifest.json"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["metadata_fields"]["require_author_info"]

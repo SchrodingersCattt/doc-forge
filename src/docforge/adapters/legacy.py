@@ -66,6 +66,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             font_family=args.font_family,
             east_asia_font=args.east_asia_font,
             style_profile=args.style_profile,
+            require_author_info=getattr(args, "require_author_info", False),
             preserve_metadata_prototypes=getattr(args, "preserve_metadata_prototypes", False),
             preserve_caption_prototypes=getattr(args, "preserve_caption_prototypes", False),
             line_numbers=args.line_numbers,
@@ -116,6 +117,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         or getattr(args, "end_matter_placement", "source") != "source"
         or getattr(args, "inline_math", "runs") != "runs"
         or args.style_profile != "template"
+        or getattr(args, "require_author_info", False)
         or getattr(args, "preserve_metadata_prototypes", False)
         or getattr(args, "preserve_caption_prototypes", False)
         or args.line_numbers != "template"
