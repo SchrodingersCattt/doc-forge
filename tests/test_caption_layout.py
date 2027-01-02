@@ -411,7 +411,9 @@ def test_libreoffice_accepts_an_intentional_multipage_table(tmp_path: Path) -> N
 def test_libreoffice_one_row_continuation_is_found_and_fixed(tmp_path: Path) -> None:
     for count in range(30, 70):
         report = _render(_rows_docx(tmp_path, count))
-        if report["page_count"] > 1:
+        # The first overflow can be the empty paragraph after the table alone,
+        # so search for the row count that sends exactly one row over.
+        if "caption.one_row_continuation" in _codes(report):
             break
     assert "caption.one_row_continuation" in _codes(report), report
     fixed = apply_caption_layout(
