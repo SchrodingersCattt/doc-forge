@@ -17,6 +17,7 @@ class Element {
   get firstChild() { return this.children[0]; }
   appendChild(child) { this.children.push(child); return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  replaceChildren(...children) { this.children = children; }
   contains(child) { return this.children.some(item => item === child || item.contains(child)); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   setAttribute(name, value) { this.attrs[name] = value; }
