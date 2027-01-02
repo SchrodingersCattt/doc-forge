@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from .models import (
+    RELEASE_GATE_KIND,
+    RELEASE_POLICY_KEY,
     ArtifactRef,
     Diagnostic,
     GateSpec,
@@ -303,6 +305,10 @@ class PipelineRunner:
         if not isinstance(spec, PipelineSpec):
             spec = PipelineSpec.from_dict(spec)
         order = self.preflight(spec)
+        if publish and RELEASE_POLICY_KEY in spec.policy and not any(
+            item.kind == RELEASE_GATE_KIND and item.required for item in spec.gates
+        ):
+            raise PipelinePreflightError("this specification requires an authorized release; use 'docforge protected release'")
         source_root = Path(workspace).resolve()
         if not source_root.is_dir():
             raise FileNotFoundError(source_root)
