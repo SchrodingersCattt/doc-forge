@@ -218,7 +218,7 @@ def _asset_path(source: str, id: str, *, tex: bool) -> tuple[str, ...]:
 def _figure(
     inputs: WorkspaceInputs, id: str, path: str, lock: Any, providers: Mapping[str, FigureProvider] | None,
 ) -> FigureProjection:
-    from ..figures import inspect_figure, load_figure, render_figure, resolve_figure
+    from ..figures import capture_files, inspect_figure, load_figure, render_figure, resolve_figure
 
     inputs.add(f"figure-spec.{id}", path)
     spec = load_figure(confined_path(inputs.root, path, allow_missing=False))
@@ -228,6 +228,10 @@ def _figure(
         for name, relative in panel.input_files().items():
             identity = f"figure-asset.{id}.{panel.id}" if panel.kind == "asset" else f"figure-scene.{id}.{panel.id}.{name}"
             inputs.add(identity, relative)
+        if panel.kind == "scene" and panel.provider not in (providers or {}):
+            for name, relative in zip(("capture", "capture-receipt"), capture_files(spec.id, panel)):
+                if confined_path(inputs.root, relative).is_file():
+                    inputs.add(f"figure-scene.{id}.{panel.id}.{name}", relative)
     resolved = resolve_figure(spec, workspace=inputs.root, lock=lock, registry=inputs.registry, providers=providers)
     ref = parse_ref(resolved.ref)
     if ref.id != id:
@@ -629,6 +633,15 @@ def _public_projection(projection: DocumentProjection, policy: TargetPolicy, *, 
     return replace(projection, document=document, inspection=inspection)
 
 
+def _audit_subject(details: Mapping[str, Any]) -> str:
+    """Name the unmet obligation. Evidence values stay out of release reports."""
+
+    if "obligation" not in details:
+        return ""
+    requirement = f" requirement {details['requirement']}" if "requirement" in details else ""
+    return f" for obligation {details['obligation']}{requirement}"
+
+
 def _audit(
     inputs: WorkspaceInputs, policy: ScientificPolicy, data: DataResolver, strict: bool,
 ) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
@@ -642,7 +655,7 @@ def _audit(
         Diagnostic(item.severity, item.code,
                    "scientific audit evidence differs from the materialized data; update the artifact map and issue current evidence"
                    if MAPPING_MISMATCH in item.message else
-                   f"scientific audit reported {item.code}; run docforge obligations plan --spec <pipeline-spec> "
+                   f"scientific audit reported {item.code}{_audit_subject(item.details)}; run docforge obligations plan --spec <pipeline-spec> "
                    "to inspect the affected requirement and record current evidence",
                    details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
         for item in report.diagnostics if item.severity in {"error", "warning"}

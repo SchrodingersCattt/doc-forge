@@ -67,7 +67,7 @@ def _producer_files(receipt: Receipt) -> tuple[tuple[str, int, str], ...]:
 
 def declared_scientific_paths(root: Path, settings: ScientificPolicy) -> set[str]:
     """Find protected files from declarations without resolving any unselected resource."""
-    from ..figures import load_figure
+    from ..figures import capture_files, load_figure
 
     figure_paths = {path for target in settings.targets.values() for path in target.figures.values()}
     files = set(figure_paths)
@@ -80,6 +80,8 @@ def declared_scientific_paths(root: Path, settings: ScientificPolicy) -> set[str
         except (OSError, ValueError, RecursionError):
             continue
         files.update(relative for panel in figure.panels for relative in panel.input_files().values())
+        files.update(relative for panel in figure.panels if panel.kind == "scene"
+                     for relative in capture_files(figure.id, panel))
 
     try:
         if not confined_path(root, settings.registry, allow_missing=False).is_file():

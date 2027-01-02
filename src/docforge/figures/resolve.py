@@ -20,7 +20,8 @@ from ..contracts import Binding, CapabilityReport, InputPin, ResourceRef, Snapsh
 from ..data import DataLock, DataRegistry, DataResolver, UsageRecord, UsageSet, load_lock, read_registry, row_selector
 from ..html.metadata import absolute_path_problems, is_path_text
 from ..pipeline.models import confined_path
-from .layout import Box, LegendEntry, body, check_insets, legend_lines, panel_boxes
+from .capture import load_capture
+from .layout import LegendEntry, body, check_insets, legend_lines, panel_boxes
 from .model import NATIVE_KINDS, FigureSpec, PanelSpec
 
 
@@ -203,6 +204,12 @@ def _encode_series(spec: FigureSpec, panels: list[ResolvedPanel]) -> tuple[list[
 _SVG_REFERENCE = re.compile(r"url\(\s*['\"]?(?!#)|@import", re.IGNORECASE)
 
 
+# The raster renderer ignores these silently, so an asset that needs them is refused instead.
+_SVG_UNDRAWN = frozenset({"lineargradient", "radialgradient", "pattern", "filter", "mask", "textpath"})
+# Plotting programs commonly add this one harmless default for line joins and caps.
+_SVG_LINE_STYLE = re.compile(r"\s*(?:\*\s*\{(?:\s*stroke-line(?:join|cap)\s*:\s*[a-z]+\s*;?)*\s*\}\s*)?")
+
+
 def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple[bytes, tuple[int, int], bytes]:
     """Check that an external SVG is self-contained and inert, then draw it for raster outputs.
 
@@ -215,8 +222,9 @@ def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple
         root = etree.fromstring(payload, parser=etree.XMLParser(resolve_entities=False, no_network=True))
     except etree.XMLSyntaxError as error:
         raise ValueError(f"panel {panel_id} needs a well-formed SVG asset") from error
-    if root.tag != "{http://www.w3.org/2000/svg}svg" or root.getroottree().docinfo.doctype:
-        raise ValueError(f"panel {panel_id} needs an SVG root without a document type")
+    dtd = root.getroottree().docinfo.internalDTD
+    if root.tag != "{http://www.w3.org/2000/svg}svg" or (dtd is not None and any(dtd.iterentities())):
+        raise ValueError(f"panel {panel_id} needs an SVG root without entity declarations")
     for node in root.iter():
         if not isinstance(node.tag, str):
             if isinstance(node, etree._ProcessingInstruction):
@@ -225,6 +233,8 @@ def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple
         name = etree.QName(node).localname.lower()
         if name in {"script", "foreignobject", "iframe", "animate", "animatetransform", "animatemotion", "set"}:
             raise ValueError(f"panel {panel_id}: SVG element {name} is not accepted in a static asset")
+        if name in _SVG_UNDRAWN:
+            raise ValueError(f"panel {panel_id}: the SVG renderer cannot draw {name}; supply this asset as PNG")
         for key, value in node.attrib.items():
             attribute = etree.QName(key).localname.lower()
             if attribute.startswith("on"):
@@ -233,8 +243,8 @@ def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple
                 raise ValueError(f"panel {panel_id}: an SVG asset must embed what it references")
             if _SVG_REFERENCE.search(value):
                 raise ValueError(f"panel {panel_id}: an SVG style refers outside the asset")
-        if name == "style" and _SVG_REFERENCE.search("".join(node.itertext())):
-            raise ValueError(f"panel {panel_id}: an SVG style refers outside the asset")
+        if name == "style" and not _SVG_LINE_STYLE.fullmatch("".join(node.itertext())):
+            raise ValueError(f"panel {panel_id}: the SVG renderer cannot apply this style sheet; use presentation attributes")
     try:
         import fitz
     except ImportError as error:
@@ -292,11 +302,13 @@ def _pixels(spec: FigureSpec) -> tuple[int, int]:
     return size
 
 
-def _provider_size(spec: FigureSpec, box: Box, figure_px: tuple[int, int]) -> tuple[int, int]:
+def provider_size(spec: FigureSpec, panel_id: str) -> tuple[int, int]:
     """A plain grid keeps its whole-cell hint. Other layouts use the panel's own box."""
 
     if not spec.column_widths and not spec.row_heights and all(not panel.inset for panel in spec.panels):
+        figure_px = _pixels(spec)
         return max(1, figure_px[0] // spec.columns), max(1, figure_px[1] // spec.rows)
+    box = panel_boxes(spec)[panel_id]
     return max(1, round(box.width * spec.dpi / 72)), max(1, round(box.height * spec.dpi / 72))
 
 
@@ -338,7 +350,7 @@ def resolve_figure(
     root = Path(workspace).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("figure workspace must be a directory")
-    width_px, height_px = _pixels(spec)
+    _pixels(spec)
     boxes = panel_boxes(spec)
     dots = spec.dpi / 72
     resolver = None
@@ -374,7 +386,7 @@ def resolve_figure(
             rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size, vector=vector)
         else:
             provider = (providers or {}).get(panel.provider)
-            if not isinstance(provider, FigureProvider) or provider.id != panel.provider:
+            if provider is not None and (not isinstance(provider, FigureProvider) or provider.id != panel.provider):
                 raise ValueError(f"panel {panel.id} requires explicit provider {panel.provider!r}")
             inputs = {}
             for name, filepath in sorted(panel.input_files().items()):
@@ -384,11 +396,18 @@ def resolve_figure(
                 identity = digest_json([panel.id, name]).partition(":")[2]
                 pins.append(InputPin("scene-input", f"input-{identity}", digest))
                 bindings.append(Binding("scene-input", str(source), digest))
-            pins.append(InputPin("scene-provider", panel.id, provider.version))
-            capture = provider.render(ProviderContext(
-                spec.id, panel.id, MappingProxyType(inputs), panel.settings,
-                _provider_size(spec, boxes[panel.id], (width_px, height_px)),
-            ))
+            size_px = provider_size(spec, panel.id)
+            if provider is None:
+                saved = load_capture(root, spec, panel, {name: digest_bytes(data) for name, data in inputs.items()}, size_px)
+                if saved is None:
+                    raise ValueError(f"panel {panel.id} requires explicit provider {panel.provider!r} or its saved capture")
+                provider_version, capture = saved.provider_version, ProviderRender(saved.payload, saved.capabilities)
+            else:
+                provider_version = provider.version
+                capture = provider.render(ProviderContext(
+                    spec.id, panel.id, MappingProxyType(inputs), panel.settings, size_px,
+                ))
+            pins.append(InputPin("scene-provider", panel.id, provider_version))
             if not isinstance(capture, ProviderRender) or not isinstance(capture.payload, bytes):
                 raise ValueError(f"panel {panel.id}: provider must return ProviderRender with raster bytes")
             if not isinstance(capture.capabilities, CapabilityReport):
