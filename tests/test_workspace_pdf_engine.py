@@ -25,7 +25,7 @@ def _spec(root: Path) -> dict:
 def test_pdf_records_resolved_auto_engine_in_snapshot_and_provenance(tmp_path):
     if not _soffice():
         pytest.skip("this native-render check requires LibreOffice")
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     result = compile_targets(tmp_path, _spec(tmp_path), BuildRequest(formats=("docx", "pdf"), strict=True))
     assert result.success, result.pipeline.report
     manifest = json.loads(result.manifest.read_bytes())

@@ -114,7 +114,7 @@ def _files(root: Path) -> dict[str, bytes]:
 
 
 def test_manuscript_outputs_share_one_snapshot_and_content(workspace: Path) -> None:
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     if _soffice() is None:
         pytest.skip("this native-PDF test needs LibreOffice")
     result = compile_targets(workspace, load_spec(workspace), BuildRequest(strict=True))

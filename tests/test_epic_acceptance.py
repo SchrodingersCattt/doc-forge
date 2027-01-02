@@ -262,7 +262,7 @@ def _scene_provider(calls: list[str]) -> dict[str, FigureProvider]:
 
 
 def _heterogeneous(root: Path) -> FigureSpec:
-    pytest.importorskip("fitz")
+    pytest.importorskip("pymupdf")
     shutil.copy(Path(__file__).parent / "fixtures" / "scientific" / "scene.json", root / "scene.json")
     (root / "scheme.svg").write_text(SVG.format(""), encoding="utf-8")
     spec = FigureSpec("response", 120, 80, (
@@ -275,7 +275,7 @@ def _heterogeneous(root: Path) -> FigureSpec:
 
 
 def test_heterogeneous_figure_uses_one_snapshot_in_html_docx_and_pdf_without_its_viewer(tmp_path: Path) -> None:
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     if _soffice() is None:
         pytest.skip("native scientific PDF acceptance needs LibreOffice")
     root = tmp_path / "structure"
@@ -470,7 +470,7 @@ def test_earlier_figure_declarations_keep_their_digest() -> None:
 
 
 def test_external_svg_stays_vector_in_svg_and_reports_raster_elsewhere(tmp_path: Path) -> None:
-    pytest.importorskip("fitz")
+    pytest.importorskip("pymupdf")
     (tmp_path / "scheme.svg").write_text(SVG.format(""), encoding="utf-8")
     spec = FigureSpec("schemes", 80, 40, tuple(PanelSpec(name, "asset", path="scheme.svg") for name in ("one", "two")), columns=2)
     figure = resolve_figure(spec, workspace=tmp_path)
@@ -494,7 +494,7 @@ def test_external_svg_stays_vector_in_svg_and_reports_raster_elsewhere(tmp_path:
 
 
 def test_pdf_export_keeps_vector_marks_text_and_size_or_reports_the_loss(plots: Path, monkeypatch) -> None:
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     (plots / "scheme.svg").write_text(SVG.format(""), encoding="utf-8")
     spec = _pair(legend="top", extra=(PanelSpec("scheme", "asset", path="scheme.svg"),))
     figure = resolve_figure(spec, workspace=plots)
@@ -513,7 +513,7 @@ def test_pdf_export_keeps_vector_marks_text_and_size_or_reports_the_loss(plots: 
         return next(entry.status for entry in item.capabilities.capabilities if entry.name == "figure.vector")
 
     assert status(artifact) == "supported"
-    monkeypatch.setitem(sys.modules, "fitz", None)
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
     native = resolve_figure(_pair(), workspace=plots)
     raster = render_figure(native, format="pdf")
     assert status(raster) == "unavailable"
@@ -534,7 +534,7 @@ def test_hostile_svg_asset_is_refused(tmp_path: Path, hostile: str) -> None:
 
 
 def test_plot_exported_as_svg_by_another_program_is_usable(tmp_path: Path) -> None:
-    pytest.importorskip("fitz")
+    pytest.importorskip("pymupdf")
     pyplot = pytest.importorskip("matplotlib.figure")
     drawing = pyplot.Figure(figsize=(2, 1))
     drawing.add_axes((0, 0, 1, 1)).plot([0, 1], [0, 1], color="#cc2200", linewidth=8)
