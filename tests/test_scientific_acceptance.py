@@ -533,7 +533,7 @@ def test_scientific_mixed_structure_renders_from_archived_materialized_state(tmp
 
 
 def test_scientific_native_pdf_preserves_content_caption_and_aspect(tmp_path: Path) -> None:
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     if _soffice() is None:
         pytest.skip("native scientific PDF acceptance needs LibreOffice")
     root = tmp_path / "native"

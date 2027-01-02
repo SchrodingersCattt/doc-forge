@@ -781,7 +781,7 @@ def compare_pdfs(left: Path, right: Path, dpi: int = 60, tolerance: float = 0.5)
     colour, to move by at most ``tolerance`` points, and the page to keep its
     image count.
     """
-    import fitz
+    import pymupdf as fitz
 
     a, b = fitz.open(left), fitz.open(right)
     pages = []

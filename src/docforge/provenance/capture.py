@@ -4,7 +4,8 @@ from __future__ import annotations
 import builtins
 import io
 import os
-from contextlib import contextmanager
+import pathlib
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock, get_ident
@@ -59,9 +60,13 @@ def capture_files(root: Path, script: Path) -> Iterator[dict]:
     if not _active.acquire(blocking=False):
         raise RuntimeError("File capture already active")
     try:
-        with patch.object(builtins, "open", observe(builtins.open)), patch.object(
-            io, "open", observe(io.open)
-        ):
+        with ExitStack() as stack:
+            # Python 3.10 pathlib keeps its own reference to io.open.
+            accessor = getattr(pathlib, "_NormalAccessor", None)
+            if accessor is not None and hasattr(accessor, "open"):
+                stack.enter_context(patch.object(accessor, "open", staticmethod(observe(io.open))))
+            stack.enter_context(patch.object(builtins, "open", observe(builtins.open)))
+            stack.enter_context(patch.object(io, "open", observe(io.open)))
             yield receipt
         for key in reads.keys() | writes:
             path = (root / key).resolve(strict=True)
