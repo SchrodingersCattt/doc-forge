@@ -88,6 +88,10 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
         elif panel.provider_report is not None:
             entry["provider"] = panel.spec.provider
             entry["capabilities"] = panel.provider_report.to_dict()
+            for mark in panel.marks:
+                resources[str(figure.mark_ref(panel.spec.id, mark))] = {
+                    "state": "current", "version": figure.version, "record": dict(mark.fields), "upstream": [panel_ref],
+                }
     inspection = {"snapshot": figure.version, "resources": resources}
     build_metadata(inspection, resource=str(figure.ref))  # Apply the same privacy and handle rules to standalone fragments.
     return FigureInspection(html_fragment(figure), inspection)
@@ -95,9 +99,10 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
 
 def _capabilities(figure: ResolvedFigure, format: str) -> CapabilityReport:
     interactive = format == "html"
-    native = any(panel.points for panel in figure.panels)
+    selectable = [bool(panel.points or panel.marks) for panel in figure.panels]
+    native = any(selectable)
     raster = any(panel.raster for panel in figure.panels)
-    selection = "degraded" if interactive and native and raster else "supported" if interactive and native else "unsupported"
+    selection = "supported" if interactive and all(selectable) else "degraded" if interactive and native else "unsupported"
     vector = "degraded" if format in {"svg", "html"} and raster else "supported" if format in {"svg", "html"} else "unsupported"
     return CapabilityReport(f"figure-{format}", (
         Capability("figure.composition", "supported", "saved ordered grid with stable panel ids"),

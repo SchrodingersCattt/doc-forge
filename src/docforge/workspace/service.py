@@ -234,6 +234,9 @@ def _figure(
         raise ValueError(f"declared figure {id!r} resolves to {ref.id!r}")
     usage = tuple(record.to_dict() for record in resolved.usage.records)
     datasets = tuple(panel.dataset for panel in spec.panels if panel.dataset)
+    # Provider marks carry record values, so they need the same explicit grant
+    # as a plotted dataset: ``figure:<id>/<panel>`` in public_evidence.
+    datasets += tuple(str(resolved.panel_ref(panel.spec.id).unpinned()) for panel in resolved.panels if panel.marks)
     view = inspect_figure(resolved)
     rendered = render_figure(resolved, format="png")
     payload = rendered.payload

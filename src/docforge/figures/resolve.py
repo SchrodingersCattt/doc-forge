@@ -20,6 +20,14 @@ from ..pipeline.models import confined_path
 from .model import FigureSpec, PanelSpec
 
 
+def builtin_provider(name: str) -> FigureProvider | None:
+    """A provider shipped with the package; an explicit provider with the same id takes precedence."""
+
+    from .heatmap import TABLE_HEATMAP
+
+    return TABLE_HEATMAP if name == TABLE_HEATMAP.id else None
+
+
 @dataclass(frozen=True)
 class ProviderContext:
     """One saved scene, with the bytes of its declared inputs and its available pixel size."""
@@ -32,9 +40,43 @@ class ProviderContext:
 
 
 @dataclass(frozen=True)
+class ProviderMark:
+    """One drawn record: its key, the values shown, and its box as fractions of the capture.
+
+    ``box`` is ``(x, y, width, height)`` from the top left corner.
+    """
+
+    key: Mapping[str, str]
+    fields: Mapping[str, str]
+    box: tuple[float, float, float, float]
+
+    def __post_init__(self) -> None:
+        for name, values in (("key", self.key), ("fields", self.fields)):
+            if not isinstance(values, Mapping) or not values or any(
+                    not isinstance(item, str) for pair in values.items() for item in pair):
+                raise ValueError(f"provider mark {name} must map text to text")
+            object.__setattr__(self, name, MappingProxyType(dict(values)))
+        box = tuple(self.box)
+        if len(box) != 4 or any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in box):
+            raise ValueError("a provider mark box has four numbers")
+        x, y, width, height = box
+        # NaN fails every comparison. The tolerance covers accumulated float rounding only.
+        if not (0 <= x <= 1 and 0 <= y <= 1 and width > 0 and height > 0 and x + width <= 1 + 1e-9 and y + height <= 1 + 1e-9):
+            raise ValueError("a provider mark box must lie inside the capture")
+        object.__setattr__(self, "box", box)
+
+    @property
+    def selector(self) -> str:
+        return row_selector(self.key)
+
+
+@dataclass(frozen=True)
 class ProviderRender:
+    """A capture. ``marks`` is optional: a provider lists only records it really drew."""
+
     payload: bytes
     capabilities: CapabilityReport
+    marks: tuple[ProviderMark, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,6 +112,7 @@ class ResolvedPanel:
     raster: bytes = b""
     raster_size: tuple[int, int] = (0, 0)
     provider_report: CapabilityReport | None = None
+    marks: tuple[ProviderMark, ...] = ()
 
     @property
     def table_fields(self) -> tuple[str, ...]:
@@ -99,6 +142,11 @@ class ResolvedFigure:
         if not any(item.spec.id == panel_id and item.points for item in self.panels):
             raise ValueError(f"figure {self.spec.id} panel {panel_id!r} has no native series")
         return ResourceRef(panel.kind, panel.id, part=f"{panel.part}/series", version=panel.version)
+
+    def mark_ref(self, panel_id: str, mark: ProviderMark) -> ResourceRef:
+        """The record behind one provider mark, inside this figure version."""
+        panel = self.panel_ref(panel_id)
+        return ResourceRef(panel.kind, panel.id, part=f"{panel.part}/marks", version=panel.version, selector=mark.selector)
 
 
 def _decimal(value: Any, panel_id: str, column: str) -> Decimal:
@@ -133,6 +181,19 @@ def _plot(panel: PanelSpec, resolver: DataResolver) -> ResolvedPanel:
         upstream=() if receipt is None else tuple(dict.fromkeys(binding.ref for binding in receipt.inputs)),
         operation="" if receipt is None else receipt.kind, evidence=table.evidence,
     )
+
+
+def _marks(capture: ProviderRender, panel_id: str) -> tuple[ProviderMark, ...]:
+    marks = tuple(capture.marks)
+    if not all(isinstance(mark, ProviderMark) for mark in marks):
+        raise ValueError(f"panel {panel_id}: provider marks must be ProviderMark records")
+    if len({mark.selector for mark in marks}) != len(marks):
+        raise ValueError(f"panel {panel_id}: two provider marks name the same record")
+    if len({tuple(mark.fields) for mark in marks}) > 1:
+        raise ValueError(f"panel {panel_id}: provider marks must share one set of fields")
+    if any(is_path_text(text) for mark in marks for values in (mark.key, mark.fields) for pair in values.items() for text in pair):
+        raise ValueError(f"panel {panel_id}: a provider mark contains a machine path")
+    return marks
 
 
 def _pixels(spec: FigureSpec) -> tuple[int, int]:
@@ -209,7 +270,7 @@ def resolve_figure(
             raster, raster_size = _asset_png(original, panel.id)
             rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size)
         else:
-            provider = (providers or {}).get(panel.provider)
+            provider = (providers or {}).get(panel.provider) or builtin_provider(panel.provider)
             if not isinstance(provider, FigureProvider) or provider.id != panel.provider:
                 raise ValueError(f"panel {panel.id} requires explicit provider {panel.provider!r}")
             inputs = {}
@@ -231,12 +292,17 @@ def resolve_figure(
                 raise ValueError(f"panel {panel.id}: provider must report its capabilities")
             if absolute_path_problems(capture.capabilities.to_dict()):
                 raise ValueError(f"panel {panel.id}: provider capabilities contain a machine path")
+            marks = _marks(capture, panel.id)
             raster, raster_size = _asset_png(capture.payload, panel.id)
             digest = digest_bytes(raster)
             source = ResourceRef("figure", spec.id, part=f"{panel.id}/capture", version=digest)
             pins.append(InputPin("scene-capture", panel.id, digest))
             bindings.append(Binding("scene-capture", str(source), digest))
-            rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size, provider_report=capture.capabilities)
+            rendered = ResolvedPanel(panel, raster=raster, raster_size=raster_size, provider_report=capture.capabilities,
+                                     marks=marks)
+            if marks:
+                pins.append(InputPin("scene-marks", panel.id, digest_json(
+                    [[dict(mark.key), dict(mark.fields), list(mark.box)] for mark in marks])))
         panels.append(rendered)
     version = Snapshot(tuple(pins)).digest
     figure_ref = ResourceRef("figure", spec.id, version=version)
