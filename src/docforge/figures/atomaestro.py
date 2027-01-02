@@ -11,16 +11,20 @@ from typing import Any
 # Runtime selection belongs to the application. A scene cannot provide
 # executable resources, filenames, URLs, Plotly config or arbitrary traces.
 _TRUSTED = {
-    "plotly.min.js": "8ef4c6ab1369f0019611cbcd2d5b8aafef23e5d19ef58c39d4b4249831fe2180",
-    "mattervis.js": "d417b945863daebe770df9188305ce8db9b4012569ae33069faddb4458b5311a",
+    "crystal_gl.js": "76c25310c9f81bcaa085837106d2097b26bfc06d8eb67839a5004f957ac3f141",
 }
 _FIELDS = {"symbols", "positions", "labels", "atom_indices", "cell", "bonds", "eye"}
 
 
 def prepare(root: Path, scene: dict[str, Any]) -> dict[str, Any]:
     """Build data only. The caller controls disclosure before providing sites."""
-    if not isinstance(scene, dict) or not {"symbols", "positions"} <= scene.keys() <= _FIELDS:
-        raise ValueError("provide Cartesian symbols and positions with optional site metadata")
+    if (
+        not isinstance(scene, dict)
+        or not {"symbols", "positions"} <= scene.keys() <= _FIELDS
+    ):
+        raise ValueError(
+            "provide Cartesian symbols and positions with optional site metadata"
+        )
     from mat_viewer.render.point_export import point_payload
 
     return point_payload(**scene)
@@ -28,18 +32,42 @@ def prepare(root: Path, scene: dict[str, Any]) -> dict[str, Any]:
 
 def _trusted(name: str, script: str) -> bytes:
     payload = script.encode("utf-8")
-    if sha256(payload).hexdigest() != _TRUSTED[name]:
-        raise ValueError(f"unrecognized offline runtime {name}, check the provider dependency lock")
+    if sha256(payload).hexdigest() != _TRUSTED.get(name):
+        raise ValueError(
+            f"unrecognized offline runtime {name}, check the provider dependency lock"
+        )
     return payload
 
 
 def assets() -> dict[str, bytes]:
-    """Return the shared, ordered runtime once for all structural panels."""
-    from mat_viewer.render.html_export import interactive_helper_script
-    from plotly.offline import get_plotlyjs
-
+    """Expose the pinned AtomAestro GPU core without its standalone viewer chrome."""
+    source = (
+        files("mat_viewer.render")
+        .joinpath("assets", "crystal_gl.js")
+        .read_text(encoding="utf-8")
+    )
+    _trusted("crystal_gl.js", source)
+    # The upstream custom element closes over these helpers. Pin the full
+    # file and take the verbatim geometry / shader block, never user input.
+    core = source[
+        source.index("const add=") : source.index("class CrystalGL extends HTMLElement")
+    ]
+    api = "Object.freeze({basis,add,mul,sub,dot,axes,vec,mesh,shaderProgram,upload,prepare})"
+    asset = (
+        '(() => { "use strict";\n'
+        + core
+        + "window.DocForgeCrystal="
+        + api
+        + ";\n})();\n"
+    )
+    license_text = (
+        files("docforge.html")
+        .joinpath("static", "atomaestro-LICENSE.txt")
+        .read_text(encoding="utf8")
+    )
     return {
-        "plotly.min.js": _trusted("plotly.min.js", get_plotlyjs()),
-        "mattervis.js": _trusted("mattervis.js", interactive_helper_script()),
-        "atomaestro.js": files("docforge.html").joinpath("static", "atomaestro.js").read_bytes(),
+        "crystal-core.js": ("/*" + license_text + "*/\n" + asset).encode("utf8"),
+        "atomaestro.js": files("docforge.html")
+        .joinpath("static", "atomaestro.js")
+        .read_bytes(),
     }

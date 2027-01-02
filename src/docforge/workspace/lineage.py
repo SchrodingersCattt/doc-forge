@@ -15,6 +15,7 @@ from typing import Any, Callable
 from ..contracts import ResourceRef, parse_ref
 from ..data import DataError, DataResolver, ResolvedDatum
 from ..data.resolver import json_safe
+from ..data.operations import public_operation
 
 
 _ROW = "row["
@@ -131,6 +132,7 @@ def _scrub(entry: dict[str, Any], authorize: Callable[[ResourceRef], bool], reso
 
 def expand_lineage(
     metadata: dict[str, Any], resolver: DataResolver, authorize: Callable[[ResourceRef], bool],
+    *, authorize_operation: Callable[[ResourceRef], bool] | None = None,
 ) -> None:
     """Add permitted upstream records and replace the rest with a status."""
 
@@ -143,6 +145,7 @@ def expand_lineage(
     for entry in resources.values():
         if isinstance(entry, dict):
             _withhold_receipt_metadata(entry)
+            entry.pop("producer", None)
             _scrub(entry, authorize, resolver)
     roots: list[str] = []
     queue: deque[str] = deque()
@@ -184,6 +187,9 @@ def expand_lineage(
             resolved.add(ref_text)
             return
         record = _public_record(datum, authorize)
+        if authorize_operation is not None and authorize_operation(ref):
+            if (producer := public_operation(datum.receipt)) is not None:
+                record["producer"] = producer
         gaps = [_gap(resolver, ref) for ref in record.pop("_gap_refs", ())]
         if gaps:
             record["gaps"] = gaps

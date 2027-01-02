@@ -31,7 +31,7 @@
     state: "State recorded here"
   };
   var ORDER = Object.keys(LABELS);
-  var SKIP = { upstream: true, gaps: true, panels: true };
+  var SKIP = { upstream: true, gaps: true, panels: true, producer: true };
   var TYPES = { data: "Data", figure: "Figure", claim: "Claim", relation: "Relation" };
   var opener = null;
   var selected = null;

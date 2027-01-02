@@ -18,6 +18,7 @@ from ..data import (
     read_usage,
     recorded_run,
 )
+from ..data.operations import OperationDescription, describe_script
 from .graph import EvidenceGraph
 
 
@@ -67,6 +68,8 @@ class ProvenanceStore:
 
 __all__ = [
     "EvidenceGraph",
+    "OperationDescription",
+    "describe_script",
     "ProvenanceStore",
     "Receipt",
     "ResourceRef",

@@ -17,6 +17,7 @@ class Element {
   get firstChild() { return this.children[0]; }
   appendChild(child) { this.children.push(child); return child; }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  replaceChildren(...children) { this.children = children; }
   contains(child) { return this.children.some(item => item === child || item.contains(child)); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   setAttribute(name, value) { this.attrs[name] = value; }
@@ -52,7 +53,11 @@ function visibleText(element) {
 }
 assert.equal(ids["df-inspector-title"].textContent, "Derived measurement");
 assert.match(visibleText(body), /12\.6 cm/);
-assert.match(visibleText(body), /Upstream evidence/);
+assert.match(visibleText(body), /Upstream evidence.*Combine samples/);
+findText(body, "Combine samples").listeners.click();
+assert.match(visibleText(body), /Reduce the input series/);
+assert.ok(body.children.some(el => el.tag === "details" && visibleText(el).includes("Verification details")));
+document.listeners.click({target: opener});
 assert.match(visibleText(body), /Primary sample/);
 assert.ok(findText(body, "Primary sample"));
 assert.doesNotMatch(visibleText(body), /sha256:|Pinned version|Occurrence/);

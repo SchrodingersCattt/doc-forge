@@ -414,6 +414,12 @@ A reference, exact pinned version, selector, occurrence and receipt fields
 remain available in the collapsed **Verification details** section.
 References and DOM contracts are unchanged; this is a new default presentation.
 
+An authorized data record may also include a `producer` with `title`,
+`stage`, `summary`, and `code` (file basenames). The inspector shows this
+annotation between the output and its recorded inputs. It does not represent
+an independent dependency, and old receipts or targets without the separate
+grant render without it.
+
 ## Limitations
 
 - An inspection record may include `gaps`: status objects with only `state`
