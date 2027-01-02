@@ -92,6 +92,7 @@ jobs:
         run: >-
           pytest -q -rs
           tests/test_render_gates.py
+          tests/test_caption_layout.py
           tests/test_contract.py
           tests/test_table_layout.py
           tests/test_template_roles.py

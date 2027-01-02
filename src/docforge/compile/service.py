@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 from ..contracts import digest_file, portable_path, validate_id
+from ..gates.captions import STAGE_KIND as CAPTION_STAGE, VALIDATOR_KIND as CAPTION_KIND
+from ..gates.captions import run_caption_layout, validate_caption_policy
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
 from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path, new_run_id
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
@@ -293,8 +295,11 @@ class CompileStage:
 def _registry(plan: BuildPlan, consumer: Registry | None) -> Registry:
     registry = Registry()
     registry.register_stage("copy-artifact", _copy_artifact)
+    registry.register_stage(CAPTION_STAGE, run_caption_layout)
     registry.register_gate("artifact-presence", _artifact_presence)
     registry.register_validator("artifact-presence", _artifact_presence)
+    registry.register_gate(CAPTION_KIND, validate_caption_policy)
+    registry.register_validator(CAPTION_KIND, validate_caption_policy)
     if consumer is not None:
         if not isinstance(consumer, Registry):
             raise TypeError(f"registry must be a docforge.pipeline.Registry, got {type(consumer).__name__}")

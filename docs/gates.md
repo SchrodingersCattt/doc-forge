@@ -1,4 +1,4 @@
-# Evidence and figure gates
+# Evidence, figure and caption gates
 
 `docforge gate evidence` and `docforge gate figures` are source checks for
 CI. Like the other gates, each finding is one line on stderr, and the exit
@@ -242,3 +242,140 @@ each problem:
 
 A manifest that is not valid JSON, or a missing manifest file, is an input
 error (exit 2).
+
+## `gate captions`
+
+An opt-in delivery rule for figure and table captions. Without a policy,
+nothing is checked and builds do not change.
+
+```bash
+docforge gate captions manuscript.docx --policy policy.json [--engine auto|word|libreoffice] [--report captions.json]
+```
+
+```json
+{
+  "caption_policy": {
+    "figure_max_lines": 5,
+    "table_max_lines": 5,
+    "keep_with_figure": true,
+    "allow_caption_page_split": false,
+    "allow_font_shrink": false,
+    "min_figure_scale": 1.0,
+    "near_empty_page_fraction": 0.1
+  }
+}
+```
+
+The numbers are an example for one delivery profile, not a journal rule. An
+omitted budget is not checked. `allow_font_shrink` accepts only `false`: the
+gate never shrinks fonts, truncates text or changes the page. An unknown key
+is an error. `min_figure_scale` (default 1.0, never resize) and
+`near_empty_page_fraction` (default off) are described below.
+
+The gate renders the DOCX and counts the lines of each caption in that PDF,
+including the visible label. It does not estimate from character counts. It
+needs Word or LibreOffice, and PyMuPDF (`docforge[pdf]`). The result holds for
+the renderer that ran; LibreOffice results are not Word results.
+
+### Captions and mapping
+
+A caption is a top-level body paragraph with a caption style, or one that
+starts with a `Figure 1.` / `Table 1.` style label next to its figure or
+table. Captions may sit above or below; a run of caption paragraphs and
+objects is read as "above" when it starts with a caption and ends with an
+object, and as "below" in the reverse case. A caption paragraph directly after
+another (a translation, a panel explanation) continues it. All drawings in one
+group (panels) must be on the caption's page.
+
+A caption maps to the PDF only when exactly one run of rendered lines spells
+its text (spacing and hyphens are ignored). A figure maps to a PDF image by
+displayed size and reading order. A table row maps when each of its cells is
+spelled exactly. A caption with stacked math (fractions, matrices, n-ary
+operators) is `unverified`, because its lines cannot be counted reliably.
+
+Any other paragraph that looks like a caption (a caption style, or a label such
+as `Fig 3` or `图2`), including one inside a table or content control, is
+reported as `caption.unchecked`.
+
+### Findings
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `caption.line_budget` | failed | More rendered lines than the budget. |
+| `caption.page_split` | failed | One caption on two pages. |
+| `caption.figure_detached` | failed | With `keep_with_figure`, the caption is not next to its figure. |
+| `caption.table_detached` | failed | The two table rows next to the caption are not on its page. |
+| `caption.one_row_continuation` | failed | The last page of a captioned table holds one data row. Repeated header rows do not count. |
+| `caption.near_empty_page` | failed | With `near_empty_page_fraction`, a later page uses less of the text height than that, and no forced page break starts it. |
+| `caption.cannot_fit` | failed | Fixing only: figure and caption are taller than the text area even at `min_figure_scale`. |
+| `caption.mapping`, `caption.figure_mapping`, `caption.table_mapping` | unverified | Missing or ambiguous mapping. |
+| `caption.unchecked` | unverified | A caption-like paragraph that was not measured. |
+| `caption.unidentified` | unverified | Figures or tables exist but no caption was identified. |
+| `caption.renderer_unavailable`, `caption.render_failed`, `caption.measurement_unavailable` | unverified | No measurement was made. |
+
+Exit 0 means `passed`; exit 1 means `failed` or `unverified`; exit 2 is an
+input error.
+
+Not covered: captions in text boxes, headers or table cells; vector (EMF/WMF)
+figures and equation-only captions that do not map (they are `unverified`);
+wide tables and figure width; and floating (anchored) figures.
+
+Known limits of the measurements:
+
+- Blank lines with line spacing of 1.5 or more between a figure and its caption
+  can put them over 48 pt apart, which is reported as detached.
+- Tables in the right column of a two-column page, and table rows that break
+  across pages, are reported `unverified`.
+- The near-empty check uses the margins of the last section for every page.
+
+The near-empty check is a height threshold: it does not prove that a better
+break exists. Table row checks match the cells of each row, so tables with math or generated numbering in cells are `unverified`.
+Each caption record also has the section's `columns` and `column_span` (`full`
+or a column number).
+
+### Fixing the layout
+
+```bash
+docforge gate captions paper.docx --policy policy.json --fix-output fixed.docx
+```
+
+The copy gets keep-lines on captions (unless page splits are allowed),
+keep-with-next between a figure and its caption and between a table caption and
+its first rows, unsplittable first two rows, and the last two rows kept
+together. Long tables still break between other rows. When figure and caption
+are taller than the text area, the figure is scaled down, never below
+`min_figure_scale`. Only a figure that the first render shows as detached from,
+or splitting, its caption is resized. Text and fonts are not changed, and a line budget overflow
+is left for the author. The input file is not modified.
+
+In a pipeline, the stage kind `caption-layout` does the same. It consumes one
+DOCX artifact and takes `caption_policy`, `output`, `artifact_id` and
+optionally `role`, `engine` and `required` (default true). A failed result
+fails the stage, so nothing is published; an unverified result does too when
+`required`.
+
+### In a pipeline
+
+`docforge pipeline`, `docforge compile` and `run_plan` register the kind
+`caption-policy` for `gates` and `validators`:
+
+```json
+{
+  "id": "captions",
+  "kind": "caption-policy",
+  "required": true,
+  "parameters": {
+    "artifact": "paper.docx",
+    "engine": "libreoffice",
+    "caption_policy": {"figure_max_lines": 5}
+  }
+}
+```
+
+`artifact` is the id or role of a DOCX artifact. A `failed` result blocks
+publication. An `unverified` result blocks it when the gate is `required`
+(the default) or the release sets `warnings_as_errors`; otherwise it is a
+warning. The manifest records the renderer, policy and per-caption lines,
+pages, boxes and adjacency in a `caption.measured` diagnostic.
+
+From Python, use `docforge.gates.caption_gate(docx, CaptionPolicy(...))`.
