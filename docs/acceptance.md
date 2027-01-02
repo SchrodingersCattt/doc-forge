@@ -83,8 +83,10 @@ Test names below refer to these files: **E** `tests/test_epic_acceptance.py`,
 - A validator registered by a consumer produces its own receipt. The gate does not
   detect a self-consistent forged receipt of this kind
   (O `test_forged_consistent_consumer_receipt_is_outside_what_the_gate_detects`).
-- The structural provider in E is a synthetic drawing function. The RDKit
-  provider is checked only where RDKit is installed.
+- The structural provider in E is a synthetic drawing function. A real
+  structure renderer is checked by
+  `tests/test_figures.py::test_rdkit_two_saved_scene_instances_export_offline`,
+  which skips where RDKit is not installed.
 - The tests use synthetic data and say nothing about scientific validity.
 
 ## Toolchain
