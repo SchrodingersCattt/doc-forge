@@ -267,3 +267,12 @@ Still open for the epic ledger:
 - Legacy `md2docx` and `tex2docx` remain the DOCX builders until a deliberate deprecation.
 - A `\label` inside `figure` or `table` is still the diagnostic `latex.float_label`. It is not a semantic node.
 - Pixel-identical pagination across Word, LibreOffice, and LaTeX.
+
+### Inspect evidence before technical identifiers
+
+The native HTML inspector now opens with the selection and available evidence
+connections. Full reference strings, selectors and digests are still present
+under **Verification details**, which starts closed. No change to existing
+bindings, lockfiles, source syntax, or the `df-metadata` handle contract is
+needed. Recompile old offline pages to opt into the new presentation: their
+bundled script and content-security policy remain version-specific.

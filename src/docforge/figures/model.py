@@ -15,7 +15,8 @@ from ..contracts import ResourceRef, canonical_json, portable_path, validate_id
 
 
 SCHEMA = "docforge.figure.v1"
-PANEL_KINDS = frozenset({"scatter", "line", "asset", "scene"})
+NATIVE_KINDS = frozenset({"scatter", "line"})
+PANEL_KINDS = NATIVE_KINDS | {"asset", "scene"}
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}\Z")
 
 
@@ -80,6 +81,29 @@ def _style(raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _ratios(values: Any, count: int, label: str) -> tuple[float, ...]:
+    if not isinstance(values, (tuple, list)) or (values and len(values) != count):
+        raise ValueError(f"{label} must list {count} positive numbers")
+    return tuple(_positive(value, label) for value in values)
+
+
+def _inset(raw: Mapping[str, Any], panel_id: str) -> dict[str, Any]:
+    """A host panel id and a box given as fractions of the host's drawing area, from its top left."""
+
+    values = _record(raw, keys={"panel", "box"}, label=f"panel {panel_id} inset")
+    if not values:
+        return {}
+    box = values.get("box")
+    if "panel" not in values or not isinstance(box, (tuple, list)) or len(box) != 4:
+        raise ValueError(f"panel {panel_id} inset needs a host panel and a box of four fractions")
+    if any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item) for item in box):
+        raise ValueError(f"panel {panel_id} inset box needs finite numbers")
+    x, y, width, height = (float(item) for item in box)
+    if min(x, y) < 0 or min(width, height) <= 0 or x + width > 1 + 1e-9 or y + height > 1 + 1e-9:
+        raise ValueError(f"panel {panel_id} inset box must lie inside its host")
+    return {"panel": validate_id(values["panel"], label="inset host panel id"), "box": [x, y, width, height]}
+
+
 @dataclass(frozen=True)
 class PanelSpec:
     id: str
@@ -93,6 +117,8 @@ class PanelSpec:
     inputs: Mapping[str, str] = field(default_factory=dict)
     settings: Mapping[str, Any] = field(default_factory=dict)
     style: Mapping[str, Any] = field(default_factory=dict)
+    series: str = ""
+    inset: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         validate_id(self.id, label="panel id")
@@ -101,7 +127,9 @@ class PanelSpec:
         _text(self.title, f"panel {self.id} title")
         if not isinstance(self.inputs, Mapping) or not isinstance(self.settings, Mapping):
             raise ValueError(f"panel {self.id} inputs and settings must be mappings")
-        if self.kind in {"scatter", "line"}:
+        object.__setattr__(self, "inset", _freeze(_inset(self.inset, self.id)))
+        _text(self.series, f"panel {self.id} series column")
+        if self.kind in NATIVE_KINDS:
             ref = ResourceRef.parse(self.dataset)
             if ref.kind != "data" or ref.part or ref.selector:
                 raise ValueError(f"panel {self.id} dataset must name a whole data artifact")
@@ -111,7 +139,7 @@ class PanelSpec:
                 raise ValueError(f"plot panel {self.id} accepts dataset columns and style")
             object.__setattr__(self, "style", _freeze(_style(self.style)))
         else:
-            if self.dataset or self.x or self.y or self.style:
+            if self.dataset or self.x or self.y or self.style or self.series:
                 raise ValueError(f"{self.kind} panel {self.id} accepts rendered assets and a title")
             if self.kind == "asset":
                 if self.provider or self.inputs or self.settings:
@@ -140,8 +168,13 @@ class PanelSpec:
 
     def to_dict(self) -> dict[str, Any]:
         record: dict[str, Any] = {"id": self.id, "kind": self.kind, "title": self.title}
-        if self.kind in {"scatter", "line"}:
+        # Later fields are written only when used, so earlier figures keep their versions.
+        if self.inset:
+            record["inset"] = json_value(self.inset)
+        if self.kind in NATIVE_KINDS:
             record.update(dataset=self.dataset, x=self.x, y=self.y, style=dict(self.style))
+            if self.series:
+                record["series"] = self.series
         elif self.kind == "asset":
             record["path"] = self.path
         else:
@@ -157,6 +190,12 @@ class FigureSpec:
     panels: tuple[PanelSpec, ...]
     columns: int = 1
     dpi: int = 150
+    column_widths: tuple[float, ...] = ()
+    row_heights: tuple[float, ...] = ()
+    shared_x: tuple[tuple[str, ...], ...] = ()
+    shared_y: tuple[tuple[str, ...], ...] = ()
+    legend: str = ""
+    min_panel_mm: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         validate_id(self.id, label="figure id")
@@ -167,10 +206,34 @@ class FigureSpec:
         object.__setattr__(self, "panels", tuple(self.panels))
         if len({panel.id for panel in self.panels}) != len(self.panels):
             raise ValueError("figure panel ids must be unique")
-        if type(self.columns) is not int or not 1 <= self.columns <= len(self.panels):
+        hosts = [panel.id for panel in self.panels if not panel.inset]
+        for panel in self.panels:
+            if panel.inset and panel.inset["panel"] not in hosts:
+                raise ValueError(f"panel {panel.id} inset needs a host among the grid panels")
+        if type(self.columns) is not int or not 1 <= self.columns <= len(hosts):
             raise ValueError("figure columns must be between one and the panel count")
+        for name, count in (("column_widths", self.columns), ("row_heights", self.rows), ("min_panel_mm", 2)):
+            object.__setattr__(self, name, _ratios(getattr(self, name), count, f"figure {name}"))
+        if not isinstance(self.legend, str) or self.legend not in {"", "top", "bottom"}:
+            raise ValueError("figure legend must be 'top' or 'bottom'")
+        native = {panel.id for panel in self.panels if panel.kind in NATIVE_KINDS}
+        for name in ("shared_x", "shared_y"):
+            groups = getattr(self, name)
+            if not isinstance(groups, (tuple, list)) or any(not isinstance(group, (tuple, list)) for group in groups):
+                raise ValueError(f"figure {name} must list groups of panel ids")
+            members = [member for group in groups for member in group]
+            if any(len(group) < 2 for group in groups) or any(
+                not isinstance(member, str) or member not in native for member in members
+            ) or len(set(members)) != len(members):
+                raise ValueError(f"figure {name} groups need two or more plot panels, each in one group")
+            object.__setattr__(self, name, tuple(tuple(group) for group in groups))
         if type(self.dpi) is not int or self.dpi <= 0:
             raise ValueError("figure dpi must be a positive integer")
+
+    @property
+    def rows(self) -> int:
+        count = sum(1 for panel in self.panels if not panel.inset)
+        return (count + self.columns - 1) // self.columns
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> FigureSpec:
@@ -183,10 +246,16 @@ class FigureSpec:
         return cls(**values)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        record = {
             "schema": SCHEMA, "id": self.id, "width_mm": self.width_mm, "height_mm": self.height_mm,
             "dpi": self.dpi, "columns": self.columns, "panels": [panel.to_dict() for panel in self.panels],
         }
+        for name in ("column_widths", "row_heights", "shared_x", "shared_y", "min_panel_mm"):
+            if getattr(self, name):
+                record[name] = json_value(getattr(self, name))
+        if self.legend:
+            record["legend"] = self.legend
+        return record
 
 
 def load_figure(path: str | os.PathLike[str]) -> FigureSpec:

@@ -64,6 +64,9 @@ def test_mixed_figure_figures_share_the_same_rows_and_version(workspace: Path) -
 
     inspector = inspect_figure(figure)
     resources = inspector.inspection["resources"]
+    assert resources[str(figure.ref)]["panels"] == [
+        str(figure.panel_ref(panel.spec.id)) for panel in figure.panels
+    ]
     ref = str(figure.panels[0].points[0].ref)
     assert ResourceRef.parse(ref).selector == "row[sample=a]"
     assert resources[ref]["record"] == {"sample": "a", "x": "0", "y": "12.6001"}

@@ -412,6 +412,9 @@ class _DocumentRenderer:
                         f"block {block.id}: label {label!r} is defined more than once; links go to its first definition",
                         block=block.id, label=label,
                     )
+                elif block.kind in {"figure", "table"}:
+                    # The label names the float, so a link goes to the float's own element.
+                    self.labels[label] = block_dom_id(block.id)
                 else:
                     self.labels[label] = label_dom_id(label)
         for reference in self.document.references:
@@ -437,6 +440,9 @@ class _DocumentRenderer:
                 stack[-1][1].append(section, "\n")
                 stack.append((level, section))
                 section.append(heading, "\n")
+            elif _is_table_caption(block) and following is not None and following.kind == "table":
+                stack[-1][1].append(self.table(following, block))
+                index += 1
             elif block.kind == "table" and following is not None and _is_table_caption(following):
                 stack[-1][1].append(self.table(block, following), "\n")
                 index += 1
@@ -451,7 +457,10 @@ class _DocumentRenderer:
         while index < len(blocks):
             block = blocks[index]
             following = blocks[index + 1] if index + 1 < len(blocks) else None
-            if block.kind == "table" and following is not None and _is_table_caption(following):
+            if _is_table_caption(block) and following is not None and following.kind == "table":
+                container.append(self.table(following, block))
+                index += 1
+            elif block.kind == "table" and following is not None and _is_table_caption(following):
                 container.append(self.table(block, following))
                 index += 1
             else:

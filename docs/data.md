@@ -34,7 +34,7 @@ only ids, roles, descriptions and units.
 | --- | --- |
 | `id` | Logical id; the reference is `data:<id>`. |
 | `path` | Workspace-relative payload path.  Absolute paths, `..` that leaves the workspace, and links or junctions are refused. |
-| `format` | `json`, `table` (CSV with a header row; TSV for `.tsv`/`.tab`), or a format added with `register_format`. |
+| `format` | `json`, `table` (CSV with a header row; TSV for `.tsv`/`.tab`), `npy`, `npz`, `jsonl` and `cif` ([interoperability.md](interoperability.md)), or a format added with `register_format`. |
 | `key` | For a table: the column(s) whose values identify a record.  Required for `table`, refused for `json`. |
 | `role` | Open label.  Conventional values (`CONVENTIONAL_ROLES`): `observation`, `analysis`, `plot-data`, `asset`.  Default `analysis`. |
 | `description` | One line of text. |
@@ -69,7 +69,7 @@ assert read_registry(workspace) == registry
 `register_format(name, loader)` adds a payload format for the current
 process.  A loader is a Python function the consumer registers; nothing in a
 data file names code to run.  The `docforge data` command sees only the
-built-in `json` and `table`.
+built-in `json` and `table` and the shipped `npy`, `npz`, `jsonl` and `cif`.
 
 ## Selectors
 
@@ -161,7 +161,7 @@ receipt.  A registry entry written by hand without a receipt has evidence
 `unknown`.  Nothing reconstructs a receipt after the fact.
 
 `recorded_run(workspace, *, id, kind="data.transform", parameters=None,
-code=(), registry=...)` wraps one analysis step:
+code=(), registry=..., description=None)` wraps one analysis step:
 
 - `run.input(ref_or_path, role="input")` reads the bytes and returns their
   digest. For a registered input it parses the declared format, verifies
@@ -213,6 +213,17 @@ except RuntimeError:
 assert not (workspace / "results" / "broken.json").exists()
 assert read_registry(workspace).ids == ("raw.samples", "result.summary")
 ```
+
+To explain a recorded step in the HTML inspector, optionally pass
+`description=OperationDescription("Reduce observations", "analysis", docstring_from="analysis/reduce.py")`
+(import `OperationDescription` from `docforge.data`). The stage is one of
+`analysis`, `plot-data`, or `render`. Supply either `summary` or
+`docstring_from`; the latter reads only the first paragraph of the module
+docstring from a declared, digest-matched UTF-8 Python file (up to 256 KiB).
+This parses text without importing or running the file. The optional
+`operation_description` receipt entry explains the step but does not add
+inputs or prove anything beyond the existing receipt. To display it, the
+target must explicitly grant it as described in [Workspace](workspace.md).
 
 `recorded_run`, `import_artifact` and `write_registry` coordinate through
 an operating-system lock on `.docforge-data-writer.lock` in the workspace.
@@ -549,3 +560,29 @@ selector that starts with `/`; read the artifact id from
   machine paths with `data.inspection_private`. JSON pointer selectors appear
   in inspection records as URI fragments, for example `#/mean`.
 - `register_format` is per process.
+
+## Static operation declarations
+
+Import `describe_script` and `OperationDescription` from
+`docforge.provenance`. A single declared Python source supplies a
+first-paragraph module docstring by default. An explicit description
+takes precedence. Missing, oversized or unsupported annotations do not
+prevent a legacy run from completing. Direct extraction reports errors.
+The parser reads at most 256 KiB plus one byte, checks the code pin
+when supplied and never imports the source.
+
+```python
+"""Aggregate observations by sample."""
+OPERATION = {"title": "Average observations", "stage": "analysis",
+             "inputs": ["observations"], "outputs": ["summary"],
+             "parameters": {"group": "sample identifier"}}
+```
+
+One literal dictionary may override title, summary, stage (import,
+analysis, plot-data, render), inputs, outputs and parameters.
+The `docforge.operation.v1` declaration records intent in
+`operation_declaration`. Only actual receipt bindings form edges.
+Target grants continue to govern summaries separately from data.
+The activity key uses the receipt digest. An operation node reveals
+only the allowed description and code basenames, never the declared
+parameters or code body.

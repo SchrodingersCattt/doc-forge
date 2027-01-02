@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from ..latex_syntax import parse_column_alignments as _parse_column_alignments
 from ..pipeline.models import Diagnostic
-from ..semantic import BlockNode, DocumentMetadata, Provenance, Reference, SemanticDocument
+from ..semantic import BlockNode, DocumentMetadata, InlineNode, Provenance, Reference, SemanticDocument
 from .inlines import citation_keys, parse_latex_inlines
 from .markdown import publish_text_export, render_latex, semantic_display_source
 from .protocol import (
@@ -367,10 +368,8 @@ def _environment(
     if name == "tabular":
         return [_tabular(body, provenance, counter, alignments, diagnostics=diagnostics)]
     if name == "figure":
-        _note_float_labels(body, diagnostics)
         return [_figure(body, provenance, counter, diagnostics)]
     if name == "table":
-        _note_float_labels(body, diagnostics)
         opened = re.search(r"\\begin\{tabular\*?\}", body)
         table_alignments: tuple[str, ...] = ()
         if opened:
@@ -380,7 +379,7 @@ def _environment(
             inner = body
         tabular = _tabular(inner, provenance, counter, table_alignments, diagnostics=diagnostics)
         caption = _command_arg(body, "caption")
-        children = [tabular]
+        children = [replace(tabular, inlines=_float_labels(body))]
         if caption:
             children.append(BlockNode(counter.next("b"), "caption", inlines=_inlines(caption, diagnostics), attrs=(("kind", "table"),), provenance=provenance))
         return children
@@ -427,17 +426,24 @@ def _tabular(
     return BlockNode(counter.next("b"), "table", children=tuple(rows), provenance=provenance)
 
 
-def _note_float_labels(body: str, diagnostics: list[Diagnostic]) -> None:
-    """Float labels stay in the legacy TeX renderer. The semantic tree does not model them yet."""
+def _float_labels(body: str) -> tuple[InlineNode, ...]:
+    """Label nodes owned by a float itself. A label inside the caption text stays on the caption."""
 
-    for label in re.findall(r"\\label\{([^}]+)\}", body):
-        diagnostics.append(finding(
-            "warning",
-            "latex.float_label",
-            "label inside a float is not a semantic node",
-            category="loss",
-            label=label,
-        ))
+    # A label written in a cell already belongs to that cell.
+    body = re.sub(r"\\begin\{tabular(\*?)\}.*?\\end\{tabular\1\}", "", body, flags=re.S)
+    outside = body
+    command = re.search(r"\\caption\*?(?:\[[^\]]*\])?\{", body)
+    if command:
+        depth, end = 1, command.end()
+        while end < len(body) and depth:
+            if body[end] == "\\":
+                end += 1
+            elif body[end] in "{}":
+                depth += 1 if body[end] == "{" else -1
+            end += 1
+        outside = body[:command.start()] + body[end:]
+    names = dict.fromkeys(re.findall(r"(?<!\\)\\label\{([^{}]+)\}", re.sub(r"(?<!\\)%.*", "", outside)))
+    return tuple(node for name in names for node in parse_latex_inlines("\\label{" + name + "}"))
 
 
 def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: list[Diagnostic]) -> BlockNode:
@@ -452,7 +458,7 @@ def _figure(body: str, provenance: Provenance, counter: _Counter, diagnostics: l
     if caption:
         children.append(BlockNode(counter.next("b"), "caption", inlines=_inlines(caption, diagnostics), provenance=provenance))
     figure = BlockNode(
-        counter.next("b"), "figure", children=tuple(children),
+        counter.next("b"), "figure", inlines=_float_labels(body), children=tuple(children),
         attrs=(("path", graphics[0].strip() if graphics else ""), ("resource", "")),
         provenance=provenance,
     )
