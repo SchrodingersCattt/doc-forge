@@ -103,6 +103,12 @@ def _portable_path(value: str | os.PathLike[str], *, label: str = "path") -> str
     return normalized
 
 
+# A spec that declares this policy key may only be published through the gate
+# of this kind, which ``docforge.compile.run_plan`` adds (docs/protected.md).
+RELEASE_POLICY_KEY = "protected_release"
+RELEASE_GATE_KIND = "docforge.protected.release"
+
+
 @dataclass(frozen=True)
 class SourceRef:
     """A portable source location attached to an artifact or diagnostic."""
