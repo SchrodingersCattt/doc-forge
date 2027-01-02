@@ -84,11 +84,20 @@ class Table:
                 )
             index[identity] = number
         object.__setattr__(self, "_positions", positions)
+        object.__setattr__(self, "_index", index)
 
     def key_of(self, row: tuple[Any, ...]) -> dict[str, str]:
         """The key of *row* as ``{key column: value}``."""
 
         return {name: row[position] for name, position in zip(self.key, self._positions)}  # type: ignore[attr-defined]
+
+    def find(self, key: dict[str, str]) -> tuple[Any, ...] | None:
+        """The one record whose complete key is *key*, without scanning the table."""
+
+        if set(key) != set(self.key):
+            raise ValueError(f"find needs a value for every key column: {', '.join(self.key)}")
+        number = self._index.get(tuple(key[name] for name in self.key))  # type: ignore[attr-defined]
+        return None if number is None else self.rows[number]
 
     def record(self, row: tuple[Any, ...]) -> dict[str, Any]:
         """*row* as ``{column: value}``."""

@@ -262,10 +262,14 @@ def select_table(table: Table, selector: TableSelector, *, label: str) -> TableM
                 "a record is selected by its key only",
                 column=name,
             )
-    matched = [
-        row for row in table.rows
-        if all(table.key_of(row)[name] == value for name, value in selector.conditions)
-    ]
+    conditions = dict(selector.conditions)
+    if len(conditions) == len(selector.conditions) and set(conditions) == set(table.key):
+        found = table.find(conditions)
+        matched = [] if found is None else [found]
+    else:
+        # A partial key can match several records, which is refused below.
+        wanted = [(table.columns.index(name), value) for name, value in selector.conditions]
+        matched = [row for row in table.rows if all(row[position] == value for position, value in wanted)]
     if not matched:
         raise _error("data.selector_no_match", label, "no record has that key")
     if len(matched) > 1:

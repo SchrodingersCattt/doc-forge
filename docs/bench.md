@@ -1,6 +1,6 @@
 # Controlled conversion bench
 
-Synthetic fixtures only. Nothing here is a manuscript, a consumer template, or a machine path. `python -m docforge.bench --iterations 3` builds small, medium, and complex Markdown in a temporary directory and times three operations, each in its own process:
+Synthetic fixtures only. Nothing here is a manuscript, a consumer template, or a machine path. `python -m docforge.bench --iterations 3` builds small, medium, and complex Markdown in a temporary directory and times conversion operations, each in its own process. `--op NAME` times one operation:
 
 | Kind | Contents |
 | --- | --- |
@@ -33,3 +33,19 @@ Runner: Python 3.12.3 on Linux 6.12.94+ (x86_64). Median of 3 iterations. Before
 | complex | restyle | 0.0470 | 0.0457 | -2.9% | 56204 | 56196 | -0.0% | 39227 | 39227 |
 
 No operation rose by 25% in wall time or peak RSS. Package sizes were unchanged. Exact-reuse times are a few milliseconds, so the percentage there is run noise, not a speedup claim. `pytest tests/test_bench.py` checks that one small case returns a positive time, RSS, and size. It does not replace the three-iteration command above.
+
+## Keyed data resolution
+
+`python -m docforge.bench --iterations 5 --op data-resolve` resolves 200 pinned cell references in one keyed CSV table. Writing and locking the table is not timed. The last column is the size of the CSV file.
+
+A profile of the 20,000-record case spent almost all of its time in `select_table`, which rebuilt the key of every record for every reference. A complete key now uses the index the table already builds to refuse duplicate keys. A partial key still scans, because it has to count the matches.
+
+Runner: Python 3.13.18 on Linux 6.18 (x86_64). Median of 5 iterations on one machine, with only the lookup changed between the two runs.
+
+| Kind | Records | Before s | After s | Wall | Before RSS KiB | After RSS KiB | Input bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| small | 200 | 0.0375 | 0.0213 | -43.1% | 23256 | 23268 | 1587 |
+| medium | 2,000 | 0.1830 | 0.0209 | -88.6% | 23844 | 23892 | 19787 |
+| complex | 20,000 | 1.5536 | 0.0565 | -96.4% | 30576 | 30660 | 237787 |
+
+The small case lasts a few hundredths of a second, so its percentage includes run noise. Document conversion does not use this lookup; its table above is from an earlier run and was not repeated for this change.

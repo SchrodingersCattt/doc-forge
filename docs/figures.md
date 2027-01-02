@@ -111,6 +111,10 @@ formats encode the saved physical dimensions.
 
 ## External scene providers
 
+The `table-heatmap` provider ships with the package and needs no registration;
+see [interoperability.md](interoperability.md#heatmap-provider). A provider can
+also return `marks`, which link boxes in its capture to the records drawn there.
+
 Register a `FigureProvider(id, version, render)` explicitly in Python and
 pass `providers={id: provider}` to `resolve_figure`. The version is a
 digest identifying that renderer. Its callable receives a
