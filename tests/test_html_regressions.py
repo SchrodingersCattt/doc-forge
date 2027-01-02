@@ -164,6 +164,18 @@ def test_trusted_inspector_and_its_startup_elements_are_required() -> None:
     assert "html.contract.csp" in _codes(result.html.replace("default-src 'none';", "default-src 'none'; script-src-elem 'none';"))
 
 
+def test_large_offline_page_preserves_the_exact_inspector() -> None:
+    result = _sample()
+    padded = result.html.replace(
+        "<script>", ("<p>" + "x" * 10_000 + "</p>") * 1000 + "<script>", 1
+    )
+    assert check_html_contract(padded).ok
+    tampered = padded.replace("<script>", "<script>/* changed */", 1)
+    assert {"html.contract.inspector", "html.contract.csp"} <= _codes(tampered)
+    with_active_content = padded.replace("</body>", '<iframe src="https://example.invalid/"></iframe></body>')
+    assert "html.contract.active_content" in _codes(with_active_content)
+
+
 @pytest.mark.parametrize(("extension", "manuscript"), [
     ("md", "# Example\n\n![Image](fig/dot.png)\n"),
     ("tex", "\\begin{document}\n\\begin{figure}\n\\includegraphics{fig/dot.png}\n\\caption{Image}\n\\end{figure}\n\\end{document}\n"),
@@ -223,13 +235,20 @@ def test_inspector_upstream_uses_whole_resource_state_and_exact_text() -> None:
     if node is None:
         pytest.skip("Node is required to exercise the inspector")
     source = "data:summary"
+    extras = {f"data:extra-{i}": {"state": "current", "label": f"Observation {i}"} for i in range(1, 9)}
     whole = REF.partition("#")[0]
     document = _document(BlockNode("p1", "paragraph", inlines=(_inline(source), _inline(REF, OCCURRENCE))))
     result = render_document(document, document_id="main", inspection={
         "resources": {
-            source: {"state": "current", "upstream": [REF]},
-            REF: {"state": "current", "record": {"serial": "9007199254740993"}},
+            source: {"state": "current", "label": "Derived measurement",
+                     "value": {"value": "12.6", "unit": "cm"}, "upstream": [REF, *extras]},
+            REF: {"state": "current", "label": "Primary sample", "value": {"value": "2.6", "unit": "cm"},
+                  "record": {"serial": "9007199254740993"},
+                  "upstream": ["data:archive"]},
             whole: {"state": "stale"},
+            "data:archive": {"state": "current", "label": "Archive input", "upstream": [source],
+                             "value": "Local source | SHA-256 " + "b" * 64},
+            **extras,
         },
         "occurrences": {OCCURRENCE: {"state": "unavailable"}},
     })

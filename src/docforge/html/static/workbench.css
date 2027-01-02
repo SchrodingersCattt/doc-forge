@@ -1,0 +1,63 @@
+html{scroll-padding-top:72px}
+:root{color-scheme:light;--df-fg:#172f3f;--df-bg:#f7f8f6;--df-line:#c7d5db;--df-panel:#fff;--df-muted:#4c626e;--df-accent:#075f72;--df-inspector-width:clamp(370px,32vw,500px)}
+body{font:18px/1.72 Georgia,serif;margin:0;background:#f7f8f6;color:var(--df-fg)}
+main{max-width:960px;padding:28px 5vw 90px}
+article>header{border-bottom:1px solid var(--df-line);padding-bottom:12px}
+article>header p{font:14px/1.6 system-ui;color:var(--df-muted)}
+article>header .df-authors{font-size:16px;color:#15384b}
+article>section>p,article section>section>p{max-width:79ch}
+article h1{font:600 clamp(1.9rem,3.5vw,3rem)/1.13 Georgia,serif;letter-spacing:-.02em;margin:.45em 0}
+article h2{font-size:1.85rem;margin:1.4em 0 .5em}
+article h3{font:600 1.22rem/1.4 system-ui}
+.wb-bar,.wb-head,.wb-tabs,.wb-nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.wb-bar{position:sticky;top:0;z-index:6;padding:12px 4%;background:#123548;color:#fff;font:14px/1.5 system-ui}
+.wb-bar strong{letter-spacing:.05em;margin-right:auto}
+.wb-bar a{color:#edf8fa;text-decoration:none;padding:4px 10px}
+.wb-bar a[aria-current]{border-bottom:2px solid #6fc7b9}
+.wb-nav{font:14px/1.5 system-ui;padding:14px 0;border-bottom:1px solid #c9d6db}
+.wb-nav a{text-decoration:none}
+.wb-value,.wb-cell{cursor:pointer;background:#dfefeb;color:#154e50;border-bottom:1px solid #74b0a7}
+.wb-value:hover,.wb-cell:hover,.wb-active,.wb-value:focus,.wb-cell:focus{background:#ffe4a6;color:#242014;outline:1px solid #c48227}
+.wb-table{overflow:auto;font:14px/1.45 system-ui;margin:26px 0}
+.wb-table table{width:100%;background:white}
+.wb-table caption{font-size:16px;color:#153c56;margin-bottom:10px}
+.wb-table th{background:#14384b;color:white}
+.wb-table td{background:#f4faf8}
+.wb-table td:hover,.wb-table .wb-active{background:#ffe4a6}
+.wb-tabs,.wb-head,.wb-note,.wb-tip,.wb-legend,button,.df-inspector,.wb-sheet{font:14px/1.5 system-ui}
+.wb-tabs{border-top:2px solid #21475b;padding:12px 0}
+.wb-tabs a{margin-left:auto}
+.wb-tabs button,.wb-head button,.wb-legend button,.wb-table button,#df-inspector-close,.wb-sheet button{cursor:pointer;color:#134459;background:white;border:1px solid #acbfc6;border-radius:6px;padding:6px 10px}
+.wb-tabs button[aria-pressed=true]{background:#155668;color:white}
+.wb-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(405px,100%),1fr))}
+.wb-grid[hidden],.wb-panel[hidden]{display:none}
+.wb-panel{border:1px solid #cbd9de;background:white;border-radius:10px;min-width:0;padding:12px;overflow:auto}
+.wb-head{justify-content:space-between}
+.wb-head button:first-child{font-weight:600;text-align:left;flex:1;border:0;background:#eff5f6}
+.wb-plot{width:100%;font:17px system-ui;fill:#183344}
+.wb-scene{width:100%;height:360px}
+.wb-tip,.wb-note{display:block;color:#435868;font-size:13px;margin:10px 0 0}
+.wb-legend{display:flex;flex-wrap:wrap;gap:5px;max-height:108px;overflow:auto}
+.wb-legend button{font-size:12px;padding:3px 6px}
+.wb-legend button[aria-pressed=false]{opacity:.5}
+.wb-mark{cursor:crosshair}
+.wb-mark:hover,.wb-mark:focus{stroke:#121b23;stroke-width:2;fill:#ffb62e}
+.wb-panel img{width:100%;cursor:pointer}
+.wb-zoom img{width:220%;max-width:none}
+.df-inspector{padding:22px;box-shadow:-6px 0 24px #163b5014;font-size:15px;overflow-wrap:anywhere}
+#df-inspector-title{font:600 13px system-ui;letter-spacing:.1em;text-transform:uppercase;color:#336375;margin:18px 0}
+#df-inspector-close{float:right}
+.df-inspector table{font-size:12px}
+.df-inspector details{overflow:auto}
+.wb-sheet{padding:8vh 6vw;max-width:870px;margin:auto}
+.wb-sheet h1{font:600 clamp(2rem,4vw,3.25rem)/1.15 Georgia}
+.wb-sheet a{display:block;padding:18px;border-top:1px solid #b4c6cb;font-size:18px;text-decoration:none}
+@media (max-width:71.99rem){.df-inspector{top:auto;max-height:60vh;width:100%}}
+@media print{.wb-bar,.wb-nav,.wb-tabs,.wb-grid{display:none}figure>img{display:block!important}}
+
+.wb-scene button{border:1px solid #bcccd0;background:white;color:#174057;border-radius:5px;padding:3px 9px;cursor:pointer}
+.wb-scene button:hover{background:#dcece9}
+.wb-graph{overflow:auto}
+.wb-panel:has(.wb-plot):only-child{max-width:850px}
+article h1{font-size:clamp(1.9rem,3vw,2.8rem);text-wrap:balance}
+.df-inspector-open article h1{font-size:clamp(1.7rem,2.55vw,2.25rem)}

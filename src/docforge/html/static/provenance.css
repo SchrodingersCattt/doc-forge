@@ -1,0 +1,15 @@
+.df-graph,.df-directions{font:14px/1.4 system-ui,sans-serif;margin:12px 0}
+.df-directions{display:flex;gap:8px;flex-wrap:wrap}
+.df-directions button,.df-more{background:transparent;border:1px solid #94a6b4;color:inherit;padding:6px 10px;border-radius:6px;cursor:pointer}
+.df-tier{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:6px;position:relative}
+.df-tier:has(>:nth-child(2)){border-top:2px solid #7992a4;padding-top:6px}
+.df-node{border:1px solid #abbcc9;background:#f4f8fb;color:#17324a;text-align:center;padding:10px 6px;border-radius:8px;overflow-wrap:anywhere}
+.df-node small{display:block;text-transform:uppercase;font-size:10px;letter-spacing:.09em;margin-top:4px}
+.df-activity{border-color:#5e9f91;background:#e1f2eb;color:#195247;border-radius:18px}
+.df-origin{background:#153c56;color:white}
+.df-node button{background:transparent;border:0;color:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer;font:inherit;padding:0}
+.df-node:hover:has(button){box-shadow:0 0 0 2px #509783}
+.df-wire{height:28px;width:100%;display:block;stroke:#57788d;fill:none;stroke-width:2}
+.df-reading{font:600 1.65rem/1.25 system-ui;overflow-wrap:anywhere}
+.df-status{text-transform:uppercase;letter-spacing:.1em;color:#476679}
+.df-verification pre{font:12px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
