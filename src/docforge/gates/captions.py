@@ -35,9 +35,14 @@ _LABEL = re.compile(
 # Style ids that template layout already treats as figure captions without
 # "caption" in their name.
 _CAPTION_STYLE_IDS = {"a4", "va_figure_caption"}
-# Largest horizontal gap between two PDF text pieces of one visual line. It is
-# below any usual column gutter.
-_SAME_LINE_GAP = 14.0
+# Anything that reads like a caption label. Paragraphs that match and are not
+# checked are reported, so they cannot pass silently.
+_LOOSE_LABEL = re.compile(
+    r"^\s*(?:(?:Supplementary|Supporting|Extended\s+Data)\s+)?"
+    r"(?:(?i:Figure|Fig\.?|Scheme|Chart|Table)\s*[A-Z]?\d+(?:\.\d+)*(?:\s*$|\s*[.:|\uff1a]|\s+(?=[A-Z(\u4e00-\u9fff]))"
+    r"|[\u56fe\u8868]\s*[A-Z]?\d+(?:[.-]\d+)*(?:\s|[.:\uff1a\u3001]|$))"
+)
+_PANEL_LABEL = re.compile(r"^\(?[A-Za-z]\)?[.:]?$")
 # Largest vertical gap between a figure and its caption that counts as adjacent.
 _ADJACENT_GAP = 48.0
 
@@ -95,12 +100,12 @@ class _Caption:
     label: str
     text: str
     numbered_by_list: bool
-    drawing: int | None = None
-    rows: tuple[str, ...] = ()
     position: int = 0
-    drawing_position: int | None = None
+    drawings: tuple[tuple[int, int], ...] = ()  # (drawing index, body block)
     table_position: int | None = None
-    data_rows: tuple[str, ...] = ()
+    rows: tuple[tuple[str, ...], ...] = ()
+    headers: tuple[bool, ...] = ()
+    follows: int | None = None  # caption this one continues
 
 
 @dataclass(frozen=True)
@@ -122,6 +127,7 @@ class _Line:
     x1: float
     y1: float
     text: str
+    norm: str = ""
 
 
 def _normal(text: str) -> str:
@@ -144,13 +150,59 @@ def _element_text(element: Any) -> str:
     return "".join(parts)
 
 
-def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int]:
-    """Return the body captions, body drawings and data-table count of a DOCX."""
-
+def _open_docx(path: Path) -> Any:
     from docx import Document
+
+    if not Path(path).is_file():
+        raise FileNotFoundError(f"DOCX not found: {path}")
+    try:
+        return Document(path)
+    except Exception as exc:
+        raise ValueError(f"not a readable DOCX: {path}") from exc
+
+
+def _pair(tokens: list[tuple[str, Any]], default: str) -> dict[int, Any]:
+    """Pair caption blocks with object groups.
+
+    *tokens* holds ``("C", block)``, ``("O", group)`` and ``("T", None)``.
+    A run that starts with a caption and ends with an object puts captions
+    above; the reverse puts them below. Other runs follow the rest of the
+    document, then *default*.
+    """
+
+    segments: list[list[tuple[str, Any]]] = [[]]
+    for token in tokens:
+        if token[0] == "T":
+            segments.append([])
+        else:
+            segments[-1].append(token)
+
+    def side(segment: list[tuple[str, Any]]) -> str | None:
+        ends = (segment[0][0], segment[-1][0]) if segment else None
+        return "above" if ends == ("C", "O") else "below" if ends == ("O", "C") else None
+
+    sides = [value for value in map(side, segments) if value]
+    usual = default if not sides or sides.count("above") == sides.count("below") else max(set(sides), key=sides.count)
+    result: dict[int, Any] = {}
+    for segment in segments:
+        step = 1 if (side(segment) or usual) == "above" else -1
+        used: set[int] = set()
+        for direction in (step, -step):
+            for at, (kind, value) in enumerate(segment):
+                other = at + direction
+                if kind == "C" and value not in result and 0 <= other < len(segment):
+                    if segment[other][0] == "O" and other not in used:
+                        result[value] = segment[other][1]
+                        used.add(other)
+    return result
+
+
+def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int, list[str]]:
+    """Return body captions, drawings, table count and unchecked caption labels."""
+
     from docx.oxml.ns import qn
 
-    document = Document(path)
+    document = _open_docx(path)
     styles = {style.style_id: style.name or "" for style in document.styles if style.style_id}
     blocks = [child for child in document.element.body if child.tag in {qn("w:p"), qn("w:tbl")}]
     drawings: list[_Drawing] = []
@@ -161,76 +213,122 @@ def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int]:
             drawings.append(_Drawing(
                 int(extent.get("cx", 0)) / _EMU_PER_POINT, int(extent.get("cy", 0)) / _EMU_PER_POINT,
             ))
+    texts = [_element_text(block).strip() if block.tag == qn("w:p") else "" for block in blocks]
+
+    def style_of(element: Any) -> str:
+        node = element.find(f"{qn('w:pPr')}/{qn('w:pStyle')}")
+        style_id = "" if node is None else node.get(qn("w:val"), "")
+        return f"{style_id} {styles.get(style_id, '')}".casefold()
+
+    def styled(element: Any) -> bool:
+        name = style_of(element)
+        return "caption" in name or bool(name.split()) and name.split()[0] in _CAPTION_STYLE_IDS
+
+    def data_table(position: int) -> bool:
+        return blocks[position].tag == qn("w:tbl") and position not in owned
+
+    def blank(position: int) -> bool:
+        block = blocks[position]
+        return block.tag == qn("w:p") and position not in owned and (
+            not texts[position] or bool(_PANEL_LABEL.match(texts[position]))
+        )
 
     def neighbour(position: int, step: int) -> int | None:
         position += step
         while 0 <= position < len(blocks):
-            block = blocks[position]
-            if block.tag == qn("w:tbl") or position in owned or _element_text(block).strip():
+            if not blank(position):
                 return position
             position += step
         return None
 
-    def is_table(position: int | None) -> bool:
-        return position is not None and blocks[position].tag == qn("w:tbl")
-
-    captions: list[_Caption] = []
+    kinds: dict[int, str] = {}
+    labels: dict[int, str] = {}
     for position, block in enumerate(blocks):
-        if block.tag != qn("w:p"):
-            continue
-        text = _element_text(block).strip()
+        text = texts[position]
         if not text:
             continue
-        properties = block.find(qn("w:pPr"))
-        style = properties.find(qn("w:pStyle")) if properties is not None else None
-        style_id = style.get(qn("w:val"), "") if style is not None else ""
-        styled = style_id.casefold() in _CAPTION_STYLE_IDS or "caption" in f"{style_id} {styles.get(style_id, '')}".casefold()
         label = _LABEL.match(text)
         before, after = neighbour(position, -1), neighbour(position, 1)
         table_label = bool(label) and label[1].casefold() == "table"
-        adjacent = is_table(after) if table_label else before in owned or position in owned
-        if not styled and not (label and adjacent):
-            continue
-        table = table_label or "table" in f"{style_id} {styles.get(style_id, '')}".casefold() or (
-            label is None and is_table(after) and before not in owned
+        beside = [at for at in (before, after) if at is not None]
+        adjacent = any(data_table(at) for at in beside) if table_label else (
+            position in owned or any(at in owned for at in beside)
         )
-        drawing = None
-        rows: tuple[str, ...] = ()
-        data_rows: tuple[str, ...] = ()
-        table_position = None
-        if table:
-            if is_table(after):
-                table_position = after
-                found, data = [], []
-                for row in blocks[after].findall(qn("w:tr")):
-                    cells = (_element_text(cell).strip() for cell in row.findall(qn("w:tc")))
-                    first = next((cell for cell in cells if cell), "")
-                    found.append(first)
-                    if row.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None and first:
-                        data.append(first)
-                rows, data_rows = tuple(found[:2]), tuple(data)
-        elif position in owned:
-            drawing = owned[position][-1]
-        elif before in owned:
-            drawing = owned[before][-1]
-        elif after in owned:
-            drawing = owned[after][0]
+        if not styled(block) and not (label and adjacent):
+            continue
+        table = table_label or "table" in style_of(block) or (
+            label is None and after is not None and data_table(after) and before not in owned
+        )
+        kinds[position] = "table" if table else "figure"
+        labels[position] = label[0].strip().rstrip(".:|") if label else ""
+
+    follows = {
+        position: neighbour(position, -1) for position in kinds
+        if kinds.get(neighbour(position, -1)) == kinds[position] and position not in owned
+    }
+    paired: dict[str, dict[int, Any]] = {}
+    for kind, default in (("figure", "below"), ("table", "above")):
+        tokens: list[tuple[str, Any]] = []
+        for position in range(len(blocks)):
+            if position in follows and kinds[position] == kind:
+                continue
+            if kinds.get(position) == kind:
+                tokens.append(("C", position))
+            elif position not in kinds and (position in owned if kind == "figure" else data_table(position)):
+                if kind == "figure" and tokens and tokens[-1][0] == "O":
+                    tokens[-1][1].append(position)
+                else:
+                    tokens.append(("O", [position]))
+            elif not blank(position):
+                tokens.append(("T", None))
+        paired[kind] = _pair(tokens, default)
+
+    captions: list[_Caption] = []
+    numbers: dict[int, int] = {}
+    for position, kind in sorted(kinds.items()):
+        group = paired[kind].get(position, [])
+        if kind == "figure" and position in owned:
+            group = [position]
+        table_position = group[0] if kind == "table" and group else None
+        rows, headers = [], []
+        if table_position is not None:
+            for row in blocks[table_position].findall(qn("w:tr")):
+                cells = tuple(
+                    value for cell in row.findall(qn("w:tc")) if (value := _element_text(cell).strip())
+                )
+                if cells:
+                    rows.append(cells)
+                    headers.append(row.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is not None)
+        numbers[position] = len(captions) + 1
         captions.append(_Caption(
-            len(captions) + 1, "table" if table else "figure", label[0].strip().rstrip(".:|") if label else "",
-            text, properties is not None and properties.find(qn("w:numPr")) is not None, drawing, rows,
-            position, next((at for at, items in owned.items() if drawing in items), None), table_position, data_rows,
+            len(captions) + 1, kind, labels[position], texts[position],
+            blocks[position].find(f"{qn('w:pPr')}/{qn('w:numPr')}") is not None, position,
+            tuple((index, at) for at in group for index in owned[at]) if kind == "figure" else (),
+            table_position, tuple(rows), tuple(headers), numbers.get(follows.get(position, -1)),
         ))
+
+    checked = {id(blocks[position]) for position in kinds}
+    unchecked: list[str] = []
+    for paragraph in document.element.body.iter(qn("w:p")):
+        if id(paragraph) in checked:
+            continue
+        text = _element_text(paragraph).strip()
+        name = style_of(paragraph)
+        if not text or "toc" in name or "table of figures" in name:
+            continue
+        match = _LOOSE_LABEL.match(text)
+        if match or styled(paragraph):
+            unchecked.append(match[0].strip().rstrip(".:|") if match else "")
     tables = sum(1 for block in blocks if block.tag == qn("w:tbl"))
-    return captions, drawings, tables
+    return captions, drawings, tables, unchecked
 
 
 def _layout_facts(path: Path) -> tuple[list[_Section], list[int], list[str]]:
     """Sections, the section of each body block, and text that starts a forced page."""
 
-    from docx import Document
     from docx.oxml.ns import qn
 
-    body = Document(path).element.body
+    body = _open_docx(path).element.body
     sections: list[_Section] = []
     owner: list[int] = []
     forced: list[str] = []
@@ -282,26 +380,50 @@ def _layout_facts(path: Path) -> tuple[list[_Section], list[int], list[str]]:
     return sections, owner, forced
 
 
-def _one_row_continuation(lines: list[_Line], after: int, rows: tuple[str, ...], section: _Section, document: Any) -> bool | None:
-    """Whether a table's last page holds a single data row; None if unmapped."""
+def _cell_end(lines: list[_Line], start: int, target: str) -> int | None:
+    """Index of the last line if consecutive lines from *start* spell *target* exactly."""
 
-    def body(line: _Line) -> bool:
-        height = document[line.page - 1].rect.height
-        return line.y1 > section.top and line.y0 < height - section.bottom
-
-    pages: list[int] = []
-    position = after + 1
-    for row in rows:
-        target = _normal(row)
-        for index in range(position, len(lines)):
-            text = _normal(lines[index].text)
-            if body(lines[index]) and (text.startswith(target) or (len(text) >= min(8, len(target)) and target.startswith(text))):
-                pages.append(lines[index].page)
-                position = index + 1
-                break
-        else:
+    remaining = target
+    for index in range(start, len(lines)):
+        text = lines[index].norm
+        if not text or not remaining.startswith(text):
             return None
-    return len(pages) > 1 and pages[-1] != pages[0] and pages.count(pages[-1]) == 1
+        remaining = remaining[len(text):]
+        if not remaining:
+            return index
+    return None
+
+
+def _row_pages(
+    lines: list[_Line], position: int, rows: tuple[tuple[str, ...], ...], section: _Section, document: Any,
+) -> list[int] | None:
+    """The page of each table row read from *position*; None if any cell is not found."""
+
+    heights = [page.rect.height for page in document]
+    body = [
+        line for line in lines[position:]
+        if line.y1 > section.top and line.y0 < heights[line.page - 1] - section.bottom
+    ]
+    at = 0
+    pages: list[int] = []
+    for row in rows:
+        first = None
+        for cell in row:
+            target = _normal(cell)
+            if not target:
+                continue
+            for index in range(at, len(body)):
+                end = _cell_end(body, index, target)
+                if end is not None:
+                    first = body[index].page if first is None else first
+                    at = end + 1
+                    break
+            else:
+                return None
+        if first is None:
+            return None
+        pages.append(first)
+    return pages or None
 
 
 def _near_empty_pages(
@@ -317,15 +439,23 @@ def _near_empty_pages(
         spans += [(info["bbox"][1], info["bbox"][3]) for info in page.get_image_info()]
         spans += [(item["rect"].y0, item["rect"].y1) for item in page.get_drawings()]
         used = (max(b for _, b in spans) - min(a for a, _ in spans)) / section.height if spans else 0.0
-        first = _normal(own[0].text) if own else ""
+        first = own[0].norm if own else ""
         if used < fraction and not (first and any(text.startswith(first) for text in forced)):
             found.append((number, round(used, 3)))
     return found
 
 
-def _pdf_lines(document: Any) -> list[_Line]:
-    """Visual text lines in the PDF's reading order."""
+def _pdf_lines(document: Any, section: _Section | None = None, *, merge: bool = True) -> list[_Line]:
+    """Text lines in the PDF's reading order, joined into visual lines if *merge*.
 
+    Pieces on one baseline belong to one line however far apart (justified
+    text, tabs), unless a column gutter of *section* lies between them.
+    """
+
+    gutters: list[float] = []
+    if section is not None and section.columns > 1:
+        width = (section.width - section.gap * (section.columns - 1)) / section.columns
+        gutters = [section.left + (width + section.gap) * n - section.gap / 2 for n in range(1, section.columns)]
     lines: list[_Line] = []
     for number, page in enumerate(document, 1):
         for block in page.get_text("dict")["blocks"]:
@@ -333,15 +463,17 @@ def _pdf_lines(document: Any) -> list[_Line]:
                 text = "".join(span["text"] for span in raw["spans"])
                 if not text.strip():
                     continue
-                line = _Line(number, *raw["bbox"], text)
+                line = _Line(number, *raw["bbox"], text, _normal(text))
                 previous = lines[-1] if lines else None
-                if previous is not None and previous.page == number and (
+                if merge and previous is not None and previous.page == number and (
                     min(previous.y1, line.y1) - max(previous.y0, line.y0)
                     > 0.5 * min(previous.y1 - previous.y0, line.y1 - line.y0)
-                ) and -2.0 <= line.x0 - previous.x1 <= _SAME_LINE_GAP:
+                ) and line.x0 - previous.x1 >= -2.0 and not any(
+                    previous.x1 <= gutter <= line.x0 for gutter in gutters
+                ):
                     lines[-1] = _Line(
                         number, previous.x0, min(previous.y0, line.y0), line.x1, max(previous.y1, line.y1),
-                        previous.text + text,
+                        previous.text + text, previous.norm + line.norm,
                     )
                 else:
                     lines.append(line)
@@ -355,7 +487,7 @@ def _match_from(lines: list[_Line], start: int, target: str) -> list[int] | None
     remaining = target
     index = start
     while index < len(lines):
-        text = _normal(lines[index].text)
+        text = lines[index].norm
         if text and remaining.startswith(text):
             used.append(index)
             remaining = remaining[len(text):]
@@ -372,7 +504,7 @@ def _match_from(lines: list[_Line], start: int, target: str) -> list[int] | None
             line = lines[other]
             if line.page > last.page + 1:
                 return None
-            text = _normal(line.text)
+            text = line.norm
             broke = line.page == last.page + 1 or line.y0 < last.y0
             if broke and len(text) >= min(4, len(remaining)) and remaining.startswith(text):
                 index = other
@@ -382,8 +514,24 @@ def _match_from(lines: list[_Line], start: int, target: str) -> list[int] | None
     return None
 
 
-def _figure_places(document: Any, drawing: int, drawings: list[_Drawing]) -> tuple[int, Any] | None:
-    """Map a DOCX drawing to its PDF image by displayed size and document order."""
+def _page_images(document: Any) -> list[tuple[int, tuple[float, float, float, float]]]:
+    return [(number, tuple(info["bbox"])) for number, page in enumerate(document, 1) for info in page.get_image_info()]
+
+
+def _columns(x0: float, x1: float, section: _Section) -> set[int]:
+    width = (section.width - section.gap * (section.columns - 1)) / section.columns
+    return {
+        n for n in range(section.columns)
+        if min(x1, section.left + n * (width + section.gap) + width) - max(x0, section.left + n * (width + section.gap))
+        > min(2.0, (x1 - x0) / 2)
+    }
+
+
+def _figure_place(
+    images: list[tuple[int, tuple[float, float, float, float]]], drawing: int, drawings: list[_Drawing],
+    section: _Section,
+) -> tuple[int, tuple[float, float, float, float]] | None:
+    """Map a DOCX drawing to its PDF image by displayed size and reading order."""
 
     def same(width: float, height: float, other: _Drawing) -> bool:
         return abs(width - other.width) <= max(2.0, 0.02 * other.width) and (
@@ -392,38 +540,47 @@ def _figure_places(document: Any, drawing: int, drawings: list[_Drawing]) -> tup
 
     wanted = drawings[drawing]
     peers = [i for i, item in enumerate(drawings) if same(item.width, item.height, wanted)]
-    places: list[tuple[int, int, float, Any]] = []
-    for number, page in enumerate(document, 1):
-        middle = page.rect.width / 2
-        for info in page.get_image_info():
-            x0, y0, x1, y1 = info["bbox"]
-            if same(x1 - x0, y1 - y0, wanted):
-                places.append((number, int(x0 > middle), y0, (x0, y0, x1, y1)))
+    places = [(page, box) for page, box in images if same(box[2] - box[0], box[3] - box[1], wanted)]
     if len(places) != len(peers):
         return None
-    places.sort(key=lambda item: item[:3])
-    page, _, _, box = places[peers.index(drawing)]
-    return page, box
+
+    def order(place: tuple[int, tuple[float, float, float, float]]) -> tuple[int, int, int, float]:
+        page, box = place
+        column = min(_columns(box[0], box[2], section), default=0) if section.columns > 1 else 0
+        return page, column, round(box[1] / 4), box[0]
+
+    return sorted(places, key=order)[peers.index(drawing)]
 
 
-def _table_attached(lines: list[_Line], after: int, page: int, rows: tuple[str, ...]) -> bool | None:
-    """Whether the first rows after line *after* start on *page*; None if unknown."""
+def _check_table(
+    caption: _Caption, found: list[_Line], pieces: list[_Line], section: _Section, document: Any,
+    record: dict[str, Any], name: str, add: Any,
+) -> None:
+    """Keep a table caption with the rows next to it and flag one-row continuations."""
 
-    position = after + 1
-    for row in rows:
-        target = _normal(row)
-        if not target:
-            return None
-        for index in range(position, len(lines)):
-            text = _normal(lines[index].text)
-            if text.startswith(target) or (len(text) >= min(8, len(target)) and target.startswith(text)):
-                if lines[index].page != page:
-                    return False
-                position = index
-                break
-        else:
-            return None
-    return True if rows else None
+    edges = [(item.page, item.y0) for item in (found[0], found[-1])]
+    above = caption.table_position is not None and caption.table_position < caption.position
+    pages = None
+    if caption.rows and above:
+        # Caption below: read forward from the page before the caption.
+        start = next((i for i, item in enumerate(pieces) if item.page >= max(1, edges[0][0] - 1)), 0)
+        pages = _row_pages(pieces, start, caption.rows, section, document)
+    elif caption.rows:
+        start = next((i for i, item in enumerate(pieces) if (item.page, item.y0) > (edges[1][0], edges[1][1] + 1)), len(pieces))
+        pages = _row_pages(pieces, start, caption.rows, section, document)
+    if pages is None:
+        add("unverified", "table_mapping", f"{name}: not every table row could be located", record)
+        return
+    near = pages[-2:] if above else pages[:2]
+    edge = found[0].page if above else found[-1].page
+    attached = all(page == edge for page in near)
+    data = [page for page, header in zip(pages, caption.headers) if not header]
+    short = len(data) > 1 and data[-1] != data[0] and data.count(data[-1]) == 1
+    record.update(table_rows_attached=attached, one_row_continuation=short)
+    if not attached:
+        add("failed", "table_detached", f"{name}: caption is not on the page of the adjacent table rows", record)
+    if short:
+        add("failed", "one_row_continuation", f"{name}: the table continues with a single row", record)
 
 
 def measure_captions(
@@ -433,7 +590,7 @@ def measure_captions(
 
     import fitz
 
-    captions, drawings, tables = _read_docx(Path(docx))
+    captions, drawings, tables, unchecked = _read_docx(Path(docx))
     sections, owner, forced = _layout_facts(Path(docx))
     findings: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
@@ -444,8 +601,14 @@ def measure_captions(
 
     if not captions and (drawings or tables):
         add("unverified", "unidentified", "the document has figures or tables but no caption could be identified")
+    for label in unchecked:
+        add("unverified", "unchecked", f"{label or 'a caption paragraph'}: looks like a caption but was not checked "
+            "(inside a table or content control, or not next to a figure or table)")
+    ends: dict[int, _Line] = {}
     with fitz.open(pdf) as document:
-        lines = _pdf_lines(document)
+        lines = _pdf_lines(document, sections[-1])
+        pieces = _pdf_lines(document, merge=False)
+        images = _page_images(document)
         for caption in captions:
             record: dict[str, Any] = {
                 "caption": caption.index, "kind": caption.kind, "label": caption.label, "mapping": "unmapped",
@@ -464,6 +627,7 @@ def measure_captions(
                 add("unverified", "mapping", f"{name}: cannot map to the rendered PDF, {reason}", record)
                 continue
             found = [lines[index] for index in matches[0]]
+            ends[caption.index] = found[-1]
             section = sections[owner[caption.position]]
             width = (section.width - section.gap * (section.columns - 1)) / section.columns
             extent = max(line.x1 for line in found) - min(line.x0 for line in found)
@@ -485,32 +649,34 @@ def measure_captions(
             if len(record["pages"]) > 1 and not policy.allow_caption_page_split:
                 add("failed", "page_split", f"{name}: caption is split across pages {record['pages']}", record)
             if caption.kind == "table":
-                attached = _table_attached(lines, matches[0][-1], found[-1].page, caption.rows)
-                record["table_rows_attached"] = attached
-                if attached is False:
-                    add("failed", "table_detached", f"{name}: caption is not on the page of the first table rows", record)
-                elif attached is None:
-                    add("unverified", "table_mapping", f"{name}: the first table rows could not be located", record)
-                short = _one_row_continuation(lines, matches[0][-1], caption.data_rows, section, document)
-                record["one_row_continuation"] = short
-                if short:
-                    add("failed", "one_row_continuation", f"{name}: the table continues with a single row", record)
-                elif short is None and attached is not None:
-                    add("unverified", "table_mapping", f"{name}: not every table row could be located", record)
+                _check_table(caption, found, pieces, section, document, record, name, add)
+            elif policy.keep_with_figure and caption.follows is not None:
+                last = ends.get(caption.follows)
+                if last is None:
+                    add("unverified", "figure_mapping", f"{name}: the caption it continues was not mapped", record)
+                    continue
+                adjacent = found[0].page == last.page and -2.0 <= found[0].y0 - last.y1 <= _ADJACENT_GAP
+                record["figure_adjacent"] = adjacent
+                if not adjacent:
+                    add("failed", "figure_detached", f"{name}: caption is not next to the caption it continues", record)
             elif policy.keep_with_figure:
-                place = _figure_places(document, caption.drawing, drawings) if caption.drawing is not None else None
-                if place is None:
+                places = [_figure_place(images, index, drawings, section) for index, _ in caption.drawings]
+                if not places or any(place is None for place in places):
                     add("unverified", "figure_mapping", f"{name}: its figure could not be located in the PDF", record)
                     continue
-                page, (x0, y0, x1, y1) = place
-                adjacent = any(
-                    line.page == page and min(x1, line.x1) > max(x0, line.x0)
+                figure_pages = sorted({page for page, _ in places})
+                x0, y0 = (min(box[i] for _, box in places) for i in (0, 1))
+                x1, y1 = (max(box[i] for _, box in places) for i in (2, 3))
+                adjacent = len(figure_pages) == 1 and any(
+                    line.page == figure_pages[0]
                     and -2.0 <= max(line.y0 - y1, y0 - line.y1) <= _ADJACENT_GAP
+                    and (section.columns == 1 or _columns(x0, x1, section) & _columns(line.x0, line.x1, section))
                     for line in (found[0], found[-1])
                 )
-                record.update(figure_adjacent=adjacent, figure_page=page)
+                record.update(figure_adjacent=adjacent, figure_page=figure_pages[0], figure_pages=figure_pages)
                 if not adjacent:
-                    add("failed", "figure_detached", f"{name}: caption is not next to its figure (page {page})", record)
+                    add("failed", "figure_detached",
+                        f"{name}: caption is not next to its figure (pages {figure_pages})", record)
         pages = len(document)
         if policy.near_empty_page_fraction is not None:
             for number, used in _near_empty_pages(
@@ -547,6 +713,7 @@ def caption_gate(docx: Path, policy: CaptionPolicy, *, engine: str = "auto") -> 
         return _unverified(policy, "measurement_unavailable", "PyMuPDF is not installed (docforge[pdf])")
     if engine not in {"auto", "word", "libreoffice"}:
         raise ValueError("engine must be auto, word, or libreoffice")
+    _open_docx(docx)
     try:
         renderer = resolve_pdf_renderer(engine)
     except ValueError as exc:
@@ -569,7 +736,7 @@ def _apply_controls(source: Path, output: Path, policy: CaptionPolicy, scales: M
     from docx.oxml.ns import qn
     from docx.text.paragraph import Paragraph
 
-    captions, _, _ = _read_docx(source)
+    captions = _read_docx(source)[0]
     document = Document(source)
     body = document.element.body
     blocks = [child for child in body if child.tag in {qn("w:p"), qn("w:tbl")}]
@@ -588,14 +755,20 @@ def _apply_controls(source: Path, output: Path, policy: CaptionPolicy, scales: M
         if not policy.allow_caption_page_split:
             keep(paragraph, lines=True)
             actions.append(f"{name}: keep lines together")
-        if caption.kind == "figure" and policy.keep_with_figure and caption.drawing_position is not None:
-            first, last = sorted((caption.drawing_position, caption.position))
-            for block in blocks[first:last]:
-                if block.tag == qn("w:p"):
-                    keep(block, following=True)
-            if first != last:
+        if caption.follows is not None and policy.keep_with_figure:
+            keep(blocks[captions[caption.follows - 1].position], following=True)
+        if caption.kind == "figure" and policy.keep_with_figure and caption.drawings:
+            positions = [caption.position, *(at for _, at in caption.drawings)]
+            for block in blocks[min(positions):max(positions)]:
+                for item in block.iter(qn("w:p")):
+                    keep(item, following=True)
+            if min(positions) != max(positions):
                 actions.append(f"{name}: keep figure and caption on one page")
-        if caption.table_position is not None:
+        if caption.table_position is not None and caption.table_position < caption.position:
+            for item in blocks[caption.table_position].findall(qn("w:tr"))[-1].iter(qn("w:p")):
+                keep(item, following=True)
+            actions.append(f"{name}: keep the last table row with its caption")
+        elif caption.table_position is not None:
             keep(paragraph, following=True)
             rows = blocks[caption.table_position].findall(qn("w:tr"))
             for row in rows[:2]:
@@ -612,7 +785,7 @@ def _apply_controls(source: Path, output: Path, policy: CaptionPolicy, scales: M
                 for item in row.iter(qn("w:p")):
                     keep(item, following=True)
             actions.append(f"{name}: keep caption with the first table rows")
-    extents = list(body.iter(qn("wp:extent")))
+    extents = [extent for block in blocks for extent in block.iter(qn("wp:extent"))]
     for index, scale in scales.items():
         extent = extents[index]
         old = extent.get("cx"), extent.get("cy")
@@ -640,24 +813,29 @@ def apply_caption_layout(docx: Path, output: Path, policy: CaptionPolicy, *, eng
     source, output = Path(docx), Path(output)
     if source.resolve() == output.resolve():
         raise ValueError("caption layout output must differ from its input")
+    _open_docx(source)
     output.parent.mkdir(parents=True, exist_ok=True)
     actions = _apply_controls(source, output, policy, {})
     report = caption_gate(output, policy, engine=engine)
-    captions, drawings, _ = _read_docx(source)
+    captions, drawings, _, _ = _read_docx(source)
     sections, owner, _ = _layout_facts(source)
     scales: dict[int, float] = {}
     blocked: list[tuple[str, float]] = []
     for caption, record in zip(captions, report["captions"]):
-        if caption.kind != "figure" or caption.drawing is None or not record.get("fragments"):
+        if caption.kind != "figure" or not caption.drawings or not record.get("fragments"):
             continue
         height = sum(item["bbox"][3] - item["bbox"][1] for item in record["fragments"])
         room = sections[owner[caption.position]].height * 0.97 - height * 1.2 - 14
-        tall = drawings[caption.drawing].height
+        # Panels in one paragraph sit side by side; paragraphs stack.
+        stacked: dict[int, float] = {}
+        for index, at in caption.drawings:
+            stacked[at] = max(stacked.get(at, 0.0), drawings[index].height)
+        tall = sum(stacked.values())
         if tall <= room:
             continue
         scale = room / tall
         if scale >= policy.min_figure_scale:
-            scales[caption.drawing] = scale
+            scales.update({index: scale for index, _ in caption.drawings})
         else:
             blocked.append((caption.label or f"figure caption {caption.index}", scale))
     if scales:

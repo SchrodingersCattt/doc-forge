@@ -7,6 +7,7 @@ with LibreOffice.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -116,9 +117,9 @@ def test_unstyled_labelled_caption_is_found_and_body_text_is_not(tmp_path: Path)
 def _table_docx(tmp_path: Path) -> Path:
     document = Document()
     document.add_paragraph("Table 1. Synthetic values.", style="Caption")
-    table = document.add_table(rows=3, cols=2)
-    for row, cells in zip(table.rows, (("Name", "Value"), ("alpha", "1"), ("beta", "2"))):
-        row.cells[0].text, row.cells[1].text = cells
+    table = document.add_table(rows=3, cols=1)
+    for row, value in zip(table.rows, ("Name", "alpha", "beta")):
+        row.cells[0].text = value
     document.save(tmp_path / "table.docx")
     return tmp_path / "table.docx"
 
@@ -182,13 +183,14 @@ def test_cli_exits_one_when_unverified(tmp_path: Path, monkeypatch: pytest.Monke
     assert json.loads(report.read_text(encoding="utf-8"))["status"] == "unverified"
 
 
-def _rows_docx(tmp_path: Path, count: int, *, size: float | None = None) -> Path:
+def _rows_docx(tmp_path: Path, count: int, *, cols: int = 1) -> Path:
     document = Document()
     document.add_paragraph("Table 1. Synthetic values.", style="Caption")
-    table = document.add_table(rows=count + 1, cols=2)
+    table = document.add_table(rows=count + 1, cols=cols)
     for index, row in enumerate(table.rows):
         row.cells[0].text = "Header" if index == 0 else f"item{index:03d}"
-        row.cells[1].text = "value"
+        for cell in row.cells[1:]:
+            cell.text = "value"
     table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     document.save(tmp_path / "rows.docx")
     return tmp_path / "rows.docx"
@@ -402,7 +404,7 @@ def test_libreoffice_maps_math_citation_and_link(tmp_path: Path) -> None:
 
 @LIBREOFFICE
 def test_libreoffice_accepts_an_intentional_multipage_table(tmp_path: Path) -> None:
-    report = _render(_rows_docx(tmp_path, 90))
+    report = _render(_rows_docx(tmp_path, 90, cols=2))
     assert report["status"] == "passed", report
     assert report["page_count"] > 1 and report["captions"][0]["one_row_continuation"] is False
 
@@ -410,7 +412,7 @@ def test_libreoffice_accepts_an_intentional_multipage_table(tmp_path: Path) -> N
 @LIBREOFFICE
 def test_libreoffice_one_row_continuation_is_found_and_fixed(tmp_path: Path) -> None:
     for count in range(30, 70):
-        report = _render(_rows_docx(tmp_path, count))
+        report = _render(_rows_docx(tmp_path, count, cols=2))
         # The first overflow can be the empty paragraph after the table alone,
         # so search for the row count that sends exactly one row over.
         if "caption.one_row_continuation" in _codes(report):
@@ -420,3 +422,163 @@ def test_libreoffice_one_row_continuation_is_found_and_fixed(tmp_path: Path) -> 
         tmp_path / "rows.docx", tmp_path / "fixed.docx", POLICY, engine="libreoffice",
     )
     assert fixed["status"] == "passed", fixed
+
+
+def _flow_docx(tmp_path: Path, items: list, name: str = "flow.docx") -> Path:
+    """Build a DOCX from "img", ("cap", text), ("p", text) and ("table", rows) items."""
+
+    document = Document()
+    for item in items:
+        if item == "img":
+            document.add_picture(str(_png(tmp_path / "f.png")), width=Pt(200), height=Pt(100))
+        elif item[0] == "table":
+            table = document.add_table(rows=len(item[1]), cols=len(item[1][0]))
+            for row, cells in zip(table.rows, item[1]):
+                for cell, value in zip(row.cells, cells):
+                    cell.text = value
+        else:
+            document.add_paragraph(item[1], style="Caption" if item[0] == "cap" else None)
+    document.save(tmp_path / name)
+    return tmp_path / name
+
+
+def _placed(tmp_path: Path, pages: list[list], name: str = "placed.pdf") -> Path:
+    """Draw a PDF from ("text", x, y, string) and ("img", x, y) items per page."""
+
+    document = fitz.open()
+    image = str(_png(tmp_path / "f.png"))
+    for items in pages:
+        page = document.new_page(width=612, height=792)
+        for item in items:
+            if item[0] == "img":
+                page.insert_image(fitz.Rect(item[1], item[2], item[1] + 200, item[2] + 100), filename=image)
+            else:
+                page.insert_text((item[1], item[2]), item[3], fontsize=10)
+    document.save(tmp_path / name)
+    return tmp_path / name
+
+
+def _check(docx: Path, pdf: Path, status: str = "passed") -> dict:
+    report = measure_captions(docx, pdf, POLICY)
+    assert report["status"] == status, report["findings"]
+    return report
+
+
+def test_short_left_aligned_caption_under_centred_or_side_by_side_figures(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, ["img", ("cap", "Figure 1. Short.")])
+    _check(docx, _placed(tmp_path, [[("img", 300, 100), ("text", 90, 215, "Figure 1. Short.")]]))
+    docx = _flow_docx(tmp_path, ["img", "img", ("cap", "Figure 1. Short.")])
+    _check(docx, _placed(tmp_path, [[("img", 90, 100), ("img", 310, 100), ("text", 90, 215, "Figure 1. Short.")]]))
+
+
+def test_same_size_images_map_in_reading_order_on_one_column(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, ["img", ("cap", "Figure 1. One."), "img", ("cap", "Figure 2. Two.")])
+    pages = [[("img", 320, 90), ("text", 90, 205, "Figure 1. One."),
+              ("img", 90, 300), ("text", 90, 415, "Figure 2. Two.")]]
+    _check(docx, _placed(tmp_path, pages))
+
+
+def test_wide_gaps_inside_one_line_are_one_line(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, ["img", ("cap", "Figure 1. Justified words here")])
+    pages = [[("img", 90, 100), ("text", 90, 215, "Figure 1."), ("text", 200, 215, "Justified"),
+              ("text", 320, 215, "words here")]]
+    assert _check(docx, _placed(tmp_path, pages))["captions"][0]["lines"] == 1
+
+
+def test_second_caption_paragraph_continues_the_first(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        "img", ("cap", "Figure 1. One."), ("cap", "Translated one."), "img", ("cap", "Figure 2. Two."),
+    ])
+    pages = [[("img", 90, 90), ("text", 90, 205, "Figure 1. One."), ("text", 90, 220, "Translated one."),
+              ("img", 90, 300), ("text", 90, 415, "Figure 2. Two.")]]
+    _check(docx, _placed(tmp_path, pages))
+
+
+def test_captions_above_figures_pair_with_the_following_figure(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [("cap", "Figure 1. One."), "img", ("cap", "Figure 2. Two."), "img"])
+    good = [[("text", 90, 100, "Figure 1. One."), ("img", 90, 110)],
+            [("text", 90, 100, "Figure 2. Two."), ("img", 90, 110)]]
+    _check(docx, _placed(tmp_path, good))
+    bad = [[("text", 90, 100, "Figure 1. One."), ("img", 90, 110), ("text", 90, 230, "Figure 2. Two.")],
+           [("img", 90, 110)]]
+    assert _codes(_check(docx, _placed(tmp_path, bad), "failed")) == ["caption.figure_detached"]
+
+
+def test_every_panel_must_share_the_caption_page(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, ["img", ("p", "(a)"), "img", ("cap", "Figure 1. Panels.")])
+    pages = [[("img", 90, 600)], [("img", 90, 90), ("text", 90, 205, "Figure 1. Panels.")]]
+    assert _codes(_check(docx, _placed(tmp_path, pages), "failed")) == ["caption.figure_detached"]
+
+
+def _cells(y: int, *values: str) -> list:
+    return [("text", 90 + 200 * index, y, value) for index, value in enumerate(values)]
+
+
+def test_wrapped_cell_does_not_match_a_later_table(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        ("cap", "Table 1. First."), ("table", [["Long wrapped name", "1"]]), ("p", "Text."),
+        ("cap", "Table 2. Second."), ("table", [["Long", "2"]]),
+    ])
+    pages = [[("text", 90, 700, "Table 1. First.")],
+             [("text", 90, 90, "Long wrapped"), ("text", 90, 104, "name"), ("text", 290, 90, "1"),
+              ("text", 90, 200, "Text."), ("text", 90, 220, "Table 2. Second."), *_cells(240, "Long", "2")]]
+    report = _check(docx, _placed(tmp_path, pages), "failed")
+    assert [item["table_rows_attached"] for item in report["captions"]] == [False, True]
+
+
+def test_caption_below_a_table_pairs_with_that_table(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        ("table", [["alpha", "1"]]), ("cap", "Table 1. Below."), ("p", "Text."),
+        ("table", [["beta", "2"]]), ("cap", "Table 2. Also below."),
+    ])
+    pages = [[*_cells(90, "alpha", "1"), ("text", 90, 110, "Table 1. Below."), ("text", 90, 130, "Text.")],
+             [*_cells(90, "beta", "2"), ("text", 90, 110, "Table 2. Also below.")]]
+    _check(docx, _placed(tmp_path, pages))
+
+
+def test_header_split_from_first_data_row_fails(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [("cap", "Table 1. Split."), ("table", [["Area", "Unit"], ["A", "m"]])])
+    pages = [[("text", 90, 690, "Table 1. Split."), *_cells(710, "Area", "Unit")],
+             [*_cells(90, "Area", "Unit"), *_cells(110, "A", "m")]]
+    assert "caption.table_detached" in _codes(_check(docx, _placed(tmp_path, pages), "failed"))
+
+
+@pytest.mark.parametrize("hidden", ["layout table", "content control", "图2 示意", "Fig 3"])
+def test_unchecked_captions_are_reported(tmp_path: Path, hidden: str) -> None:
+    items = ["img", ("cap", "Figure 1. One."), ("p", "Text.")]
+    if hidden == "layout table":
+        items.append(("table", [["Figure 2. Inside a cell."]]))
+    elif hidden != "content control":
+        items.append(("p", hidden))
+    docx = _flow_docx(tmp_path, items)
+    if hidden == "content control":
+        document = Document(docx)
+        document.element.body.insert(0, parse_xml(
+            f'<w:sdt {nsdecls("w")}><w:sdtContent><w:p><w:r><w:t>Figure 2. Boxed.</w:t></w:r></w:p>'
+            "</w:sdtContent></w:sdt>"
+        ))
+        document.save(docx)
+    pages = [[("img", 90, 100), ("text", 90, 215, "Figure 1. One.")]]
+    assert _codes(_check(docx, _placed(tmp_path, pages), "unverified")) == ["caption.unchecked"]
+
+
+@pytest.mark.parametrize("name", ["missing.docx", "not-a.docx"])
+def test_cli_input_errors_exit_two(tmp_path: Path, name: str) -> None:
+    (tmp_path / "not-a.docx").write_text("plain text", encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    policy.write_text("{}", encoding="utf-8")
+    assert main(["gate", "captions", str(tmp_path / name), "--policy", str(policy)]) == 2
+
+
+def test_many_captions_are_measured_quickly(tmp_path: Path) -> None:
+    items, pages = [], []
+    for number in range(1, 301):
+        items += ["img", ("cap", f"Figure {number}. Item.")]
+        if number % 5 == 1:
+            pages.append([])
+        top = 80 + 130 * ((number - 1) % 5)
+        pages[-1] += [("img", 90, top), ("text", 90, top + 112, f"Figure {number}. Item.")]
+    docx, pdf = _flow_docx(tmp_path, items), _placed(tmp_path, pages)
+    start = time.monotonic()
+    _check(docx, pdf)
+    assert time.monotonic() - start < 20

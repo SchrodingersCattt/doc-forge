@@ -281,9 +281,20 @@ the renderer that ran; LibreOffice results are not Word results.
 
 A caption is a top-level body paragraph with a caption style, or one that
 starts with a `Figure 1.` / `Table 1.` style label next to its figure or
-table. A caption maps to the PDF only when exactly one run of rendered lines
-spells its text (spacing and hyphens are ignored). A figure maps to a PDF
-image by displayed size and order.
+table. Captions may sit above or below; a run of caption paragraphs and
+objects is read as "above" when it starts with a caption and ends with an
+object, and as "below" in the reverse case. A caption paragraph directly after
+another (a translation, a panel explanation) continues it. All drawings in one
+group (panels) must be on the caption's page.
+
+A caption maps to the PDF only when exactly one run of rendered lines spells
+its text (spacing and hyphens are ignored). A figure maps to a PDF image by
+displayed size and reading order. A table row maps when each of its cells is
+spelled exactly.
+
+Any other paragraph that looks like a caption (a caption style, or a label such
+as `Fig 3` or `图2`), including one inside a table or content control, is
+reported as `caption.unchecked`.
 
 ### Findings
 
@@ -292,11 +303,12 @@ image by displayed size and order.
 | `caption.line_budget` | failed | More rendered lines than the budget. |
 | `caption.page_split` | failed | One caption on two pages. |
 | `caption.figure_detached` | failed | With `keep_with_figure`, the caption is not next to its figure. |
-| `caption.table_detached` | failed | The first two table rows do not start on the caption's page. |
+| `caption.table_detached` | failed | The two table rows next to the caption are not on its page. |
 | `caption.one_row_continuation` | failed | The last page of a captioned table holds one data row. Repeated header rows do not count. |
 | `caption.near_empty_page` | failed | With `near_empty_page_fraction`, a later page uses less of the text height than that, and no forced page break starts it. |
 | `caption.cannot_fit` | failed | Fixing only: figure and caption are taller than the text area even at `min_figure_scale`. |
 | `caption.mapping`, `caption.figure_mapping`, `caption.table_mapping` | unverified | Missing or ambiguous mapping. |
+| `caption.unchecked` | unverified | A caption-like paragraph that was not measured. |
 | `caption.unidentified` | unverified | Figures or tables exist but no caption was identified. |
 | `caption.renderer_unavailable`, `caption.render_failed`, `caption.measurement_unavailable` | unverified | No measurement was made. |
 
@@ -308,7 +320,7 @@ figures and equation-only captions that do not map (they are `unverified`);
 wide tables and figure width; and floating (anchored) figures.
 
 The near-empty check is a height threshold: it does not prove that a better
-break exists. Table row checks match the first non-empty cell of each row.
+break exists. Table row checks match the cells of each row, so tables with math or generated numbering in cells are `unverified`.
 Each caption record also has the section's `columns` and `column_span` (`full`
 or a column number).
 
