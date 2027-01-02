@@ -454,7 +454,7 @@ def test_continuation_check_needs_exact_cells_of_the_own_table(tmp_path: Path) -
     assert _codes(_check(docx, _placed(tmp_path, pages), "unverified")) == ["caption.table_mapping"]
 
 
-@pytest.mark.parametrize("kind", ["end of paragraph", "style", "before table"])
+@pytest.mark.parametrize("kind", ["end of paragraph", "style", "before table", "before wide table"])
 def test_intentional_page_breaks_are_not_near_empty(tmp_path: Path, kind: str) -> None:
     document = Document()
     first = document.add_paragraph("Opening.")
@@ -465,6 +465,9 @@ def test_intentional_page_breaks_are_not_near_empty(tmp_path: Path, kind: str) -
         first.add_run().add_break(WD_BREAK.PAGE)
         if kind == "before table":
             document.add_table(rows=1, cols=1).rows[0].cells[0].text = "New page."
+        elif kind == "before wide table":
+            cells = document.add_table(rows=1, cols=2).rows[0].cells
+            cells[0].text, cells[1].text = "New", "page."
         else:
             document.add_paragraph("New page.")
     document.save(tmp_path / "break.docx")

@@ -402,7 +402,9 @@ def _layout_facts(path: Path) -> tuple[list[_Section], list[int], list[str]]:
             if break_next:
                 first = next((value for node in block.iter(qn("w:p")) if (value := _element_text(node).strip())), "")
                 if first:
-                    forced.append(_normal(first))
+                    # A PDF line may hold one cell or the whole first row.
+                    row = next(block.iter(qn("w:tr")), None)
+                    forced += [_normal(first)] + ([] if row is None else [_normal(_element_text(row))])
                     break_next = False
             continue
         text = _element_text(block).strip()
