@@ -20,6 +20,10 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         _detect_format(args.template)
     if args.output.exists() and not args.force:
         raise FileExistsError(f"Output exists; pass --force to overwrite: {args.output}")
+    if getattr(args, "captions", None) is None and any(
+        getattr(args, name, None) for name in ("figure_manifest", "companion", "companion_prefix")
+    ):
+        raise ValueError("--figure-manifest, --companion and --companion-prefix require --captions")
     manifest_dir = getattr(args, "manifest_dir", None)
     sidecar_dir = getattr(args, "sidecar_dir", None)
     checksum_path = getattr(args, "checksum_path", None)
@@ -86,6 +90,10 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             caption_font_size=args.caption_font_size,
             reference_font_size=args.reference_font_size,
             figure_sizes=getattr(args, "_figure_sizes", None),
+            captions_path=getattr(args, "captions", None),
+            caption_figures=getattr(args, "figure_manifest", ()),
+            caption_companions=getattr(args, "companion", ()),
+            companion_prefix=getattr(args, "companion_prefix", ""),
             clean_core_comments=getattr(args, "_clean_core_comments", False),
             numbering_prefix=args.numbering_prefix,
             bibliography_scope=args.bibliography_scope,
@@ -129,11 +137,21 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         or args.reference_font_size is not None
     ):
         raise ValueError("Metadata, bibliography, style, line-number, figure-span, table-span, and typography options require --template")
+    caption_texts: list[str | None] = [None] * len(args.inputs)
+    caption_record = None
+    if getattr(args, "captions", None) is not None:
+        from ..captions import expand_captions
+
+        caption_texts, caption_record = expand_captions(
+            args.inputs, args.captions, numbering_prefix=args.numbering_prefix, figures=args.figure_manifest,
+            companions=args.companion, companion_prefix=args.companion_prefix,
+        )
     blocks = [
         block
-        for path in args.inputs
+        for path, caption_text in zip(args.inputs, caption_texts)
         for block in parse_markdown(
             path,
+            text=caption_text,
             strip_comments=not args.keep_comments,
             table_notes=getattr(args, "table_notes", "legacy"),
             table_note_diagnostics=getattr(args, "table_note_diagnostics", "warn"),
@@ -169,6 +187,10 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
         staged.unlink(missing_ok=True)
         raise
     publish_file(staged, args.output, verify=_verify_standalone_docx, overwrite=args.force)
+    if caption_record is not None:
+        from ..captions import write_caption_manifest
+
+        write_caption_manifest(args.output.with_suffix(".captions-manifest.json"), caption_record)
     _echo(echo, args.output)
     return 0
 

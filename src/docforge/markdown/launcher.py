@@ -443,8 +443,12 @@ def parse_markdown(
     *,
     table_notes: str = "legacy",
     table_note_diagnostics: str = "warn",
+    text: str | None = None,
 ) -> list[Block]:
     """Parse a Markdown file into the block model (see ``Block``).
+
+    ``text`` replaces the file content (resolved structured captions); image
+    paths still resolve beside ``path``.
 
     ``table_notes`` selects note recognition:
 
@@ -462,7 +466,7 @@ def parse_markdown(
         raise ValueError("table_notes must be one of: legacy, explicit")
     if table_note_diagnostics not in TABLE_NOTE_DIAGNOSTIC_POLICIES:
         raise ValueError("table_note_diagnostics must be one of: warn, error, ignore")
-    original = path.read_text(encoding="utf-8-sig")
+    original = path.read_text(encoding="utf-8-sig") if text is None else text
     text, origins = clean_markdown_mapped(original, strip_comments)
     lines = text.splitlines()
     line_starts = [0]

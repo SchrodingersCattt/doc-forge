@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -48,6 +47,7 @@ class Caption:
     note: str = ""
     label: str = ""
     figure: str = ""
+    metadata: Mapping[str, Any] | None = None
 
     def body(self) -> str:
         parts = [self.lead, *(f"({panel.label}) {panel.text}" for panel in self.panels)]
@@ -84,7 +84,7 @@ def load_captions(path: Path) -> dict[str, Caption]:
     result: dict[str, Caption] = {}
     for index, raw in enumerate(payload["captions"]):
         where = f"captions[{index}]"
-        item = _fields(raw, where, ("id", "kind", "lead"), ("panels", "references", "note", "label", "figure"))
+        item = _fields(raw, where, ("id", "kind", "lead"), ("panels", "references", "note", "label", "figure", "metadata"))
         ident = _text(item, "id", where, required=True)
         if not re.fullmatch(_ID, ident):
             raise ValueError(f"{where}: invalid id {ident!r}")
@@ -110,9 +110,12 @@ def load_captions(path: Path) -> dict[str, Caption]:
         for name, values in (("label", [p.label for p in panels]), ("id", [p.id for p in panels])):
             if len(values) != len(set(values)):
                 raise ValueError(f"{where}: duplicate panel {name}")
+        metadata = item.get("metadata")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError(f"{where}: 'metadata' must be an object")
         result[ident] = Caption(
             ident, kind, _text(item, "lead", where, required=True), tuple(panels),
-            _text(item, "references", where), _text(item, "note", where), label, _text(item, "figure", where),
+            _text(item, "references", where), _text(item, "note", where), label, _text(item, "figure", where), metadata,
         )
     return result
 
@@ -180,7 +183,26 @@ def _check_placement(source: Path, lines: Sequence[str], index: int, caption: Ca
         raise ValueError(f"{where}: table caption {caption.id!r} must precede its table")
 
 
-def _numbers(texts: Sequence[str], sources: Sequence[Path], sentinels: Mapping[str, str], prefix: str) -> dict[str, str]:
+def _build_order(blocks: list, end_matter_placement: str) -> list:
+    """Move end-matter blocks last, as template assembly does with placement ``end``."""
+
+    if end_matter_placement != "end":
+        return blocks
+    retained: list = []
+    deferred: list = []
+    in_end_matter = False
+    for block in blocks:
+        if block.kind == "heading" and block.level == 1:
+            label = block.text.strip().rstrip(":\uff1a").casefold()
+            in_end_matter = label in {"table of contents", "graphical abstract", "toc"}
+        (deferred if in_end_matter else retained).append(block)
+    return retained + deferred
+
+
+def _numbers(
+    texts: Sequence[str], sources: Sequence[Path], sentinels: Mapping[str, str], prefix: str,
+    end_matter_placement: str = "source",
+) -> dict[str, str]:
     """Number captions with the same counters the renderers use."""
 
     from ..markdown.launcher import (
@@ -189,12 +211,10 @@ def _numbers(texts: Sequence[str], sources: Sequence[Path], sentinels: Mapping[s
     )
     from ..markdown.template import _next_caption_number
 
-    blocks = []
+    blocks: list = []
     for text, source in zip(texts, sources):
-        with tempfile.TemporaryDirectory() as directory:
-            staged = Path(directory) / source.name
-            staged.write_text(text, encoding="utf-8")
-            blocks += parse_markdown(staged)
+        blocks += parse_markdown(source, text=text)
+    blocks = _build_order(blocks, end_matter_placement)
     reserved = _reserved_table_labels(blocks)
     counters: dict[tuple[str, str], int] = {}
     table = 1
@@ -249,36 +269,9 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def resolve_captions(
-    sources: Sequence[Path],
-    captions: Path,
-    *,
-    numbering_prefix: str = "",
-    figures: Sequence[Path] = (),
-    manifest: Path | None = None,
-    force: bool = False,
-) -> dict[str, Any]:
-    """Write ``<name>.resolved.md`` beside each source and a dependency manifest.
+def _place(sources: Sequence[Path], known: Mapping[str, Caption]):
+    """Read sources and locate every caption directive."""
 
-    ``sources`` must be given in build order and ``numbering_prefix`` must match
-    the build. Nothing is written when any check fails.
-    """
-
-    sources = [Path(source) for source in sources]
-    captions = Path(captions)
-    if not sources:
-        raise ValueError("At least one Markdown source is required")
-    outputs = [source.with_name(f"{source.stem}.resolved.md") for source in sources]
-    manifest = Path(manifest) if manifest else sources[0].with_name(f"{sources[0].stem}.captions-manifest.json")
-    inputs = {path.resolve() for path in (*sources, captions, *map(Path, figures))}
-    targets = [*outputs, manifest]
-    if len({path.resolve() for path in targets}) != len(targets) or inputs & {path.resolve() for path in targets}:
-        raise ValueError("Caption outputs must be distinct from each other and from every input")
-    for target in targets:
-        if target.exists() and not force:
-            raise FileExistsError(f"Output exists (use --force): {target}")
-
-    known = load_captions(captions)
     originals = [source.read_text(encoding="utf-8-sig").splitlines() for source in sources]
     placements: list[dict[int, Caption]] = []
     placed: dict[str, str] = {}
@@ -298,16 +291,20 @@ def resolve_captions(
             _check_placement(source, lines, index, known[ident])
             found[index] = known[ident]
         placements.append(found)
+    return originals, placements, placed
 
-    def expand(render) -> list[str]:
-        texts = []
-        for lines, found in zip(originals, placements):
-            out = list(lines)
-            for index, caption in found.items():
-                out[index] = f"\n{render(caption)}\n"
-            texts.append("\n".join(out) + "\n")
-        return texts
 
+def _expand(originals, placements, render) -> list[str]:
+    texts = []
+    for lines, found in zip(originals, placements):
+        out = list(lines)
+        for index, caption in found.items():
+            out[index] = f"\n{render(caption)}\n"
+        texts.append("\n".join(out) + "\n")
+    return texts
+
+
+def _number_sources(sources, originals, placements, placed, prefix, end_matter_placement) -> dict[str, str]:
     sentinels = {f"dfcaption{index:04d}x": ident for index, ident in enumerate(placed)}
     by_ident = {ident: sentinel for sentinel, ident in sentinels.items()}
 
@@ -316,18 +313,58 @@ def resolve_captions(
             return f"Figure 0. {by_ident[caption.id]}"
         return f"{caption.label}. {by_ident[caption.id]}" if caption.label else f"Table: {by_ident[caption.id]}"
 
-    numbers = _numbers(expand(probe), sources, sentinels, numbering_prefix)
+    numbers = _numbers(_expand(originals, placements, probe), sources, sentinels, prefix, end_matter_placement)
     lost = sorted(set(placed) - set(numbers))
     if lost:
         raise ValueError(f"Captions were not recognized at their placement: {lost}")
+    return numbers
+
+
+def expand_captions(
+    sources: Sequence[Path],
+    captions: Path,
+    *,
+    numbering_prefix: str = "",
+    figures: Sequence[Path] = (),
+    companions: Sequence[Path] = (),
+    companion_prefix: str = "",
+    end_matter_placement: str = "source",
+) -> tuple[list[str], dict[str, Any]]:
+    """Return each source with its captions resolved, plus the dependency record.
+
+    Nothing is written. ``companions`` are the sources of the other document
+    (main for an SI build and the reverse). Their captions are numbered with
+    ``companion_prefix`` so ``{{ref:...}}`` can point at them.
+    """
+
+    sources = [Path(source) for source in sources]
+    companions = [Path(source) for source in companions]
+    captions = Path(captions)
+    if not sources:
+        raise ValueError("At least one Markdown source is required")
+    known = load_captions(captions)
+    originals, placements, placed = _place(sources, known)
+    numbers = _number_sources(sources, originals, placements, placed, numbering_prefix, end_matter_placement)
+    external: dict[str, str] = {}
+    if companions:
+        other, other_placements, other_placed = _place(companions, known)
+        repeated = sorted(set(placed) & set(other_placed))
+        if repeated:
+            raise ValueError(f"Captions placed in both this document and its companion: {repeated}")
+        external = _number_sources(companions, other, other_placements, other_placed, companion_prefix, end_matter_placement)
+    used_external: dict[str, str] = {}
 
     def reference(match: re.Match[str]) -> str:
         ident, panel = match.group(1), match.group(2)
-        if ident not in numbers:
+        if ident in numbers:
+            number = numbers[ident]
+        elif ident in external:
+            number = used_external[ident] = external[ident]
+        else:
             raise ValueError(f"Unresolved caption reference {match.group(0)}")
         if panel and panel not in [item.label for item in known[ident].panels]:
             raise ValueError(f"Unresolved panel reference {match.group(0)}")
-        return numbers[ident] + (panel or "")
+        return number + (panel or "")
 
     def render(caption: Caption) -> str:
         body = _sub_refs(caption.body(), reference)
@@ -336,33 +373,88 @@ def resolve_captions(
         return f"{caption.label}. {body}" if caption.label else f"Table: {body}"
 
     texts = []
-    for text in expand(render):
+    for text in _expand(originals, placements, render):
         lines = text.split("\n")
         visible = _visible_lines(lines)
         texts.append("\n".join(_sub_refs(line, reference) if seen else line for line, seen in zip(lines, visible)))
 
     checks = _panel_checks([known[ident] for ident in placed], figures)
-    record: dict[str, Any] = {
+    order = list(known)
+
+    def entry(ident: str) -> dict[str, Any]:
+        caption = known[ident]
+        record: dict[str, Any] = {
+            "id": ident, "kind": caption.kind, "number": numbers[ident], "placed_at": placed[ident],
+            "sidecar_pointer": f"/captions/{order.index(ident)}",
+        }
+        if ident in checks:
+            record["panel_check"] = checks[ident]
+        if caption.metadata:
+            record["metadata"] = dict(caption.metadata)
+        return record
+
+    return texts, {
         "schema": MANIFEST_SCHEMA,
         "numbering_prefix": numbering_prefix,
-        "captions_file": {"name": captions.name, "sha256": _digest(captions.read_bytes())},
-        "figure_manifests": [{"name": Path(path).name, "sha256": _digest(Path(path).read_bytes())} for path in figures],
+        "captions_file": _file_record(captions),
+        "figure_manifests": [_file_record(Path(path)) for path in figures],
+        "companions": [_file_record(path) for path in companions],
+        "companion_prefix": companion_prefix,
+        "external_refs": used_external,
         "sources": [
-            {"name": source.name, "sha256": _digest(source.read_bytes()),
-             "output": output.name, "output_sha256": _digest(text.encode("utf-8"))}
-            for source, output, text in zip(sources, outputs, texts)
+            {**_file_record(source), "resolved_sha256": _digest(text.encode("utf-8"))}
+            for source, text in zip(sources, texts)
         ],
-        "captions": [
-            {"id": ident, "kind": known[ident].kind, "number": numbers[ident], "placed_at": placed[ident],
-             **({"panel_check": checks[ident]} if ident in checks else {})}
-            for ident in placed
-        ],
-        "unused": sorted(set(known) - set(placed)),
+        "captions": [entry(ident) for ident in placed],
+        "unused": sorted(set(known) - set(placed) - set(external)),
     }
-    for output, text in zip(outputs, texts):
+
+
+def _file_record(path: Path) -> dict[str, str]:
+    return {"name": path.name, "sha256": _digest(path.read_bytes())}
+
+
+def resolve_captions(
+    sources: Sequence[Path],
+    captions: Path,
+    *,
+    manifest: Path | None = None,
+    force: bool = False,
+    **options: Any,
+) -> dict[str, Any]:
+    """Write ``<name>.resolved.md`` beside each source and a dependency manifest.
+
+    ``sources`` must be given in build order. ``options`` are those of
+    :func:`expand_captions`. Nothing is written when any check fails.
+    """
+
+    sources = [Path(source) for source in sources]
+    captions = Path(captions)
+    if not sources:
+        raise ValueError("At least one Markdown source is required")
+    outputs = [source.with_name(f"{source.stem}.resolved.md") for source in sources]
+    manifest = Path(manifest) if manifest else sources[0].with_name(f"{sources[0].stem}.captions-manifest.json")
+    extra = [*options.get("figures", ()), *options.get("companions", ())]
+    inputs = {Path(path).resolve() for path in (*sources, captions, *extra)}
+    targets = [*outputs, manifest]
+    if len({path.resolve() for path in targets}) != len(targets) or inputs & {path.resolve() for path in targets}:
+        raise ValueError("Caption outputs must be distinct from each other and from every input")
+    for target in targets:
+        if target.exists() and not force:
+            raise FileExistsError(f"Output exists (use --force): {target}")
+    texts, record = expand_captions(sources, captions, **options)
+    for output, text, source_record in zip(outputs, texts, record["sources"]):
+        source_record["output"] = output.name
         output.write_bytes(text.encode("utf-8"))
-    manifest.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_caption_manifest(manifest, record)
     return record
 
 
-__all__ = ["Caption", "MANIFEST_SCHEMA", "Panel", "SCHEMA", "load_captions", "resolve_captions"]
+def write_caption_manifest(path: Path, record: Mapping[str, Any]) -> None:
+    Path(path).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+__all__ = [
+    "Caption", "MANIFEST_SCHEMA", "Panel", "SCHEMA", "expand_captions", "load_captions", "resolve_captions",
+    "write_caption_manifest",
+]

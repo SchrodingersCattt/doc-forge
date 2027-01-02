@@ -93,3 +93,103 @@ def test_rejects_duplicate_panels_and_unresolved_build(tmp_path):
         load_captions(sidecar)
     with pytest.raises(ValueError, match="docforge captions"):
         parse_markdown(md)
+
+
+def _template_file(path):
+    from docx.enum.style import WD_STYLE_TYPE
+
+    document = Document()
+    for name in ("BB_Author_Name", "BD_Abstract", "TA_Main_Text", "TF_References_Section"):
+        document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+    document.add_paragraph("[TITLE] [placeholder text]").style = document.styles["BB_Author_Name"]
+    document.add_paragraph("[SECTION] [placeholder text]")
+    document.save(path)
+
+
+def _text(path):
+    return "\n".join(p.text for p in Document(str(path)).paragraphs)
+
+
+def test_builds_read_sidecar_directly_and_record_it(tmp_path):
+    md, sidecar = _write(tmp_path, "## Results\n\nSee {{ref:fig-a}}.\n\n![x](p.png)\n\n{{caption:fig-a}}\n",
+                         [_figure(panels=[], metadata={"method": "not printed"})])
+    plain = tmp_path / "plain.docx"
+    assert main(["md2docx", str(md), "-o", str(plain), "--captions", str(sidecar)]) == 0
+    assert "Figure 1. Response" in _text(plain)
+    record = json.loads((tmp_path / "plain.captions-manifest.json").read_text(encoding="utf-8"))
+    assert record["captions"][0]["sidecar_pointer"] == "/captions/0"
+    assert record["captions"][0]["metadata"] == {"method": "not printed"} and "not printed" not in _text(plain)
+
+    (tmp_path / "meta.md").write_text("# A title\n", encoding="utf-8")
+    _template_file(tmp_path / "t.docx")
+    out = tmp_path / "templated.docx"
+    assert main(["md2docx", str(md), "-o", str(out), "--captions", str(sidecar), "--template",
+                 str(tmp_path / "t.docx"), "--metadata", str(tmp_path / "meta.md"),
+                 "--sidecar-dir", str(tmp_path / "side"), "--title", "A title"]) == 0
+    assert "See Figure 1." in _text(out) and "Figure 1. Response" in _text(out)
+    manifest = json.loads(next((tmp_path / "side").glob("*.json")).read_text(encoding="utf-8"))
+    digest = manifest["inputs"]["captions"]["sha256"]
+    assert digest in manifest["structured_captions"]["captions_file"]["sha256"]
+    assert manifest["structured_captions"]["captions"][0]["number"] == "Figure 1"
+
+
+def test_caption_text_changes_semantic_hash_and_nodes(tmp_path):
+    import docforge
+    from docforge.captions import expand_captions
+
+    md, sidecar = _write(tmp_path, "![x](p.png)\n\n{{caption:fig-a}}\n", [_figure(panels=[])])
+    hashes = []
+    for lead in ("First.", "Second."):
+        _write(tmp_path, md.read_text(encoding="utf-8"), [_figure(panels=[], lead=lead)])
+        texts, _ = expand_captions([md], sidecar)
+        (tmp_path / "r.md").write_text(texts[0], encoding="utf-8")
+        hashes.append(docforge.read(tmp_path / "r.md").document.semantic_hash())
+    assert hashes[0] != hashes[1]
+
+
+def test_companion_references_and_reordered_or_dropped_figures(tmp_path):
+    from docforge.captions import expand_captions
+
+    one, two = _figure(panels=[]), _figure(id="fig-b", panels=[{"label": "a", "text": "x"}])
+    body = ("# Graphical abstract\n\n![x](p.png)\n\n{{caption:fig-a}}\n\n"
+            "# Results\n\n![x](p.png)\n\n{{caption:fig-b}}\n")
+    md, sidecar = _write(tmp_path, body, [one, two, _figure(id="dropped", panels=[])])
+    assert [c["number"] for c in expand_captions([md], sidecar)[1]["captions"]] == ["Figure 1", "Figure 2"]
+    moved = expand_captions([md], sidecar, end_matter_placement="end")[1]
+    assert [c["number"] for c in moved["captions"]] == ["Figure 2", "Figure 1"]
+    assert moved["unused"] == ["dropped"]
+    si = tmp_path / "si.md"
+    si.write_text("As in {{ref:fig-b.a}}.\n", encoding="utf-8")
+    texts, record = expand_captions([si], sidecar, numbering_prefix="S", companions=[md])
+    assert texts[0] == "As in Figure 2a.\n" and record["external_refs"] == {"fig-b": "Figure 2"}
+    main_doc = tmp_path / "main2.md"
+    main_doc.write_text("See {{ref:fig-a}}.\n", encoding="utf-8")
+    assert expand_captions([main_doc], sidecar, companions=[md], companion_prefix="S")[0][0] == "See Figure S1.\n"
+    si.write_text("{{ref:dropped}}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unresolved caption reference"):
+        expand_captions([si], sidecar, companions=[md])
+
+
+def test_contract_build_reads_and_records_sidecar(tmp_path):
+    from docx.enum.style import WD_STYLE_TYPE
+
+    from docforge.markdown import build_docx_contract
+
+    template = Document()
+    for name in ("BBAuthorName", "FACorrespondingAuthorFootnote", "BDAbstractTitle", "BDAbstract",
+                 "TA_Main_Text", "Heading 1", "Heading 2", "Heading 3", "Caption",
+                 "TFReferencesSection", "EndNote Bibliography"):
+        if name not in [style.name for style in template.styles]:
+            template.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+    template.add_paragraph("Title", style="BBAuthorName")
+    template.add_paragraph("Body", style="TA_Main_Text")
+    template.save(tmp_path / "t.docx")
+    md, sidecar = _write(tmp_path, "![x](p.png)\n\n{{caption:fig-a}}\n", [_figure(panels=[])])
+    (tmp_path / "meta.md").write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    out = tmp_path / "out.docx"
+    build_docx_contract([md], template_path=tmp_path / "t.docx", metadata_path=tmp_path / "meta.md",
+                        output=out, render=False, captions_path=sidecar)
+    assert "Figure 1. Response" in _text(out)
+    manifest = json.loads(out.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    assert manifest["structured_captions"]["captions_file"]["sha256"]
+    assert manifest["inputs"]["captions"]["sha256"]

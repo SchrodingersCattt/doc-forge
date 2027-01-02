@@ -127,6 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
     contract.add_argument("--render", choices=("auto", "word", "libreoffice", "none"), default="auto", help="Render audit engine")
     contract.add_argument("--force", action="store_true", help="Replace existing output and sidecars")
 
+    for command in (md, contract):
+        command.add_argument("--captions", type=Path, help="docforge.captions.v1 sidecar resolved during the build")
+        command.add_argument("--figure-manifest", type=Path, action="append", default=[], help="docforge.figure.v1 JSON used to check caption panels (repeatable)")
+        command.add_argument("--companion", type=Path, action="append", default=[], help="Markdown source of the companion document (main or SI) for caption references")
+        command.add_argument("--companion-prefix", default="", help="Numbering prefix of the companion document")
+
     docx_md = sub.add_parser("docx2md", help="DOCX -> GitHub-Flavored Markdown via Pandoc")
     docx_md.add_argument("input", type=Path, help="Input DOCX path")
     docx_md.add_argument("-o", "--output", type=Path, help="Output Markdown path")
@@ -535,6 +541,8 @@ def _load_split(path: Path | None) -> list[dict] | None:
 def _cmd_contract(args: argparse.Namespace) -> int:
     from ..markdown import build_docx_contract
 
+    if args.captions is None and (args.figure_manifest or args.companion or args.companion_prefix):
+        raise ValueError("--figure-manifest, --companion and --companion-prefix require --captions")
     _preflight_docx(args.template, args.baseline)
     result = build_docx_contract(
         args.inputs,
@@ -561,6 +569,10 @@ def _cmd_contract(args: argparse.Namespace) -> int:
         baseline_path=args.baseline,
         redline_output=args.redline_output,
         render_engine=args.render,
+        captions_path=args.captions,
+        caption_figures=args.figure_manifest,
+        caption_companions=args.companion,
+        companion_prefix=args.companion_prefix,
     )
     print(result.output)
     print(result.manifest)

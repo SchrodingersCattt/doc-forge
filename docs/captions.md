@@ -1,12 +1,12 @@
 # Structured captions (`docforge.captions.v1`)
 
 Optional. Ordinary inline Markdown captions keep working, and no project has
-to adopt the JSON file. `docforge captions` resolves a JSON sidecar into plain
-Markdown, which the existing build commands then read.
+to adopt the JSON file. `md2docx` and `contract` read the sidecar directly;
+`docforge captions` only writes the resolved Markdown for review or other tools.
 
 ```text
-docforge captions main.md --captions captions.json --figure figures/response.json
-docforge md2docx main.resolved.md -o main.docx
+docforge md2docx main.md -o main.docx --captions captions.json --figure-manifest figures/response.json
+docforge captions main.md --captions captions.json
 ```
 
 ## Sidecar
@@ -41,6 +41,7 @@ docforge md2docx main.resolved.md -o main.docx
 | `references`, `note` | further visible caption text |
 | `label` | tables only: authored number such as `Table S5` |
 | `figure` | id of a `docforge.figure.v1` declaration; defaults to `id` |
+| `metadata` | object for methods or provenance; recorded in the manifest, never printed |
 
 Text fields are single-line inline Markdown and are copied unchanged, so math,
 emphasis, superscripts, links and citations keep their meaning. Alt text stays
@@ -62,23 +63,33 @@ caption or panel reference. Build commands reject a source that still holds a
 ## Numbering and panel checks
 
 Numbers follow the renderers' document-order counters. Pass the sources in
-build order with the same `--numbering-prefix` as the build (main and SI are
-separate runs). References across separate runs are not resolved, and builds
-that reorder or drop figures (`--end-matter-placement end`, `--skip-images`)
-can number differently.
+build order with the same `--numbering-prefix` as the build. With
+`--end-matter-placement end`, moved figures are numbered where they are
+printed. `--skip-images` keeps the numbers of the full document. A figure that
+is not placed has no number, so a reference to it fails.
 
-With a matching `--figure` file, panel ids must equal the declared panels in
+Main and SI are separate builds. Give the other document's sources with
+`--companion` (repeatable) and its prefix with `--companion-prefix`:
+
+```text
+docforge md2docx si.md -o si.docx --captions captions.json --numbering-prefix S --companion main.md
+docforge md2docx main.md -o main.docx --captions captions.json --companion si.md --companion-prefix S
+```
+
+With a matching `--figure-manifest` file, panel ids must equal the declared panels in
 order, and a mismatch fails. Without one the manifest records
 `"panel_check": "unverified"`. No pixels or OCR are inspected.
 
-## Outputs
+## What is recorded
 
-Each source gets `<name>.resolved.md` beside it, so relative image paths still
-work. `<first>.captions-manifest.json` records SHA-256 digests of the sources,
-outputs, caption file and figure declarations, and each target's number and
-source line. Edit the sources and the sidecar, never the resolved files. The
-DOCX assembly manifest and the reversible `docxmd` bundle do not read this
-sidecar.
+The record holds SHA-256 digests of the sources, resolved text, sidecar, figure
+declarations and companions, plus each target's number, source line and
+sidecar JSON pointer. A template build stores it in the assembly manifest
+(`structured_captions`, with file descriptors under `inputs`). A standalone
+`md2docx` writes `<output>.captions-manifest.json`. `docforge captions` writes
+`<name>.resolved.md` beside each source and
+`<first>.captions-manifest.json`. Edit the sources and the sidecar, never the
+resolved files.
 
 ## Migrating a caption
 
