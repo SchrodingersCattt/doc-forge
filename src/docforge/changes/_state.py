@@ -19,7 +19,7 @@ from ..publish import publish_file, staged_output
 
 STATE_DIR = ".docforge/changes"
 _RECORD_ID = re.compile(r"[a-z]{2}-[0-9a-f]{16}")
-_RESERVED_ROOTS = frozenset({".docforge", ".git"})
+_RESERVED_PARTS = frozenset({".docforge", ".git", "git~1"})
 
 
 class ChangeError(ValueError):
@@ -64,7 +64,7 @@ def source_path(value: object) -> str:
         path = portable_path(raw)
     except ValueError as exc:
         raise ChangeError("change.path", str(exc)) from exc
-    if path.split("/", 1)[0].casefold() in _RESERVED_ROOTS:
+    if any(part.casefold() in _RESERVED_PARTS for part in path.split("/")):
         raise ChangeError("change.path", f"path is reserved: {path}")
     return path
 

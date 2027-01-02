@@ -113,7 +113,7 @@ def test_accept_needs_an_actor(ws):
 
 @pytest.mark.parametrize("path", [
     "../x.md", "paper/../../x.md", "/etc/x.md", "C:\\x.md", "C:x.md", "a.md:stream", "..\\x.md",
-    ".docforge/changes/context.json", ".GIT/config", ".docforge./x", "", "paper/a.md\n",
+    ".docforge/changes/context.json", ".GIT/config", ".docforge./x", "sub/.git/hooks/pre-commit", "", "paper/a.md\n",
 ])
 def test_hostile_paths_are_refused_at_proposal(ws, path):
     with pytest.raises(ValueError):
