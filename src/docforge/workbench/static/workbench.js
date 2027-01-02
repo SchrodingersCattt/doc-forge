@@ -107,10 +107,16 @@
       const report = await api("claims");
       if (report.state !== "available") return main.append(report.message);
       const states = Object.fromEntries(report.claims.map((item) => [item.claim ?? item.id, item]));
+      const reviewer = input(""), note = input("");
+      const verdict = el("select", {}, ["accepted", "needs-revision", "rejected"].map((name) => el("option", { value: name }, name)));
+      main.append(el("fieldset", {}, el("legend", {}, "Review"), field("Your name", reviewer), field("Verdict", verdict), field("Note", note)));
       for (const claim of report.graph.claims) main.append(el("section", {}, el("h3", {}, claim.id + " [" + claim.kind + "]"),
         el("p", {}, claim.statement), claim.scope ? el("p", {}, "Scope: " + claim.scope) : null,
-        detail("Evidence and review state", states[claim.id] ?? claim)));
-      main.append(detail("Relations", report.graph.relations ?? []), el("h3", {}, "Checks"), json(report.check));
+        detail("Evidence and review state", states[claim.id] ?? claim),
+        button("Record review of " + claim.id, async () => { await api("claims/review", { claim: claim.id, revision: report.revision,
+          reviewer: reviewer.value, verdict: verdict.value, note: note.value }); await open("claims"); })));
+      main.append(detail("Relations", report.graph.relations ?? []), el("h3", {}, "Checks"), json(report.check),
+        report.incomplete.length ? el("p", {}, "Not checked: " + report.incomplete.join("; ")) : "");
     },
     async configs() { main.append(await configForm(false)); },
     async builds() {
@@ -148,7 +154,7 @@
             path, anchor: block.anchor, block_digest: block.digest, text: text.value, allow_detach: detach.checked }))) : null);
       });
       area.replaceChildren(el("h3", {}, path), el("p", {}, source.digest),
-        field("Allow removing anchors or data bindings", detach), blocks,
+        field("Allow removing anchors or data bindings", detach), ...blocks,
         el("details", {}, el("summary", {}, "Whole file"), field("Source text", full), button("Save file", async () =>
           show(await api("source/save", { path, base_digest: source.digest, text: full.value, allow_detach: detach.checked })))));
     };
@@ -170,7 +176,7 @@
       view.replaceChildren(frame(made, id + "." + made.format)); };
     area.replaceChildren(el("h3", {}, id), el("fieldset", {}, el("legend", {}, "Visual settings"),
       Object.entries(inputs).map(([key, node]) => field(key, node))),
-      panels.map(({ panel, title, style }) => el("fieldset", {}, el("legend", {}, "Panel " + panel.id),
+      ...panels.map(({ panel, title, style }) => el("fieldset", {}, el("legend", {}, "Panel " + panel.id),
         field("title", title), Object.entries(style).map(([key, node]) => field(key, node)),
         el("p", {}, panel.dataset ? `${panel.dataset}: ${panel.x}, ${panel.y} (fixed)` : panel.kind))),
       el("div", { class: "row" }, field("Format", format), button("Preview and export", render), button("Save figure", async () => {

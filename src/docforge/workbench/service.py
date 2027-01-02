@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..contracts import digest_bytes, digest_file, portable_path
+from ..contracts import digest_bytes, digest_file, digest_json, portable_path
 from ..pipeline.models import DocumentSpec, PipelineSpec, confined_path
 from .configs import form
 from .sources import (
@@ -280,11 +280,13 @@ class Workbench:
         """One datum with its upstream trace and everything recorded downstream of it."""
 
         from ..arguments import to_usage_records
+        from ..contracts import parse_ref
         from ..data import DataError, DataResolver, UsageRecord, impact, load_lock, read_registry, trace
 
         registry_name, lock_name = self._data_files()
         registry = read_registry(self.root, registry_name)
         ref = _text(ref, "ref")
+        registry.get(parse_ref(ref).id)
         usage: list[UsageRecord] = []
         problems: list[str] = []
         spec = self.spec()
@@ -308,12 +310,18 @@ class Workbench:
                             usage.append(record)
             except (ValueError, OSError, RuntimeError) as error:
                 problems.append(self.clean(f"documents: {error}"))
-        try:
-            datum: dict[str, Any] = DataResolver(self.root, registry, load_lock(self.root, lock_name)).resolve(ref).to_inspection()
-        except DataError as error:
-            datum = {"state": "unavailable", "code": error.code, "message": self.clean(str(error))}
-        return {"ref": ref, "datum": datum, "trace": trace(self.root, registry, ref).to_dict(),
-                "impact": impact(self.root, registry, ref, usage).to_dict(), "incomplete": problems}
+
+        def attempt(query: Any) -> dict[str, Any]:
+            # A changed payload can refuse one view while the others still explain it.
+            try:
+                return query()
+            except DataError as error:
+                return {"state": "unavailable", "code": error.code, "message": str(error)}
+
+        resolver = DataResolver(self.root, registry, load_lock(self.root, lock_name))
+        return {"ref": ref, "datum": attempt(lambda: resolver.resolve(ref).to_inspection()),
+                "trace": attempt(lambda: trace(self.root, registry, ref).to_dict()),
+                "impact": attempt(lambda: impact(self.root, registry, ref, usage).to_dict()), "incomplete": problems}
 
     def audit(self) -> dict[str, Any]:
         """Evaluate recorded receipts; missing checks are listed, never run."""
@@ -330,28 +338,29 @@ class Workbench:
         return {"state": "available", "status": state.to_dict(), "plan": plan(audit.policy, state).to_dict(),
                 "gate": gate_report(audit.policy, state, mode="strict").to_dict()}
 
-    def _graph(self, spec: PipelineSpec):
-        from ..arguments import DEFAULT_GRAPH_NAME, load_graph
+    @staticmethod
+    def _graph_name(spec: PipelineSpec) -> str:
+        from ..arguments import DEFAULT_GRAPH_NAME
 
         name = None
         if "scientific" in spec.policy:
             from ..workspace.policy import ScientificPolicy
 
             name = ScientificPolicy.from_spec(spec).arguments
-        name = name or DEFAULT_GRAPH_NAME
+        return name or DEFAULT_GRAPH_NAME
+
+    def _graph(self, spec: PipelineSpec):
+        from ..arguments import load_graph
+
+        name = self._graph_name(spec)
         return load_graph(self.root, name) if confined_path(self.root, name).is_file() else None
 
-    def claims(self) -> dict[str, Any]:
-        """Claims, relations, evidence freshness, review state and anchor diagnostics."""
+    def _evidence_versions(self, graph) -> dict[str, str]:
+        """Current version of every data and figure reference the claims cite; others stay unknown."""
 
-        from ..arguments import assess_claims, check_arguments, read_sources
         from ..contracts import parse_ref
         from ..data import DataError, DataResolver, load_lock, read_registry
 
-        spec = self.spec()
-        graph = self._graph(spec)
-        if graph is None:
-            return {"state": "unavailable", "message": "the workspace has no argument graph"}
         versions: dict[str, str] = {}
         registry_name, lock_name = self._data_files()
         resolver = None
@@ -373,16 +382,66 @@ class Workbench:
                         versions[text] = figures[ref.id].version
             except (DataError, WorkbenchError, ValueError, OSError):
                 continue  # The assessment reports evidence without a current version as unknown.
-        single = {}
+        return versions
+
+    def claims(self) -> dict[str, Any]:
+        """Claims, relations, evidence freshness, review state and anchor diagnostics."""
+
+        from ..api import read
+        from ..arguments import assess_claims, check_arguments
+
+        spec = self.spec()
+        graph = self._graph(spec)
+        if graph is None:
+            return {"state": "unavailable", "message": "the workspace has no argument graph"}
+        versions = self._evidence_versions(graph)
+        documents = {}
+        unread = []
         for document in spec.documents:
             source = self._source(document)
-            if source is not None and len(source.files()) == 1:
-                single[document.id] = source.files()[0][1]
-        report = check_arguments(graph, documents=read_sources(self.root, single) if single else None,
-                                 evidence_versions=versions, receipts_root=self.root)
+            paths = source.files() if source is not None else ()
+            if len(paths) != 1:
+                unread.append(f"{document.id}: anchors are checked only for a document with one source file")
+                continue
+            loaded = read(confined_path(self.root, paths[0][1], allow_missing=False))
+            # Managed figures have no image file until the document is compiled.
+            errors = [item for item in loaded.diagnostics if item.severity == "error" and item.code != "resource.missing"]
+            if errors:
+                unread.append(f"{document.id}: {errors[0].code}: {errors[0].message}")
+            else:
+                documents[document.id] = loaded.document
+        report = check_arguments(graph, documents=documents or None, evidence_versions=versions, receipts_root=self.root)
         assessed = assess_claims(graph, evidence_versions=versions, receipts_root=self.root)
         return {"state": "available", "graph": graph.to_dict(), "claims": [item.to_dict() for item in assessed.values()],
-                "check": report.to_dict()}
+                "check": report.to_dict(), "incomplete": unread, "versions": versions,
+                "revision": _review_revision(graph, versions)}
+
+    def review_claim(self, claim: str, revision: str, reviewer: str, verdict: str, note: str = "") -> dict[str, Any]:
+        """Record a review of the claim and evidence versions identified by *revision*.
+
+        *reviewer* is the name given by the person at this computer; it is recorded, not authenticated.
+        """
+
+        from ..arguments import record_review, write_graph
+        from ..contracts import Actor
+        from ..pipeline.runner import new_run_id
+
+        with self._write_lock:
+            spec = self.spec()
+            graph = self._graph(spec)
+            if graph is None:
+                raise WorkbenchError("claims.unavailable", "the workspace has no argument graph", status=404)
+            versions = self._evidence_versions(graph)
+            current = _review_revision(graph, versions)
+            if revision != current:
+                raise Conflict("claims.stale", "the claims or their evidence changed after they were opened",
+                               base_digest=revision, current_digest=current)
+            reviewed = record_review(
+                graph, _text(claim, "claim"), actor=Actor("human", _text(reviewer, "reviewer")), verdict=verdict,
+                evidence_versions=versions, root=self.root, relative_path=f"reviews/{new_run_id()}.json", note=note,
+            )
+            write_graph(reviewed, self.root, self._graph_name(spec), overwrite=True)
+        return self.claims()
 
     # -- configs and builds -------------------------------------------
 
@@ -463,7 +522,8 @@ class Workbench:
                 record = stage.to_dict()
                 compiled = (record.get("provenance") or {}).get("compile", {})
                 stages.append({"id": name, "status": record.get("status")})
-                for item in (compiled.get("capabilities") or {}).get("capabilities", []):
+                fidelity = (compiled.get("backend_provenance") or {}).get("html_fidelity") or {}
+                for item in (*(compiled.get("capabilities") or {}).get("capabilities", []), *fidelity.get("capabilities", [])):
                     if item["status"] != "supported":
                         losses.append({"stage": name, **item})
                 losses += [{"stage": name, "name": "limitation", "status": "declared", "reason": str(item)}
@@ -475,7 +535,7 @@ class Workbench:
                 "diagnostics": json.loads(self.clean_json(diagnostics)), "losses": losses,
                 "gate": {"state": "pass" if result.success else "fail",
                          "errors": sum(item.get("severity") == "error" for item in diagnostics),
-                         "audit": plan.scientific.to_dict().get("audit") if plan.scientific is not None else None},
+                         "audit": dict(plan.scientific.audit) if plan.scientific is not None else None},
                 "previous_release_kept": not result.success and before == after and before["state"] == "published",
                 "release": after,
             }
@@ -532,6 +592,10 @@ class Workbench:
             return item
 
         return json.dumps(visit(value), ensure_ascii=False, allow_nan=False, default=str)
+
+
+def _review_revision(graph, versions: Mapping[str, str]) -> str:
+    return digest_json({"graph": graph.to_dict(), "versions": dict(versions)})
 
 
 def _scientific_changes(saved: Mapping[str, Any], edited: Mapping[str, Any]) -> list[str]:

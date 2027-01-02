@@ -68,6 +68,7 @@ _ROUTES: dict[tuple[str, str], tuple[frozenset[str], frozenset[str], _Operation]
         ("GET", "data/inspect", "ref", "", lambda s, w, a: w.inspect_data(**a)),
         ("GET", "audit", "", "", lambda s, w, a: w.audit()),
         ("GET", "claims", "", "", lambda s, w, a: w.claims()),
+        ("POST", "claims/review", "claim revision reviewer verdict", "note", lambda s, w, a: w.review_claim(**a)),
         ("GET", "configs", "", "", lambda s, w, a: w.configs()),
         ("POST", "configs/check", "request", "", lambda s, w, a: w.check_config(**a)),
         ("GET", "builds", "", "", lambda s, w, a: w.builds()),
