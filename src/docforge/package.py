@@ -18,6 +18,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -135,7 +136,7 @@ def _scan(name: str, payload: bytes) -> bool:
                             raise PackageError(f"{name} holds more than {_MAX_TEXT} bytes of XML")
                         if _has_path(archive.read(info).decode("utf-8", errors="replace")):
                             raise PackageError(f"{name} contains a machine path in {info.filename}")
-        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError) as error:
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError) as error:
             raise PackageError(f"{name} is not a readable Office package") from error
     else:
         return False
@@ -205,7 +206,7 @@ def _release_members(read: Mapping[str, bytes]) -> dict[str, Any]:
         path = item.get("path") if isinstance(item, dict) else None
         if not isinstance(path, str) or path not in read:
             raise PackageError(f"the release is missing artifact {path!r}")
-        if item.get("sha256") != listed[path] or item.get("size") != len(read[path]):
+        if item.get("sha256") != listed.get(path) or item.get("size") != len(read[path]):
             raise PackageError(f"artifact {path!r} disagrees with the release manifest")
         declared.add(path)
     if undeclared := sorted(present - declared):
@@ -332,11 +333,13 @@ def create_package(
     lock_path = confined_path(base, lock_name)
     if lock is not None or lock_path.is_file():
         full = _load(lock_path.read_bytes(), "data lock")
+        if not isinstance(full.get("artifacts"), dict):
+            raise PackageError("the data lock has no artifacts mapping")
         allowed = set(granted)
         for name, payload in members.items():
             if name.startswith("inspection/"):
                 allowed.update(ref.id for ref in _data_refs(_load(payload, name)))
-        full["artifacts"] = {id: value for id, value in full.get("artifacts", {}).items() if id in allowed}
+        full["artifacts"] = {id: value for id, value in full["artifacts"].items() if id in allowed}
         if full["artifacts"]:
             members["lock.json"] = _json(full)
     _check_names(members)

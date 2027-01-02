@@ -101,4 +101,4 @@ with TemporaryDirectory() as directory:
 - The CIF reader does not apply symmetry, check a dictionary or read several structures from one file.
 - The heatmap is a raster with a linear scale and no color bar. Labels that do not fit, and characters outside Latin-1, are left out or replaced; the capability report says when.
 - Figure exports in a batch run in threads, so the gain depends on how much of the work is image encoding. Compile jobs run one at a time.
-- Slides use no template. Whether text fits its box is not measured, and the file was not opened in PowerPoint as part of these checks. Images, notes and animation are not written.
+- Slides use no template. Whether text fits its box is not measured, and the file was opened in LibreOffice but not in PowerPoint. Images, notes and animation are not written.

@@ -223,3 +223,40 @@ def test_package_command_round_trip(project: Path, tmp_path: Path, capsys) -> No
     capsys.readouterr()
     assert main(["package", "verify", str(out)]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_random_damage_always_ends_in_a_package_error(project: Path, tmp_path: Path) -> None:
+    """Rewritten digests, as an attacker would do, must not turn damage into a crash."""
+    import random
+
+    out, bad = tmp_path / "a.zip", tmp_path / "bad.zip"
+    create_package(project / "dist", out)
+    members, source = _members(out), random.Random(81)
+    for name in sorted(members):
+        for _ in range(8):
+            payload = bytearray(members[name])
+            for _ in range(3):
+                payload[source.randrange(len(payload))] = source.randrange(256)
+            content = {**members, name: bytes(payload)}
+            if content == members:
+                continue
+            if name.startswith("release/") and name not in {"release/manifest.json", "release/checksums.sha256"}:
+                content = _resign_release(content)
+            bad.write_bytes(_archive(_redeclare(content) if name != MANIFEST else content))
+            try:
+                verify_package(bad)
+            except PackageError:
+                pass
+
+
+def _resign_release(members: dict[str, bytes]) -> dict[str, bytes]:
+    import hashlib
+
+    manifest = json.loads(members["release/manifest.json"])
+    for item in manifest["artifacts"]:
+        payload = members["release/" + item["path"]]
+        item.update(sha256=hashlib.sha256(payload).hexdigest(), size=len(payload))
+    members = {**members, "release/manifest.json": json.dumps(manifest).encode()}
+    lines = [f"{hashlib.sha256(value).hexdigest()}  {name[8:]}\n" for name, value in sorted(members.items())
+             if name.startswith("release/") and name != "release/checksums.sha256"]
+    return {**members, "release/checksums.sha256": "".join(lines).encode()}
