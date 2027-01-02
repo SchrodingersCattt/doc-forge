@@ -7,7 +7,9 @@ with LibreOffice.
 from __future__ import annotations
 
 import json
+import os
 import time
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -329,6 +331,216 @@ def test_libreoffice_measures_short_and_long_captions(tmp_path: Path, columns: i
     assert "caption.line_budget" in _codes(long)
 
 
+def _fake_gate(monkeypatch: pytest.MonkeyPatch, *codes: str) -> None:
+    """Make each render report *codes* for figure caption 1, then nothing."""
+
+    remaining = list(codes)
+
+    def gate(docx: Path, policy: CaptionPolicy, *, engine: str = "auto") -> dict:
+        code = remaining.pop(0) if remaining else None
+        count = len(captions_module._read_docx(docx)[0])
+        record = {"fragments": [{"bbox": [0, 0, 100, 14]}]}
+        return {
+            "status": "failed" if code else "passed", "captions": [record] * count,
+            "findings": [{"status": "failed", "code": code, "message": code, "details": {"caption": 1}}] if code else [],
+        }
+
+    monkeypatch.setattr(captions_module, "caption_gate", gate)
+
+
+def _sized_docx(tmp_path: Path, heights: list[float], caption: str = "Figure 1. Panels.") -> Path:
+    document = Document()
+    for height in heights:
+        document.add_picture(str(_png(tmp_path / "f.png")), width=Inches(3), height=Inches(height))
+    document.add_paragraph(caption, style="Caption")
+    document.save(tmp_path / "sized.docx")
+    return tmp_path / "sized.docx"
+
+
+SCALING = CaptionPolicy(min_figure_scale=0.3)
+
+
+def _heights(path: Path) -> list[int]:
+    return [int(e.get("cy")) for e in Document(path).element.body.iter(qn("wp:extent"))]
+
+
+@pytest.mark.parametrize("codes", [(), ("caption.line_budget",)])
+def test_a_layout_that_does_not_fail_is_never_resized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codes: tuple,
+) -> None:
+    source = _sized_docx(tmp_path, [10])
+    _fake_gate(monkeypatch, *codes)
+    report = apply_caption_layout(source, tmp_path / "out.docx", SCALING)
+    assert _heights(tmp_path / "out.docx") == _heights(source)
+    assert "caption.cannot_fit" not in _codes(report)
+
+
+def test_every_panel_is_scaled_and_a_cover_logo_in_a_content_control_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _sized_docx(tmp_path, [6, 6])
+    document = Document(source)
+    logo = deepcopy(document.paragraphs[0]._p)
+    wrapper = parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent/></w:sdt>')
+    wrapper[0].append(logo)
+    document.element.body.insert(0, wrapper)
+    document.save(source)
+    _fake_gate(monkeypatch, "caption.figure_detached")
+    apply_caption_layout(source, tmp_path / "out.docx", SCALING)
+    old, new = _heights(source), _heights(tmp_path / "out.docx")
+    assert new[0] == old[0] and new[1] < old[1] and new[2] < old[2]
+    pictures = list(Document(tmp_path / "out.docx").element.body.iter(qn("a:ext")))
+    assert [int(e.get("cy")) for e in pictures if e.get("cy")] == new
+
+
+def test_one_emu_difference_and_vml_fallback_are_scaled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _sized_docx(tmp_path, [10])
+    document = Document(source)
+    inner = next(e for e in document.element.body.iter(qn("a:ext")) if e.get("cy"))
+    inner.set("cy", str(int(inner.get("cy")) + 1))
+    run = document.paragraphs[0].runs[0]._r
+    drawing = run.find(qn("w:drawing"))
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    wrapper = parse_xml(
+        f'<mc:AlternateContent xmlns:mc="{mc}" xmlns:v="urn:schemas-microsoft-com:vml" {nsdecls("w")}>'
+        '<mc:Choice Requires="wps"/><mc:Fallback><w:pict><v:shape style="width:216pt;height:720pt"/></w:pict>'
+        "</mc:Fallback></mc:AlternateContent>"
+    )
+    wrapper[0].append(drawing)
+    run.append(wrapper)
+    document.save(source)
+    _fake_gate(monkeypatch, "caption.figure_detached")
+    apply_caption_layout(source, tmp_path / "out.docx", SCALING)
+    body = Document(tmp_path / "out.docx").element.body
+    assert next(int(e.get("cy")) for e in body.iter(qn("a:ext")) if e.get("cy")) < Inches(10)
+    assert "height:720pt" not in next(body.iter("{urn:schemas-microsoft-com:vml}shape")).get("style")
+
+
+def test_hard_linked_output_is_refused(tmp_path: Path) -> None:
+    source = _sized_docx(tmp_path, [1])
+    os.link(source, tmp_path / "link.docx")
+    with pytest.raises(ValueError):
+        apply_caption_layout(source, tmp_path / "link.docx", POLICY)
+
+
+def test_controls_handle_content_control_cells_and_revision_marks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _table_docx(tmp_path)
+    document = Document(source)
+    rows = document.tables[0].rows
+    cell = rows[0]._tr.find(qn("w:tc"))
+    wrapper = parse_xml(f'<w:sdt {nsdecls("w")}><w:sdtContent/></w:sdt>')
+    cell.addprevious(wrapper)
+    wrapper[0].append(cell)
+    rows[1]._tr.get_or_add_trPr().append(parse_xml(f'<w:ins {nsdecls("w")} w:id="1" w:author="a"/>'))
+    document.save(source)
+    _fake_gate(monkeypatch)
+    apply_caption_layout(source, tmp_path / "out.docx", POLICY)
+    rows = Document(tmp_path / "out.docx").element.body.findall(f"{qn('w:tbl')}/{qn('w:tr')}")
+    assert rows[0].find(f"{qn('w:trPr')}/{qn('w:cantSplit')}") is not None
+    assert [child.tag for child in rows[1].find(qn("w:trPr"))] == [qn("w:cantSplit"), qn("w:ins")]
+
+
+def test_continuation_check_needs_exact_cells_of_the_own_table(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        ("cap", "Table 1. Values."), ("table", [["45.5"], ["45"]]), ("p", "Text."), ("table", [["45.5"], ["45"]]),
+    ])
+    pages = [[("text", 90, 700, "Table 1. Values."), ("text", 90, 714, "45.5")],
+             [("text", 90, 90, "45.0"), *[("text", 90, 110 + 14 * n, f"Other text {n}.") for n in range(6)],
+              ("text", 90, 300, "45")]]
+    assert _codes(_check(docx, _placed(tmp_path, pages), "unverified")) == ["caption.table_mapping"]
+
+
+@pytest.mark.parametrize("kind", ["end of paragraph", "style", "before table"])
+def test_intentional_page_breaks_are_not_near_empty(tmp_path: Path, kind: str) -> None:
+    document = Document()
+    first = document.add_paragraph("Opening.")
+    if kind == "style":
+        document.styles["Heading 1"].paragraph_format.page_break_before = True
+        document.add_paragraph("New page.", style="Heading 1")
+    else:
+        first.add_run().add_break(WD_BREAK.PAGE)
+        if kind == "before table":
+            document.add_table(rows=1, cols=1).rows[0].cells[0].text = "New page."
+        else:
+            document.add_paragraph("New page.")
+    document.save(tmp_path / "break.docx")
+    pages = [[("text", 90, 100, "Opening.")], [("text", 90, 100, "New page.")]]
+    report = measure_captions(
+        tmp_path / "break.docx", _placed(tmp_path, pages), CaptionPolicy(near_empty_page_fraction=0.1),
+    )
+    assert "caption.near_empty_page" not in _codes(report), report["findings"]
+
+
+def test_running_header_art_does_not_hide_a_near_empty_page(tmp_path: Path) -> None:
+    document = Document()
+    document.add_paragraph("Opening.")
+    document.sections[0].top_margin = Inches(0.5)
+    document.save(tmp_path / "logo.docx")
+    pages = [[("img", 90, 40), ("text", 90, 400, "Opening.")], [("img", 90, 40), ("text", 90, 300, "Stray.")]]
+    report = measure_captions(
+        tmp_path / "logo.docx", _placed(tmp_path, pages), CaptionPolicy(near_empty_page_fraction=0.1),
+    )
+    assert _codes(report) == ["caption.near_empty_page"]
+
+
+def test_stacked_math_is_unverified_rather_than_miscounted(tmp_path: Path) -> None:
+    docx = _docx(tmp_path, "Figure 1. Ratio ")
+    document = Document(docx)
+    document.paragraphs[-1]._p.append(parse_xml(
+        f'<m:oMath {nsdecls("m")}><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>'
+        "<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"
+    ))
+    document.save(docx)
+    report = measure_captions(docx, _pdf(tmp_path, [["Figure 1. Ratio", "a", "b"]]), POLICY)
+    assert report["status"] == "unverified" and report["captions"][0]["lines"] is None
+
+
+def test_stage_records_the_digest_of_the_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from docforge.pipeline import ArtifactRef
+    from docforge.pipeline.models import sha256_file
+
+    _fake_gate(monkeypatch)
+    _docx(tmp_path, "Figure 1. Short.")
+    gate = captions_module.caption_gate
+
+    def full(*args, **kwargs):
+        return {**gate(*args, **kwargs), "renderer": None, "policy": {}, "page_count": 1}
+
+    monkeypatch.setattr(captions_module, "caption_gate", full)
+
+    def copy(context):
+        context.output_path("raw.docx").write_bytes(context.source_path("paper.docx").read_bytes())
+        return {"artifacts": [ArtifactRef("raw", "raw", "raw.docx")]}
+
+    registry = Registry()
+    registry.register_stage("copy", copy)
+    registry.register_stage("caption-layout", captions_module.run_caption_layout)
+    result = PipelineRunner(registry).run({"schema": "docforge.pipeline.v1", "stages": [
+        {"id": "copy", "kind": "copy", "produces": ["raw"]},
+        {"id": "layout", "kind": "caption-layout", "depends_on": ["copy"], "consumes": ["raw"], "produces": ["paper"],
+         "parameters": {"output": "paper.docx", "artifact_id": "paper", "caption_policy": {}}},
+    ]}, tmp_path, output_dir=tmp_path / "dist")
+    assert result.success, result.diagnostics
+    measured = next(item for item in result.diagnostics if item.code == "caption.measured")
+    assert measured.details["artifact_sha256"] == sha256_file(tmp_path / "dist" / "paper.docx")
+
+
+def test_identical_headers_below_captioned_tables_use_the_own_table(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        ("table", [["Sample", "Area"], ["s1", "10"]]), ("cap", "Table 1. First."), ("p", "Text."),
+        ("table", [["Sample", "Area"], ["s2", "20"]]), ("cap", "Table 2. Second."),
+    ])
+    pages = [[*_cells(90, "Sample", "Area"), *_cells(110, "s1", "10"), ("text", 90, 130, "Table 1. First."),
+              ("text", 90, 150, "Text.")],
+             [*_cells(90, "Sample", "Area"), *_cells(110, "s2", "20"), ("text", 90, 130, "Table 2. Second.")]]
+    report = _check(docx, _placed(tmp_path, pages))
+    assert [item["table_rows_attached"] for item in report["captions"]] == [True, True]
+
+
 LIBREOFFICE = pytest.mark.skipif(_soffice() is None, reason="LibreOffice (soffice) is unavailable")
 
 
@@ -582,3 +794,19 @@ def test_many_captions_are_measured_quickly(tmp_path: Path) -> None:
     start = time.monotonic()
     _check(docx, pdf)
     assert time.monotonic() - start < 20
+
+
+@LIBREOFFICE
+def test_libreoffice_pairs_captions_below_tables_with_identical_headers(tmp_path: Path) -> None:
+    document = Document()
+    for number in (1, 2):
+        table = document.add_table(rows=3, cols=2)
+        for row, cells in zip(table.rows, (("Sample", "Area"), (f"s{number}a", "10"), (f"s{number}b", "20"))):
+            row.cells[0].text, row.cells[1].text = cells
+        document.add_paragraph(f"Table {number}. Values of set {number}.", style="Caption")
+        if number == 1:
+            document.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+    document.save(tmp_path / "below.docx")
+    report = _render(tmp_path / "below.docx")
+    assert report["status"] == "passed", report
+    assert [item["pages"] for item in report["captions"]] == [[1], [2]]

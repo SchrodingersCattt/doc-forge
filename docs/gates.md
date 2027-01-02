@@ -290,7 +290,8 @@ group (panels) must be on the caption's page.
 A caption maps to the PDF only when exactly one run of rendered lines spells
 its text (spacing and hyphens are ignored). A figure maps to a PDF image by
 displayed size and reading order. A table row maps when each of its cells is
-spelled exactly.
+spelled exactly. A caption with stacked math (fractions, matrices, n-ary
+operators) is `unverified`, because its lines cannot be counted reliably.
 
 Any other paragraph that looks like a caption (a caption style, or a label such
 as `Fig 3` or `图2`), including one inside a table or content control, is
@@ -335,7 +336,8 @@ keep-with-next between a figure and its caption and between a table caption and
 its first rows, unsplittable first two rows, and the last two rows kept
 together. Long tables still break between other rows. When figure and caption
 are taller than the text area, the figure is scaled down, never below
-`min_figure_scale`. Text and fonts are not changed, and a line budget overflow
+`min_figure_scale`. Only a figure that the first render shows as detached from,
+or splitting, its caption is resized. Text and fonts are not changed, and a line budget overflow
 is left for the author. The input file is not modified.
 
 In a pipeline, the stage kind `caption-layout` does the same. It consumes one
