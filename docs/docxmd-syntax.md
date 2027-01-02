@@ -78,6 +78,9 @@ tables, equations, fields, drawings, and section XML, and writes a native
 redline plus `roundtrip.manifest.json`. A stale map or opaque edit fails before
 the patched or redline DOCX is published.
 
+Template and standalone builds can also take captions from a JSON sidecar,
+resolved to plain Markdown first; see [captions.md](captions.md).
+
 ## Bundle layout
 
 ```text

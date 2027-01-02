@@ -39,6 +39,7 @@ Details are in `docforge <command> --help`.
 - `aigc` — images from Markdown prompt files
 - `sourcepack` — a TeX source ZIP from an allowlist
 - `slides` — write an editable PPTX from a JSON list of titles and bullets; see [docs/slides.md](docs/slides.md)
+- `captions` — resolve optional structured figure and table captions into plain Markdown; see [docs/captions.md](docs/captions.md)
 - `check` — check a DOCX
 - `gate abbr`, `gate references`, `gate style` — source checks from a JSON config
 - `gate evidence` — report numbers and DOIs that are absent from a supplied source pack. It checks that values occur in the sources, not that claims are true. `--repair -o FILE` also writes a copy with a placeholder. See [docs/gates.md](docs/gates.md)

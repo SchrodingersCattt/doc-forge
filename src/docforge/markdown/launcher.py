@@ -503,6 +503,10 @@ def parse_markdown(
         if paragraph_lines:
             joined = " ".join(line.strip() for line in paragraph_lines if line.strip()).strip()
             if joined:
+                if re.match(r"\{\{caption:[^{}]*\}\}", joined):
+                    raise ValueError(
+                        f"Unresolved structured caption {joined!r} in {path}; run 'docforge captions' first"
+                    )
                 ensure_layout_consumed()
                 blocks.append(Block("paragraph", joined))
                 note_window_open = False
