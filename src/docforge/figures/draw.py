@@ -139,6 +139,13 @@ def svg_tree(figure: ResolvedFigure, *, interactive: bool) -> etree._Element:
             data = base64.b64encode(panel.raster).decode("ascii")
             _svg(group, "image", x=image.x, y=image.y, width=image.width, height=image.height,
                  href=f"data:image/png;base64,{data}", preserveAspectRatio="xMidYMid meet")
+            for item in panel.marks if interactive else ():
+                left, top, across, down = item.box
+                # Transparent hit area over the record's own pixels.
+                target = _svg(group, "rect", x=image.x + left * image.width, y=image.y + top * image.height,
+                              width=across * image.width, height=down * image.height, fill="#ffffff", fill_opacity=0)
+                target.attrib.update(handle_attrs(figure.mark_ref(panel.spec.id, item), css_class=CLASS_PANEL, state="current"))
+                target.set("aria-label", "Data cell")
             continue
         plot = axis_bounds(area)
         bottom = plot.y + plot.height
@@ -174,20 +181,22 @@ def html_fragment(figure: ResolvedFigure) -> str:
     root = etree.Element(f"{{{XHTML_NS}}}div", nsmap={None: XHTML_NS})
     root.append(svg_tree(figure, interactive=True))
     for panel in figure.panels:
-        if not panel.points:
+        records = [(point.ref, [value for _, value in point.fields]) for point in panel.points]
+        records += [(figure.mark_ref(panel.spec.id, mark), list(mark.fields.values())) for mark in panel.marks]
+        if not records:
             continue
         table = etree.SubElement(root, f"{{{XHTML_NS}}}table")
         caption = etree.SubElement(table, f"{{{XHTML_NS}}}caption")
         caption.text = f"Plotted data for {panel.spec.title or panel.spec.id}"
         head = etree.SubElement(table, f"{{{XHTML_NS}}}thead")
         header = etree.SubElement(head, f"{{{XHTML_NS}}}tr")
-        for column in panel.table_fields:
+        for column in panel.table_fields or tuple(panel.marks[0].fields):
             cell = etree.SubElement(header, f"{{{XHTML_NS}}}th", scope="col")
             cell.text = _axis_label(panel, column)
         body = etree.SubElement(table, f"{{{XHTML_NS}}}tbody")
-        for point in panel.points:
-            row = etree.SubElement(body, f"{{{XHTML_NS}}}tr", attrib=handle_attrs(point.ref, state="current"))
-            for _, value in point.fields:
+        for ref, values in records:
+            row = etree.SubElement(body, f"{{{XHTML_NS}}}tr", attrib=handle_attrs(ref, state="current"))
+            for value in values:
                 cell = etree.SubElement(row, f"{{{XHTML_NS}}}td")
                 cell.text = value
     return etree.tostring(root, encoding="unicode")

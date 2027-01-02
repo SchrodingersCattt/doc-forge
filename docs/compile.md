@@ -91,6 +91,7 @@ with no backend is a planning error naming the target and the format.
 | `tex-docx` | latex | docx | `TexDocxConfig` |
 | `scientific-html` | markdown, latex | html | `HtmlConfig`, with `policy.scientific` |
 | `scientific-pdf` | markdown, latex | pdf | `PdfConfig`, with `policy.scientific` and a native PDF renderer |
+| `scientific-pptx` | markdown, latex | pptx | `PptxConfig`, with `policy.scientific`; see [interoperability.md](interoperability.md#slides-as-a-compile-target) |
 
 The option names are the `dest` names of the `docforge md2docx` /
 `docforge tex2docx` arguments (`--font` is `font_family`, `--style` is

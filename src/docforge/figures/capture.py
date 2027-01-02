@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from contextlib import ExitStack
@@ -9,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..contracts import Actor, Binding, CapabilityReport, Receipt, ResourceRef, digest_bytes, digest_json, read_receipt, write_receipt
+from ..contracts import Actor, Binding, CapabilityReport, Receipt, ResourceRef, canonical_json, digest_bytes, digest_json, read_receipt, write_receipt
+from ..html.metadata import absolute_path_problems
 from ..pipeline.models import confined_path
 from ..publish import publish_files, staged_output
 from .model import FigureSpec, PanelSpec, json_value
@@ -27,6 +29,8 @@ class SavedCapture:
     payload: bytes
     provider_version: str
     capabilities: CapabilityReport
+    marks: tuple[Mapping[str, Any], ...] = ()
+    interactive: Mapping[str, Any] | None = None
 
 
 def capture_files(figure_id: str, panel: PanelSpec) -> tuple[str, str]:
@@ -46,6 +50,20 @@ def _inputs(spec: FigureSpec, panel: PanelSpec, digests: Mapping[str, str]) -> t
         Binding("scene-input", str(ResourceRef("figure", spec.id, part=f"{panel.id}/{name}", version=digest)), digest)
         for name, digest in sorted(digests.items())
     )
+
+
+def _without_selectors(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _without_selectors(item) for key, item in value.items() if key != "selector"}
+    return [_without_selectors(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
+def _interactive_text(panel_id: str, interactive: Mapping[str, Any]) -> str:
+    """Store the view as JSON text: a JSON Pointer selector looks like an absolute path to the receipt check."""
+
+    if absolute_path_problems(_without_selectors(interactive)):
+        raise ValueError(f"panel {panel_id}: the interactive view contains a machine path")
+    return canonical_json(json_value(interactive))
 
 
 def save_captures(figure: ResolvedFigure, workspace: str | os.PathLike[str], *, overwrite: bool = False) -> tuple[Path, ...]:
@@ -73,6 +91,9 @@ def save_captures(figure: ResolvedFigure, workspace: str | os.PathLike[str], *, 
             parameters={
                 "state": _state(figure.spec, panel.spec, provider_size(figure.spec, panel.spec.id)),
                 "provider_version": versions[panel.spec.id], "capabilities": panel.provider_report.to_dict(),
+                **({"marks": [{"key": dict(mark.key), "fields": dict(mark.fields), "box": list(mark.box)} for mark in panel.marks]}
+                   if panel.marks else {}),
+                **({"interactive": _interactive_text(panel.spec.id, panel.interactive)} if panel.interactive is not None else {}),
             },
         )
         image.parent.mkdir(parents=True, exist_ok=True)
@@ -103,4 +124,5 @@ def load_capture(
         raise ValueError(f"panel {panel.id}: the saved scene capture does not match its receipt")
     if receipt.inputs != _inputs(spec, panel, digests) or parameters.get("state") != _state(spec, panel, size_px):
         raise ValueError(f"panel {panel.id}: the saved scene capture is stale; render the scene and save it again")
-    return SavedCapture(payload, str(parameters["provider_version"]), CapabilityReport.from_dict(parameters["capabilities"]))
+    return SavedCapture(payload, str(parameters["provider_version"]), CapabilityReport.from_dict(parameters["capabilities"]),
+                        tuple(json_value(parameters.get("marks", ()))), json.loads(parameters["interactive"]) if "interactive" in parameters else None)

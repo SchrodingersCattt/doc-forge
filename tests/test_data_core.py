@@ -290,3 +290,15 @@ def test_yaml_registry_is_accepted_when_pyyaml_is_present(tmp_path: Path) -> Non
     assert read_registry(tmp_path, "registry.yaml") == registry
     (tmp_path / "dup.yml").write_text("schema: docforge.data.v1\nartifacts: []\nartifacts: []\n", encoding="utf-8")
     assert _code(read_registry, tmp_path, "dup.yml") == "data.registry_invalid"
+
+
+def test_keyed_lookup_agrees_with_a_scan_for_complete_and_partial_keys() -> None:
+    table = Table(("a", "v", "b"), ("a", "b"), tuple((str(i % 7), i, str(i)) for i in range(50)))
+    for row in table.rows:
+        for selector in (f"row[a={row[0]},b={row[2]}]/v", f"row[b={row[2]},a={row[0]}]/v", f"row[b={row[2]}]/v"):
+            assert select_table(table, parse_table_selector(selector), label="t").rows == (row,)
+        assert table.find({"b": row[2], "a": row[0]}) == row
+    assert _code(select_table, table, parse_table_selector("row[a=1,b=2]"), label="t") == "data.selector_no_match"
+    assert _code(select_table, table, parse_table_selector("row[a=1]"), label="t") == "data.selector_ambiguous"
+    with pytest.raises(ValueError, match="every key column"):
+        table.find({"a": "1"})

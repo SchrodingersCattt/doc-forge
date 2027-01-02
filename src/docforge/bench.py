@@ -20,7 +20,9 @@ from pathlib import Path
 
 
 KINDS = ("small", "medium", "complex")
-OPS = ("md-docx", "exact-reuse", "restyle")
+OPS = ("md-docx", "exact-reuse", "restyle", "data-resolve")
+# Records in the keyed table that ``data-resolve`` reads 200 cells from.
+DATA_ROWS = {"small": 200, "medium": 2_000, "complex": 20_000}
 
 
 def _peak_rss_kb() -> int:
@@ -101,6 +103,8 @@ def run_case(op: str, kind: str, root: Path) -> dict[str, object]:
         raise ValueError(f"unknown bench case: {op} {kind}")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    if op == "data-resolve":
+        return _resolve_case(kind, root)
     source = root / f"{kind}.md"
     source.write_text(markdown_for(kind, root), encoding="utf-8")
     out = root / f"{kind}.docx"
@@ -132,13 +136,33 @@ def run_case(op: str, kind: str, root: Path) -> dict[str, object]:
     }
 
 
-def measure(*, iterations: int = 3) -> list[dict[str, object]]:
+def _resolve_case(kind: str, root: Path) -> dict[str, object]:
+    """Time 200 pinned cell references into one table. Writing and locking the table is not included."""
+
+    from .data import DataArtifact, DataRegistry, DataResolver, candidate_lock
+
+    rows = DATA_ROWS[kind]
+    payload = root / "points.csv"
+    payload.write_text("case,x\n" + "".join(f"c{index},{index}\n" for index in range(rows)), encoding="utf-8")
+    registry = DataRegistry((DataArtifact("points", "points.csv", "table", key=("case",)),))
+    lock = candidate_lock(root, registry)
+    start = time.perf_counter()
+    resolver = DataResolver(root, registry, lock)
+    for index in range(0, rows, rows // 200):
+        if resolver.resolve(f"data:points#row[case=c{index}]/x").value.value != index:
+            raise RuntimeError("the bench resolved the wrong record")
+    seconds = time.perf_counter() - start
+    return {"op": "data-resolve", "kind": kind, "seconds": seconds, "rss_kb": _peak_rss_kb(),
+            "bytes": payload.stat().st_size}
+
+
+def measure(*, iterations: int = 3, ops: tuple[str, ...] = OPS) -> list[dict[str, object]]:
     """Run every case in a fresh interpreter and return one row per iteration."""
 
     rows: list[dict[str, object]] = []
     for iteration in range(iterations):
         for kind in KINDS:
-            for op in OPS:
+            for op in ops:
                 with tempfile.TemporaryDirectory(prefix="docforge-bench-") as directory:
                     completed = subprocess.run(
                         [sys.executable, "-m", "docforge.bench", "--worker", op, kind, directory],
@@ -174,6 +198,7 @@ def median_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Time fixed docforge conversion fixtures")
     parser.add_argument("--iterations", type=int, default=3)
+    parser.add_argument("--op", action="append", choices=OPS, help="Time only this operation (repeatable)")
     parser.add_argument("--worker", nargs=3, metavar=("OP", "KIND", "ROOT"))
     return parser
 
@@ -186,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.iterations < 1:
         raise SystemExit("iterations must be positive")
-    rows = measure(iterations=args.iterations)
+    rows = measure(iterations=args.iterations, ops=tuple(args.op or OPS))
     print(json.dumps({"rows": rows, "median": median_rows(rows)}, indent=2))
     return 0
 

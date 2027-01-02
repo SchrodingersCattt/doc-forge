@@ -15,6 +15,7 @@ from ..contracts import Capability, CapabilityReport
 from ..latex_syntax import CITATION_COMMANDS, split_citation_keys
 from ..pipeline.models import ArtifactRef
 from ..semantic import BlockNode, InlineNode, SemanticDocument
+from .presentation import PptxConfig, build_pptx, check_config
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,9 @@ WORKSPACE_BACKENDS = (
             limitations=("continuous screen layout with offline inspection",)),
     Backend("scientific-pdf", ("markdown", "latex"), "pdf", PdfConfig, build_pdf,
             limitations=("the selected native render engine determines pagination",)),
+    Backend("scientific-pptx", ("markdown", "latex"), "pptx", PptxConfig, build_pptx, check=check_config,
+            limitations=("slides are not rendered: whether text fits its box is not measured",
+                         "no template, notes, animation or inspection handles")),
 )
 
 

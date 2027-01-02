@@ -89,6 +89,10 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
         elif panel.provider_report is not None:
             entry["provider"] = panel.spec.provider
             entry["capabilities"] = panel.provider_report.to_dict()
+            for mark in panel.marks:
+                resources[str(figure.mark_ref(panel.spec.id, mark))] = {
+                    "state": "current", "version": figure.version, "record": dict(mark.fields), "upstream": [panel_ref],
+                }
     inspection = {"snapshot": figure.version, "resources": resources}
     build_metadata(inspection, resource=str(figure.ref))  # Apply the same privacy and handle rules to standalone fragments.
     return FigureInspection(html_fragment(figure), inspection)
@@ -108,9 +112,10 @@ def _vector_pdf(figure: ResolvedFigure) -> bytes | None:
 
 def _capabilities(figure: ResolvedFigure, format: str, *, vector_pdf: bool = False) -> CapabilityReport:
     interactive = format == "html"
-    native = any(panel.points for panel in figure.panels)
+    selectable = [bool(panel.points or panel.marks) for panel in figure.panels]
+    native = any(selectable)
     raster = any(panel.raster for panel in figure.panels)
-    selection = "degraded" if interactive and native and raster else "supported" if interactive and native else "unsupported"
+    selection = "supported" if interactive and all(selectable) else "degraded" if interactive and native else "unsupported"
     raster_only = any(panel.raster and not (panel.vector and format != "html") for panel in figure.panels)
     drawn = format in {"svg", "html"} or vector_pdf
     vector = "degraded" if drawn and raster_only else "supported" if drawn else "unavailable" if format == "pdf" else "unsupported"

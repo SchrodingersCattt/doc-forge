@@ -17,7 +17,7 @@ from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import expand_confined_tex, implicit_files, materialized_inputs, tex_graphic_paths
 from ..contracts import Digest, InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
-from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
+from ..data import KEYED_FORMATS, DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
@@ -240,6 +240,9 @@ def _figure(
         raise ValueError(f"declared figure {id!r} resolves to {ref.id!r}")
     usage = tuple(record.to_dict() for record in resolved.usage.records)
     datasets = tuple(panel.dataset for panel in spec.panels if panel.dataset)
+    # Provider marks carry record values, so they need the same explicit grant
+    # as a plotted dataset: ``figure:<id>/<panel>`` in public_evidence.
+    datasets += tuple(str(resolved.panel_ref(panel.spec.id).unpinned()) for panel in resolved.panels if panel.marks)
     view = inspect_figure(resolved)
     rendered = render_figure(resolved, format="png")
     payload = rendered.payload
@@ -559,7 +562,7 @@ def _arguments(
                 inputs.data(ref.id)
                 try:
                     artifact = inputs.registry.get(ref.id)
-                    datum = resolver.resolve_table(ref) if artifact.format == "table" and not ref.selector else resolver.resolve(ref)
+                    datum = resolver.resolve_table(ref) if artifact.format in KEYED_FORMATS and not ref.selector else resolver.resolve(ref)
                 except DataError:
                     continue
                 versions[evidence.ref] = datum.version
