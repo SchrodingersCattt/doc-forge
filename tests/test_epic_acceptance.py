@@ -24,7 +24,7 @@ from docforge.contracts import Actor, Capability, CapabilityReport, digest_bytes
 from docforge.data import DataArtifact, DataRegistry, candidate_lock, write_lock, write_registry
 from docforge.docxmd.verify import _soffice
 from docforge.figures import FigureProvider, FigureSpec, PanelSpec, ProviderRender, capture_files, load_figure, render_figure
-from docforge.figures import resolve_figure, save_captures, write_figure
+from docforge.figures import pack_figure, resolve_figure, save_captures, write_figure
 from docforge.html import check_html_contract, render_document
 from docforge.obligations import record_exception, run_checks
 from docforge.workspace import load_workspace_audit, preview
@@ -223,19 +223,18 @@ def test_render_only_needs_the_plot_table_and_no_raw_files_or_analysis_code(tmp_
     _benchmark(root)
     complete = resolve_figure(load_figure(root / "figures" / "response.json"), workspace=root)
 
-    # Hand over an archive of the accepted plot table, as an import that names its absent upstream version.
     archive = tmp_path / "archive"
-    (archive / "figures").mkdir(parents=True)
-    for name in ("results.csv", "figures/response.json"):
-        shutil.copy(root / name, archive / name)
-    write_registry(archive, DataRegistry((DataArtifact("results", "results.csv", "table", key=("sample",), units={"value": "s"}),)))
-    write_lock(archive, candidate_lock(archive, DataRegistry((
-        DataArtifact("results", "results.csv", "table", key=("sample",), units={"value": "s"}),
-    ))))
+    assert main(["figure", "pack", "response", "--workspace", str(root), "-o", str(archive)]) == 0
+    assert main(["figure", "pack", "response", "--workspace", str(root), "-o", str(archive)]) == 2
+    shutil.rmtree(root)
+    names = {path.name for path in archive.rglob("*") if path.is_file()}
+    assert "results.csv" in names and not names & {"replicates.csv", "reduce_replicates.py", "summary.json"}
     done = _fresh_export(archive, "response", "response.png")
     assert done.returncode == 0, done.stderr
     assert (archive / "response.png").read_bytes() == render_figure(complete).payload
-    assert not list(archive.rglob("replicates.csv")) and not list(archive.rglob("*.py"))
+    receipt = json.loads((archive / "receipts" / "results.import.json").read_text(encoding="utf-8"))
+    assert receipt["evidence"] == "imported"
+    assert receipt["inputs"][0]["digest"] == complete.panels[0].points[0].ref.version
 
     (archive / "results.csv").write_bytes((archive / "results.csv").read_bytes().replace(b"12.601", b"12.602"))
     changed = _fresh_export(archive, "response", "changed.png")
@@ -311,6 +310,10 @@ def test_saved_scene_exports_in_a_fresh_process_and_refuses_stale_or_altered_sta
     missing = _fresh_export(root, "response", "early.png")
     assert missing.returncode == 2 and "saved capture" in missing.stderr
     live = resolve_figure(spec, workspace=root, providers=_scene_provider([]))
+    pack_figure(spec, workspace=root, output=tmp_path / "pack", providers=_scene_provider([]))
+    packed = _fresh_export(tmp_path / "pack", "response", "packed.png")
+    assert packed.returncode == 0, packed.stderr
+    assert (tmp_path / "pack" / "packed.png").read_bytes() == render_figure(live).payload
     image, = save_captures(live, root)
     with pytest.raises(FileExistsError):
         save_captures(live, root)
