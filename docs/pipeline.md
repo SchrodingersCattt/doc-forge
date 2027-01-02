@@ -69,3 +69,9 @@ and release checks. For locked data, saved figures, arguments and coverage
 policy, add `policy.scientific` as described in the
 [scientific workspace guide](workspace.md). The same runner publishes the
 resulting artifacts and manifest.
+
+## Caption layout gate
+
+The kind `caption-policy` checks an opt-in caption line budget, page splits and
+figure or table adjacency on the rendered DOCX, and can block publication. See
+[`gate captions`](gates.md#gate-captions).
