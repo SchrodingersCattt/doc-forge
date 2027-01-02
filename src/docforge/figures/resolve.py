@@ -248,7 +248,7 @@ def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple
         if name == "style" and not _SVG_LINE_STYLE.fullmatch("".join(node.itertext())):
             raise ValueError(f"panel {panel_id}: the SVG renderer cannot apply this style sheet; use presentation attributes")
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError as error:
         raise ValueError(f"panel {panel_id}: an SVG asset needs the optional PyMuPDF renderer (docforge[pdf])") from error
     try:

@@ -190,7 +190,7 @@ def build_pdf(context: BuildContext) -> BackendResult:
     if rendered != context.output:
         raise ValueError("the PDF renderer wrote a file other than the planned output")
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError as exc:
         raise ValueError("scientific PDF readback needs the docforge[pdf] extra") from exc
     with fitz.open(rendered) as document:

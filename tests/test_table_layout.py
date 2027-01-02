@@ -422,7 +422,7 @@ def test_page_span_table_repeats_its_header_across_pages(tmp_path: Path) -> None
 
     if _soffice() is None:
         pytest.skip("LibreOffice is unavailable. This skip is not a rendered-page pass.")
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     report = layout_gate(output, tmp_path / "render", "libreoffice")
     assert report["status"] == "passed"
     assert report["page_count"] is not None and report["page_count"] >= 2
@@ -438,7 +438,7 @@ def test_rendered_page_span_is_wider_than_the_column(tmp_path: Path) -> None:
 
     if _soffice() is None:
         pytest.skip("LibreOffice is unavailable. This skip is not a rendered-page pass.")
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     text = (
         "Body before.\n\n{marker}"
         "Table: Measurements.\n\n"

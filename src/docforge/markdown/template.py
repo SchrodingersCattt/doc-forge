@@ -2237,7 +2237,7 @@ def _rasterize_figure(path: Path):
     if path.suffix.lower() != ".pdf":
         return Image.open(path)
     try:
-        import fitz  # type: ignore[import-not-found]
+        import pymupdf as fitz  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ValueError("PDF figures require the optional PyMuPDF dependency") from exc
     document = fitz.open(path)
