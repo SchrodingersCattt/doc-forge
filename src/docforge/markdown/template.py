@@ -761,8 +761,6 @@ def _override_run_size(element, points: float) -> None:
 
 def _remove_run_emphasis(element, *, preserve_math: bool = False) -> None:
     for properties in element.iter(qn("w:rPr")):
-        if preserve_math and properties.find(qn("w:vertAlign")) is not None:
-            continue
         tags = ("b", "bCs") if preserve_math else ("b", "bCs", "i", "iCs")
         for tag in tags:
             for node in list(properties.findall(qn("w:" + tag))):

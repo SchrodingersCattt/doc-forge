@@ -231,7 +231,10 @@ not hand off citations: the TeX converter numbers citations within one
 render, and `si` is rendered against `main` through `TexDocxConfig.target`.
 Scientific HTML writes `<target>.citations` only when that target has no
 DOCX citation producer in the same request. When both formats are requested,
-DOCX remains the producer and HTML consumes that map. A target cannot inherit
+DOCX remains the producer and HTML consumes that map. The HTML
+then lists the same references as the DOCX, from `scientific-html.bibliography`
+when it is set and otherwise from the bibliography of the DOCX build. Set
+`scientific-html.metadata` to show the title and byline in HTML. A target cannot inherit
 that map from a dependency that writes it in a different output format. The
 planner rejects both an explicit `citations_from` and an inferred dependency
 in that case, instead of numbering the target on its own. Request the same
