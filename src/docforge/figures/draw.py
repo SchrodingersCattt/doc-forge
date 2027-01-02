@@ -92,6 +92,24 @@ def _svg_text(parent: etree._Element, text: str, x: float, y: float, *, size: fl
     node.text = text
 
 
+def _nest_asset(group: etree._Element, panel: ResolvedPanel, image: Box) -> None:
+    """Draw a vector asset inside its box. A clipped group renders more widely than a nested svg element."""
+
+    asset = etree.fromstring(panel.vector, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    left, top, width, height = (float(value) for value in asset.get("viewBox", "").replace(",", " ").split())
+    scale = min(image.width / width, image.height / height)
+    x = image.x + (image.width - width * scale) / 2
+    y = image.y + (image.height - height * scale) / 2
+    clip = _svg(group, "clipPath", id=f"{panel.spec.id}--clip")
+    _svg(clip, "rect", x=x, y=y, width=width * scale, height=height * scale)
+    outer = _svg(group, "g", clip_path=f"url(#{panel.spec.id}--clip)")
+    inner = _svg(outer, "g", transform=f"translate({_shown(x - left * scale)} {_shown(y - top * scale)}) scale({_shown(scale)})")
+    for name, value in asset.attrib.items():
+        if name not in {"x", "y", "width", "height", "viewBox", "preserveAspectRatio", "version", "id"}:
+            inner.set(name, value)
+    inner.extend(list(asset))
+
+
 def svg_tree(figure: ResolvedFigure, *, interactive: bool) -> etree._Element:
     """Compose the common panel layout as vector geometry with optional inspection handles."""
 
@@ -115,11 +133,12 @@ def svg_tree(figure: ResolvedFigure, *, interactive: bool) -> etree._Element:
         area = body(bounds, panel.spec.title)
         if panel.raster:
             image = _image_box(panel, area)
-            vector = bool(panel.vector) and not interactive
-            data = base64.b64encode(panel.vector if vector else panel.raster).decode("ascii")
-            media = "image/svg+xml" if vector else "image/png"
+            if panel.vector and not interactive:
+                _nest_asset(group, panel, image)
+                continue
+            data = base64.b64encode(panel.raster).decode("ascii")
             _svg(group, "image", x=image.x, y=image.y, width=image.width, height=image.height,
-                 href=f"data:{media};base64,{data}", preserveAspectRatio="xMidYMid meet")
+                 href=f"data:image/png;base64,{data}", preserveAspectRatio="xMidYMid meet")
             continue
         plot = axis_bounds(area)
         bottom = plot.y + plot.height

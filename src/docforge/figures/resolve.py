@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping
@@ -202,8 +203,13 @@ def _encode_series(spec: FigureSpec, panels: list[ResolvedPanel]) -> tuple[list[
 _SVG_REFERENCE = re.compile(r"url\(\s*['\"]?(?!#)|@import", re.IGNORECASE)
 
 
-def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple[bytes, tuple[int, int]]:
-    """Check that an external SVG is self-contained and inert, then draw it for raster outputs."""
+def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple[bytes, tuple[int, int], bytes]:
+    """Check that an external SVG is self-contained and inert, then draw it for raster outputs.
+
+    The third value is the asset prepared for nesting in a composed SVG. It is
+    empty when a style sheet would also restyle the other panels; such an
+    asset is embedded as its raster and the vector loss is reported.
+    """
 
     try:
         root = etree.fromstring(payload, parser=etree.XMLParser(resolve_entities=False, no_network=True))
@@ -239,10 +245,42 @@ def _asset_svg(payload: bytes, panel_id: str, size_px: tuple[int, int]) -> tuple
             if not page.rect.width or not page.rect.height:
                 raise ValueError(f"panel {panel_id}: the SVG asset has no size")
             scale = min(size_px[0] / page.rect.width, size_px[1] / page.rect.height)
+            size = page.rect.width, page.rect.height
             drawn = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=True).tobytes("png")
     except RuntimeError as error:
         raise ValueError(f"panel {panel_id}: the SVG asset could not be drawn") from error
-    return _asset_png(drawn, panel_id)
+    styled = any(isinstance(node.tag, str) and etree.QName(node).localname.lower() == "style" for node in root.iter())
+    return (*_asset_png(drawn, panel_id), b"" if styled else _nestable_svg(root, panel_id, size))
+
+
+def _nestable_svg(root: etree._Element, panel_id: str, size: tuple[float, float]) -> bytes:
+    """Scope the asset's ids to its panel and give it a view box."""
+
+    names = {node.get("id") for node in root.iter() if isinstance(node.tag, str) and node.get("id")}
+
+    def local(match: re.Match[str]) -> str:
+        return match.group(1) + (f"{panel_id}--{match.group(2)}" if match.group(2) in names else match.group(2))
+
+    for node in root.iter():
+        if not isinstance(node.tag, str):
+            continue
+        for key, value in node.attrib.items():
+            if key == "id":
+                node.set(key, f"{panel_id}--{value}")
+            elif etree.QName(key).localname == "href":
+                node.set(key, re.sub(r"^(\s*#)(.+)$", local, value))
+            elif "url(" in value:
+                node.set(key, re.sub(r"(url\(\s*['\"]?#)([^'\")\s]+)", local, value))
+    view = root.get("viewBox") or f"0 0 {size[0]:.8g} {size[1]:.8g}"
+    try:
+        numbers = [float(value) for value in view.replace(",", " ").split()]
+    except ValueError:
+        numbers = []
+    if len(numbers) != 4 or not all(map(math.isfinite, numbers)) or min(numbers[2:]) <= 0:
+        raise ValueError(f"panel {panel_id}: the SVG asset has an invalid view box")
+    root.set("viewBox", view)
+    etree.strip_tags(root, etree.Comment)
+    return etree.tostring(root, encoding="utf-8")
 
 
 def _pixels(spec: FigureSpec) -> tuple[int, int]:
@@ -325,10 +363,10 @@ def resolve_figure(
             source = ResourceRef("figure", spec.id, part=f"{panel.id}/asset", version=digest)
             pins.append(InputPin("panel-asset", panel.id, digest))
             bindings.append(Binding("panel-asset", str(source), digest))
-            vector = original if PurePosixPath(panel.path).suffix.lower() == ".svg" else b""
-            if vector:
+            vector = b""
+            if PurePosixPath(panel.path).suffix.lower() == ".svg":
                 box = body(boxes[panel.id], panel.title)
-                raster, raster_size = _asset_svg(
+                raster, raster_size, vector = _asset_svg(
                     original, panel.id, (max(1, round(box.width * dots)), max(1, round(box.height * dots))),
                 )
             else:
