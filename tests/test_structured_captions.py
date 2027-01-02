@@ -223,3 +223,23 @@ def test_bundle_build_reads_sidecar_and_records_it(tmp_path):
     (bundle / "bundle.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="escapes"):
         build_docx(bundle, "main", tmp_path / "other.docx")
+
+
+def test_delivery_profile_resolves_captions_and_companion(tmp_path):
+    from docforge.markdown import deliver
+
+    md, _ = _write(tmp_path, "See {{ref:fig-si}}.\n\n![x](p.png)\n\n{{caption:fig-a}}\n",
+                   [_figure(panels=[]), _figure(id="fig-si", panels=[])])
+    (tmp_path / "si.md").write_text("![x](p.png)\n\n{{caption:fig-si}}\n", encoding="utf-8")
+    (tmp_path / "meta.md").write_text("# TITLE\n\nA title\n", encoding="utf-8")
+    _template_file(tmp_path / "t.docx")
+    shared = {"template": "t.docx", "captions": "captions.json", "metadata": "meta.md",
+              "options": {"title": "A title"}}
+    profile = {"delivery_dir": "delivery", "shared": shared,
+               "article": {"inputs": ["main.md"], "caption_companion": "supplement"},
+               "supplement": {"inputs": ["si.md"], "numbering_prefix": "S", "caption_companion": "article"}}
+    (tmp_path / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+    deliver(tmp_path / "profile.json")
+    texts = [_text(path) for path in (tmp_path / "delivery").rglob("*.docx")]
+    assert any("See Figure S1." in text for text in texts)
+    assert any("Figure S1. Response" in text for text in texts)

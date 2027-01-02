@@ -103,6 +103,17 @@ Caption text in a bundle follows the
 `md-build` writes `<output>.captions-manifest.json`. The directive and sidecar
 stay the editable source; `md-export` of a built DOCX gives literal captions.
 
+## Delivery profiles
+
+A `deliver` artifact (or `shared`) takes `captions` and `caption_figures`.
+`caption_companion` names the other artifact, and its inputs and
+`numbering_prefix` are used for references.
+
+```json
+{"article": {"inputs": ["main.md"], "template": "t.docx", "captions": "captions.json",
+             "caption_companion": "supplement"}}
+```
+
 ## What is recorded
 
 The record holds SHA-256 digests of the sources, resolved text, sidecar, figure

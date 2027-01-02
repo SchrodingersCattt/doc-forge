@@ -202,6 +202,34 @@ def _resolve_inputs(value: Any, base: Path, *, label: str) -> list[Path]:
     return result
 
 
+def _caption_options(
+    key: str, entry: Mapping[str, Any], shared: Mapping[str, Any], prepared: Sequence[tuple], base: Path,
+) -> dict[str, Any]:
+    """Structured caption paths for one artifact (see ``docs/captions.md``)."""
+
+    sidecar = entry.get("captions", shared.get("captions"))
+    if sidecar is None:
+        return {}
+    options: dict[str, Any] = {
+        "captions_path": _path(sidecar, base, label=f"{key}.captions"),
+        "caption_figures": [
+            _path(item, base, label=f"{key}.caption_figures")
+            for item in entry.get("caption_figures", shared.get("caption_figures", []))
+        ],
+    }
+    companion = entry.get("caption_companion")
+    if companion is not None:
+        companion = _ROLE_ALIASES.get(companion, companion)
+        other = next((item for name, item, *_ in prepared if _ROLE_ALIASES.get(name, name) == companion), None)
+        if other is None:
+            raise ValueError(f"{key}.caption_companion {companion!r} is not a delivery artifact")
+        prefix = shared.get("options", {}).get("numbering_prefix", "")
+        prefix = other.get("options", {}).get("numbering_prefix", prefix)
+        options["caption_companions"] = other["_inputs"]
+        options["companion_prefix"] = other.get("numbering_prefix", prefix)
+    return options
+
+
 def _safe_relative(value: Any, *, label: str) -> Path:
     if not isinstance(value, (str, Path)) or not str(value).strip():
         raise ValueError(f"{label} must be a non-empty relative path")
@@ -914,6 +942,7 @@ def deliver(profile: Mapping[str, Any] | Path | str, *, accept_revisions: bool =
             for option in _OPTION_KEYS:
                 if option in entry:
                     options[option] = entry[option]
+            options.update(_caption_options(key, entry, shared, prepared, base))
             stage_output = stage_delivery / output_rel
             stage_output.parent.mkdir(parents=True, exist_ok=True)
             result: AssemblyResult = assemble_markdown_template(inputs, template_path=template, output=stage_output, metadata_path=metadata, bibliography_path=bibliography, citation_base_path=citation_base, force=True, **options)
