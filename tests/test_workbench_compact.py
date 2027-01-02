@@ -87,3 +87,15 @@ def test_dense_sample_contract(bad):
                 series=[dict(samples=[bad], field="y", resource="file")],
             )
         )
+
+
+def test_evidence_flow_orders_sources_and_links_only_safe_addresses() -> None:
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required to exercise the evidence flow")
+    subprocess.run([node, str(Path(__file__).with_name("evidence_flow.cjs"))], check=True)
