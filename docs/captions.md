@@ -54,9 +54,13 @@ in the image's `![...]` and is not printed. Table footnotes stay in Markdown as
 the table for a table. `{{ref:ID}}` prints `Figure 1` or `Table 1`, and
 `{{ref:ID.a}}` prints `Figure 1a`. References also work inside caption text.
 Inline code, fenced code and comments are left alone.
+Anywhere else, any other spelling (`{{ref: a}}`, `{{Ref:a}}`, a
+`{{caption:...}}` inside a sentence) is an error. Caption fields must be
+single-line, without HTML comments, and JSON keys may not repeat.
 
 The command fails, writing nothing, on a second caption source for the same
-target, an id placed twice, duplicate panel labels or ids, or an unresolved
+target (including `图 1`, `表 1`, `Supplementary Table 1.` and a caption below
+the table), an id placed twice, duplicate panel labels or ids, or an unresolved
 caption or panel reference. Build commands reject a source that still holds a
 `{{caption:...}}` line.
 

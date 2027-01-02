@@ -140,6 +140,8 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
     caption_texts: list[str | None] = [None] * len(args.inputs)
     caption_record = None
     if getattr(args, "captions", None) is not None:
+        if args.output.with_suffix(".captions-manifest.json").is_dir():
+            raise ValueError("The caption manifest path is a directory")
         from ..captions import expand_captions
 
         caption_texts, caption_record = expand_captions(

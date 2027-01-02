@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -24,7 +26,15 @@ _ID = r"[A-Za-z0-9][A-Za-z0-9_:-]*"
 _PANEL = r"[A-Za-z0-9][A-Za-z0-9_-]*"
 _DIRECTIVE = re.compile(rf"^\s*\{{\{{caption:({_ID})\}}\}}\s*$")
 _REF = re.compile(rf"\{{\{{ref:({_ID})(?:\.({_PANEL}))?\}}\}}")
-_CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
+# A code span closes on a backtick run of the same length; escaped ones do not open.
+_CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_LEFTOVER = re.compile(r"\{\{\s*(?:ref|caption)(?![A-Za-z])", re.IGNORECASE)
+_AUTHORED = re.compile(
+    r"^(?:(?:Supplementary|Supp\.?|Extended\s+Data)\s+)?(?:(?P<table>Table)|Figure|Fig\.|Scheme|Chart)\s*:?\s*"
+    r"[A-Za-z]{0,2}\d+\s*[.:|]|^(?:补充|附)?(?:(?P<cjk_table>表)|图)\s*[A-Za-z]{0,2}\d+(?:[\s.:|：。、．]|$)",
+    re.IGNORECASE,
+)
 _IMAGE_LINE = re.compile(r"^\s*!\[.*\]\(.*\)\s*(\{.*\})?\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 _AUTHORED_TABLE_LABEL = re.compile(r"^Table [A-Za-z]*\d+$")
@@ -66,17 +76,27 @@ def _fields(payload: Any, where: str, required: Sequence[str], optional: Sequenc
 
 def _text(payload: Mapping[str, Any], key: str, where: str, *, required: bool = False) -> str:
     value = payload.get(key, "")
-    if not isinstance(value, str) or "\n" in value or "\r" in value:
+    if not isinstance(value, str) or value.splitlines() not in ([], [value]):
         raise ValueError(f"{where}: {key!r} must be a single-line string")
+    if "<!--" in value:
+        raise ValueError(f"{where}: {key!r} must not contain an HTML comment")
     if required and not value.strip():
         raise ValueError(f"{where}: {key!r} must not be empty")
     return value.strip()
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        names = [key for key, _ in pairs]
+        raise ValueError(f"captions file: duplicate JSON key(s) {sorted({n for n in names if names.count(n) > 1})}")
+    return result
+
+
 def load_captions(path: Path) -> dict[str, Caption]:
     """Read and validate a caption sidecar, keyed by target id."""
 
-    payload = _fields(json.loads(Path(path).read_text(encoding="utf-8-sig")), "captions file", ("schema", "captions"), ())
+    payload = _fields(json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_keys), "captions file", ("schema", "captions"), ())
     if payload["schema"] != SCHEMA:
         raise ValueError(f"captions file: schema must be {SCHEMA!r}")
     if not isinstance(payload["captions"], list):
@@ -122,39 +142,72 @@ def load_captions(path: Path) -> dict[str, Caption]:
     return result
 
 
-def _visible_lines(lines: Sequence[str]) -> list[bool]:
-    """Mark lines outside fenced code and multi-line HTML comments."""
+def _mask(text: str) -> str:
+    """Blank out fenced code, closed comments and inline code, keeping offsets."""
 
-    visible: list[bool] = []
+    def blank(value: str) -> str:
+        return re.sub(r"[^\n]", " ", value)
+
+    lines = text.split("\n")
     fence = ""
-    comment = False
-    for line in lines:
+    for index, line in enumerate(lines):
         marker = _FENCE.match(line)
-        if comment:
-            visible.append(False)
-            comment = "-->" not in line
-        elif fence:
-            visible.append(False)
+        if fence:
+            lines[index] = blank(line)
             if marker and marker.group(1) == fence:
                 fence = ""
         elif marker:
-            visible.append(False)
             fence = marker.group(1)
-        else:
-            comment = line.rfind("<!--") > line.rfind("-->")
-            visible.append(not line.lstrip().startswith("<!--"))
-    return visible
+            lines[index] = blank(line)
+    masked = _COMMENT.sub(lambda match: blank(match.group(0)), "\n".join(lines))
+    return _CODE_SPAN.sub(lambda match: blank(match.group(0)), masked)
 
 
-def _sub_refs(line: str, replace) -> str:
-    """Apply ``replace`` to references outside inline code spans."""
+def _visible_lines(lines: Sequence[str]) -> list[bool]:
+    """Mark lines that hold content outside code and comments."""
 
+    return [bool(line.strip()) for line in _mask("\n".join(lines)).split("\n")] if lines else []
+
+
+def _sub_refs(text: str, replace) -> str:
+    """Apply ``replace`` to references outside code and comments."""
+
+    masked = _mask(text)
     pieces: list[str] = []
     end = 0
-    for span in _CODE_SPAN.finditer(line):
-        pieces += [_REF.sub(replace, line[end:span.start()]), span.group(0)]
-        end = span.end()
-    return "".join(pieces) + _REF.sub(replace, line[end:])
+    for match in _REF.finditer(text):
+        if masked[match.start()] != " ":
+            pieces += [text[end:match.start()], replace(match)]
+            end = match.end()
+    return "".join(pieces) + text[end:]
+
+
+def _reject_leftover(name: str, text: str) -> None:
+    """Fail on any directive spelling that would otherwise be printed or dropped."""
+
+    masked = _mask(text)
+    match = _LEFTOVER.search(masked)
+    if match:
+        line = masked.count("\n", 0, match.start()) + 1
+        raise ValueError(
+            f"{name}:{line}: unresolved {text[match.start():].splitlines()[0][:40]!r}; "
+            "write {{ref:ID}} or {{ref:ID.PANEL}}, and {{caption:ID}} alone on its line"
+        )
+
+
+reject_leftover_directives = _reject_leftover
+
+
+def _authored_kind(line: str) -> str:
+    """``figure``, ``table`` or ``""`` for a hand-written caption line."""
+
+    plain = _MARKUP.sub("", line).strip()
+    if re.match(r"^Table\s*[:：]", plain, re.IGNORECASE):
+        return "table"
+    match = _AUTHORED.match(plain)
+    if not match:
+        return ""
+    return "table" if match.group("table") or match.group("cjk_table") else "figure"
 
 
 def _neighbor(lines: Sequence[str], index: int, step: int) -> str:
@@ -165,27 +218,51 @@ def _neighbor(lines: Sequence[str], index: int, step: int) -> str:
     return lines[index].strip() if 0 <= index < len(lines) else ""
 
 
-def _check_placement(source: Path, lines: Sequence[str], index: int, caption: Caption) -> None:
-    from ..markdown.inline import is_caption
+def _content(lines: Sequence[str]) -> list[tuple[int, str]]:
+    """Content lines, with each table collapsed to one ``<table>`` entry."""
 
+    result: list[tuple[int, str]] = []
+    block = False
+    for index, line in enumerate(lines):
+        value = line.strip()
+        if block:
+            block = value != ":::"
+        elif value.startswith("::: table"):
+            block = True
+            result.append((index, "<table>"))
+        elif value.startswith("|"):
+            if not result or result[-1][1] != "<table>":
+                result.append((index, "<table>"))
+        elif value and not value.startswith(("{:", "<!--")) and not re.match(r"^Table\s+(note|foot|span|grouping|widths)\s*:", value, re.IGNORECASE):
+            result.append((index, value))
+    return result
+
+
+def _check_placement(source: Path, lines: Sequence[str], index: int, caption: Caption) -> None:
     where = f"{source.name}:{index + 1}"
-    before, after = _neighbor(lines, index, -1), _neighbor(lines, index, 1)
-    authored = re.compile(r"^Table(\s*:|\s+[A-Za-z]*\d+[.:])", re.IGNORECASE)
+    content = _content(lines)
+    at = next(position for position, (line, _) in enumerate(content) if line == index)
+
+    def entry(offset: int) -> str:
+        position = at + offset
+        return content[position][1] if 0 <= position < len(content) else ""
+
+    competing = ValueError(f"{where}: competing caption sources for {caption.id!r}; remove the authored caption")
     if caption.kind == "figure":
-        if not _IMAGE_LINE.match(before):
+        if not _IMAGE_LINE.match(entry(-1)):
             raise ValueError(f"{where}: figure caption {caption.id!r} must follow its image")
-        if after and is_caption(after) and not authored.match(after):
-            raise ValueError(f"{where}: competing caption sources for {caption.id!r}; remove the authored caption")
+        after = _authored_kind(entry(1))
+        if after == "figure" or (after == "table" and entry(2) != "<table>"):
+            raise competing
         return
-    if authored.match(before) or authored.match(after):
-        raise ValueError(f"{where}: competing caption sources for {caption.id!r}; remove the authored caption")
-    following = index + 1
-    while following < len(lines) and (
-        not lines[following].strip() or re.match(r"^\s*(\{:|Table\s+\w+\s*:)", lines[following])
-    ):
-        following += 1
-    if following >= len(lines) or not lines[following].lstrip().startswith(("|", "::: table")):
+    if entry(1) != "<table>":
+        if _authored_kind(entry(1)) == "table":
+            raise competing
         raise ValueError(f"{where}: table caption {caption.id!r} must precede its table")
+    if _authored_kind(entry(-1)) == "table":
+        raise competing
+    if _authored_kind(entry(2)) == "table" and entry(3) != "<table>":
+        raise competing
 
 
 def _build_order(blocks: list, end_matter_placement: str) -> list:
@@ -297,6 +374,8 @@ def _place(sources: Sequence[Path], known: Mapping[str, Caption], contents: Sequ
             placed[ident] = f"{source.name}:{index + 1}"
             _check_placement(source, lines, index, known[ident])
             found[index] = known[ident]
+        rest = ["" if index in found else line for index, line in enumerate(lines)]
+        _reject_leftover(source.name, _sub_refs("\n".join(rest), lambda match: ""))
         placements.append(found)
     return originals, placements, placed
 
@@ -327,7 +406,7 @@ def _number_sources(sources, originals, placements, placed, prefix, end_matter_p
     return numbers
 
 
-def _finish(originals, placements, known, numbers, external, literal: bool = False):
+def _finish(originals, placements, known, numbers, external, names: Sequence[str] = (), literal: bool = False):
     """Substitute numbered captions and references into the sources.
 
     ``literal`` is for reversible bundles, where a caption is one paragraph
@@ -349,16 +428,14 @@ def _finish(originals, placements, known, numbers, external, literal: bool = Fal
         return number + (panel or "")
 
     def render(caption: Caption) -> str:
-        body = _sub_refs(caption.body(), reference)
+        body = caption.body()
         if caption.kind == "table" and not caption.label and not literal:
             return f"Table: {body}"
         return f"{numbers[caption.id]}. {body}"
 
-    texts = []
-    for text in _expand(originals, placements, render, "" if literal else "\n"):
-        lines = text.split("\n")
-        visible = _visible_lines(lines)
-        texts.append("\n".join(_sub_refs(line, reference) if seen else line for line, seen in zip(lines, visible)))
+    texts = [_sub_refs(text, reference) for text in _expand(originals, placements, render, "" if literal else "\n")]
+    for name, text in zip(names, texts):
+        _reject_leftover(name, text)
     return texts, used_external
 
 
@@ -421,7 +498,9 @@ def expand_bundle_parts(
         if set(placed) & set(other_placed):
             raise ValueError("Captions placed in both this document and its companion")
         external = _literal_numbers(other, other_placements, companion_prefix)
-    texts, used_external = _finish(originals, placements, known, numbers, external, literal=True)
+    texts, used_external = _finish(
+        originals, placements, known, numbers, external, [Path(part).name for part in parts], literal=True,
+    )
     return texts, _record(
         parts, texts, captions, known, placed, numbers, used_external, external, figures,
         companion_parts, numbering_prefix, companion_prefix,
@@ -460,7 +539,9 @@ def expand_captions(
         if repeated:
             raise ValueError(f"Captions placed in both this document and its companion: {repeated}")
         external = _number_sources(companions, other, other_placements, other_placed, companion_prefix, end_matter_placement)
-    texts, used_external = _finish(originals, placements, known, numbers, external)
+    texts, used_external = _finish(
+        originals, placements, known, numbers, external, [source.name for source in sources],
+    )
     return texts, _record(
         sources, texts, captions, known, placed, numbers, used_external, external, figures,
         companions, numbering_prefix, companion_prefix,
@@ -536,15 +617,48 @@ def resolve_captions(
         if target.exists() and not force:
             raise FileExistsError(f"Output exists (use --force): {target}")
     texts, record = expand_captions(sources, captions, **options)
-    for output, text, source_record in zip(outputs, texts, record["sources"]):
+    for output, source_record in zip(outputs, record["sources"]):
         source_record["output"] = output.name
-        output.write_bytes(text.encode("utf-8"))
-    write_caption_manifest(manifest, record)
+    files = [(output, text.encode("utf-8")) for output, text in zip(outputs, texts)]
+    _write_all([*files, (manifest, _manifest_bytes(record))])
     return record
 
 
+def _manifest_bytes(record: Mapping[str, Any]) -> bytes:
+    return (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _write_all(files: Sequence[tuple[Path, bytes]]) -> None:
+    """Replace every destination, or leave all of them as they were."""
+
+    staged: list[tuple[Path, Path]] = []
+    backups: list[tuple[Path, bytes | None]] = []
+    try:
+        for destination, data in files:
+            if destination.is_dir():
+                raise ValueError(f"Output is a directory: {destination}")
+            handle, name = tempfile.mkstemp(prefix=".docforge-captions-", dir=destination.parent)
+            staged.append((Path(name), destination))
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(data)
+        for temporary, destination in staged:
+            previous = destination.read_bytes() if destination.exists() else None
+            os.replace(temporary, destination)
+            backups.append((destination, previous))
+    except BaseException:
+        for destination, previous in reversed(backups):
+            if previous is None:
+                destination.unlink(missing_ok=True)
+            else:
+                destination.write_bytes(previous)
+        raise
+    finally:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+
+
 def write_caption_manifest(path: Path, record: Mapping[str, Any]) -> None:
-    Path(path).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write_all([(Path(path), _manifest_bytes(record))])
 
 
 __all__ = [

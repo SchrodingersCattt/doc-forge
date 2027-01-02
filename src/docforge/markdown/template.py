@@ -2812,8 +2812,10 @@ def assemble_markdown_template(
     caption_texts: list[str | None] = [None] * len(inputs)
     caption_record = None
     if captions_path is not None:
-        from ..captions import expand_captions
+        from ..captions import expand_captions, reject_leftover_directives
 
+        if metadata_path is not None:
+            reject_leftover_directives(metadata_path.name, metadata_path.read_text(encoding="utf-8-sig"))
         caption_texts, caption_record = expand_captions(
             inputs, captions_path, numbering_prefix=numbering_prefix, figures=caption_figures,
             companions=caption_companions, companion_prefix=companion_prefix,

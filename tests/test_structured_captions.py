@@ -249,3 +249,83 @@ def test_lead_with_its_own_number_is_a_competing_source(tmp_path):
     _, sidecar = _write(tmp_path, "", [_figure(lead="**Figure 3.** Doubled.")])
     with pytest.raises(ValueError, match="its own number"):
         load_captions(sidecar)
+
+
+def _plain(tmp_path, body, **figure):
+    return _write(tmp_path, "![x](p.png)\n\n{{caption:f}}\n\n" + body, [_figure(id="f", panels=[], **figure)])
+
+
+@pytest.mark.parametrize("body", [
+    "{{ref: f}}", "{{ ref:f }}", "{{Ref:f}}", "{{ref:图1}}", "Inline {{caption:f}} here.", "{{ caption:f }}",
+    "{{Caption:f}}",
+])
+def test_irregular_directives_are_errors_not_output(tmp_path, body):
+    md, sidecar = _plain(tmp_path, body + "\n")
+    with pytest.raises(ValueError, match="unresolved"):
+        resolve_captions([md], sidecar)
+    assert main(["md2docx", str(md), "-o", str(tmp_path / "o.docx"), "--captions", str(sidecar)]) == 2
+
+
+def test_misspelled_only_directive_does_not_drop_the_caption(tmp_path):
+    md, sidecar = _write(tmp_path, "![x](p.png)\n\n{{caption: f}}\n", [_figure(id="f")])
+    with pytest.raises(ValueError, match="unresolved"):
+        resolve_captions([md], sidecar)
+
+
+@pytest.mark.parametrize("body, lead", [
+    ("<!-- c --> {{ref:f}}", "L."), ("{{ref:f}} <!-- c -->", "L."), ("`<!--` then {{ref:f}}", "L."),
+    ("``a` {{ref:f}}", "L."), ("{{ref:f}}", "A lone ` backtick {{ref:f}}."),
+])
+def test_references_beside_comments_and_backticks_resolve(tmp_path, body, lead):
+    md, sidecar = _plain(tmp_path, body + "\n", lead=lead)
+    resolve_captions([md], sidecar)
+    text = (tmp_path / "main.resolved.md").read_text(encoding="utf-8")
+    assert "{{ref" not in text and "Figure 1" in text.split("{{", 1)[0]
+
+
+@pytest.mark.parametrize("lead", ["Bad <!-- open.", "Line\u2028two", "Line\u0085two", "Form\x0cfeed"])
+def test_caption_text_that_would_truncate_is_rejected(tmp_path, lead):
+    _, sidecar = _write(tmp_path, "", [_figure(lead=lead)])
+    with pytest.raises(ValueError):
+        load_captions(sidecar)
+
+
+def test_duplicate_json_keys_are_rejected(tmp_path):
+    sidecar = tmp_path / "c.json"
+    sidecar.write_text('{"schema": "docforge.captions.v1", "captions": '
+                       '[{"id": "f", "kind": "figure", "lead": "Kept?", "lead": "Wins."}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        load_captions(sidecar)
+
+
+@pytest.mark.parametrize("source", [
+    "![x](p.png)\n\n{{caption:fig-a}}\n\n图 1. 旧图注\n",
+    "![x](p.png)\n\n{{caption:fig-a}}\n\n图1 旧图注\n",
+    "![x](p.png)\n\n{{caption:fig-a}}\n\n**Figure 1.** Old.\n",
+    "表 1. 旧表注\n\n{{caption:tab}}\n\n" + TABLE,
+    "**Table 1.** Old.\n\n{{caption:tab}}\n\n" + TABLE,
+    "Supplementary Table 1. Old.\n\n{{caption:tab}}\n\n" + TABLE,
+    "{{caption:tab}}\n\n" + TABLE + "\nTable 1. Below.\n",
+    "{{caption:tab}}\n\n" + TABLE + "\n表 1. 下方\n",
+])
+def test_legacy_caption_forms_compete(tmp_path, source):
+    md, sidecar = _write(tmp_path, source, [_figure(), TAB])
+    with pytest.raises(ValueError, match="competing caption"):
+        resolve_captions([md], sidecar)
+
+
+def test_failed_write_leaves_no_partial_outputs(tmp_path, monkeypatch):
+    import os
+
+    md, sidecar = _plain(tmp_path, "Text.\n")
+    real = os.replace
+
+    def fail_on_manifest(source, destination):
+        if str(destination).endswith(".json"):
+            raise OSError("disk full")
+        real(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_on_manifest)
+    with pytest.raises(OSError):
+        resolve_captions([md], sidecar)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["captions.json", "main.md", "p.png"]
