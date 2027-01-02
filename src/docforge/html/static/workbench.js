@@ -180,6 +180,7 @@
     window.dispatchEvent(new Event("resize"));
   }
   inspector.onDirection=down=>{trail[position].down=down;};
+  inspector.onReferences=window.DocForgeSourceLinks;
   function close() {
     viewer?.dispose();viewer=null;
     side.hidden=true;

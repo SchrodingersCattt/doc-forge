@@ -17,16 +17,6 @@
   const captions={used:"input to",generated:"produces",identified:"select row",record:"contains",
     implements:"defines",reads:"read by",resolves:"resolves to",pins:"pins revision",listed:"listed in",
     "same bytes":"same file digest","archived association":"archived with","inventory":"listed for"};
-  function addReferences(box,node){
-    for(const link of node.links || []){
-      let url;
-      try {url=new URL(link.url);} catch {continue;}
-      if(url.protocol!=="https:" || url.username || url.password)continue;
-      const a=make("a",link.label,"df-source-link");
-      a.href=url.href;a.title=url.href;a.rel="noopener noreferrer";a.target="_blank";a.referrerPolicy="no-referrer";
-      box.appendChild(a);
-    }
-  }
   function overview(box,steps){
     if(!steps?.length)return;
     const region=make("details",null,"df-flow");
@@ -141,7 +131,7 @@
       box.appendChild(make("h3", n.title));
       if (n.summary) box.appendChild(make("p", n.summary));
       if (n.status) box.appendChild(make("small", n.status, "df-status"));
-      addReferences(box,n);
+      this.onReferences?.(box,n);
       overview(box,n.flow);
       if (this.up.has(ref) || this.down.has(ref)) this.graph(ref, box,direction);
       if (n.preview?.length) {
