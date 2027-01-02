@@ -582,3 +582,16 @@ def test_service_works_without_http(root: Path) -> None:
     assert media == "image/png" and digest_bytes(payload) == record["digest"]
     with pytest.raises(ValueError):
         Workbench(root, spec="../other.json")
+
+
+def test_changes_surface_lists_a_real_proposal(client: Client, root: Path) -> None:
+    from docforge.changes import ChangeStore, SourceEdit
+
+    source = next(item for document in client.get("documents")[1]["documents"] for item in document["sources"])
+    path = source["path"] if isinstance(source, dict) else source
+    text = (root / path).read_text(encoding="utf-8")
+    proposal = ChangeStore(root).propose(edits=[SourceEdit(path, digest_bytes((root / path).read_bytes()), text + "\nMore.\n")], author="ann")
+    surface = client.get("changes")[1]
+    assert surface["state"] == "available"
+    assert proposal.id in json.dumps(surface["changes"])
+    assert (root / path).read_text(encoding="utf-8") == text
