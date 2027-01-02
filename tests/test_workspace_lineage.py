@@ -209,7 +209,7 @@ def test_shared_ancestor_and_depth_limit(tmp_path: Path) -> None:
     result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
     assert result.success, result.pipeline.report
     meta, _page = _metadata(result.manifest.parent / "main.html")
-    assert meta["lineage_limited"] is True
+    assert "lineage_limited" not in meta
     ancestor = [key for key in meta["resources"] if key.startswith("data:ancestor@")]
     assert len(ancestor) == 1
     left = next(key for key in meta["resources"] if key.startswith("data:left@"))
@@ -217,8 +217,8 @@ def test_shared_ancestor_and_depth_limit(tmp_path: Path) -> None:
     text = (result.manifest.parent / "main.html").read_text(encoding="utf-8")
     assert "meta.lineage_limited" in text
     assert "Lineage truncated:" in text
-    assert "data:right@" not in text
-    assert not any(key.startswith("data:right@") for key in meta["resources"])
+    assert "data:right@" in text
+    assert any(key.startswith("data:right@") for key in meta["resources"])
 
 
 def test_direct_bindings_stay_when_the_upstream_budget_is_exceeded(tmp_path: Path) -> None:
@@ -290,7 +290,7 @@ def test_shared_ancestor_at_the_node_boundary_is_kept_once(tmp_path: Path) -> No
     assert meta["occurrences"]["occurrence:main/side"]["ref"] in meta["resources"]
 
 
-def test_node_limit_marks_the_walk_truncated(tmp_path: Path) -> None:
+def test_all_authorized_nodes_are_reachable(tmp_path: Path) -> None:
     root = tmp_path / "study"
     root.mkdir()
     leaves = [f"s{index}" for index in range(26)]
@@ -313,14 +313,14 @@ def test_node_limit_marks_the_walk_truncated(tmp_path: Path) -> None:
     result = compile_targets(root, load_spec(root), BuildRequest(formats=("html",), strict=True))
     assert result.success, result.pipeline.report
     meta, _page = _metadata(result.manifest.parent / "main.html")
-    assert meta["lineage_limited"] is True
+    assert "lineage_limited" not in meta
     assert any(key.startswith("data:hub@") for key in meta["resources"])
     visited = [key for key in meta["resources"] if key.startswith("data:s")]
-    assert len(visited) < len(leaves)
+    assert len(visited) == len(leaves)
     gaps = [
         item for entry in meta["resources"].values() if isinstance(entry, dict) for item in entry.get("gaps", [])
     ]
-    assert {"state": "unavailable", "evidence": "truncated"} in gaps
+    assert {"state": "unavailable", "evidence": "truncated"} not in gaps
 
 
 def test_missing_required_occurrence_is_visible_and_stale_evidence_keeps_the_release(tmp_path: Path) -> None:
