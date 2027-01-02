@@ -97,6 +97,7 @@ snapshot, backend capabilities, bound evidence and figure versions. See the
 | Run scientific evidence checks | `docforge obligations run --spec docforge.pipeline.json` records checks against the workspace's accepted data versions. [Audit policy and receipts](docs/audit-obligations.md) |
 | Check and trace declared arguments | `docforge claims check --help` and `docforge claims impact --help`. [Scoped arguments](docs/arguments.md) |
 | Pack a figure for rendering elsewhere, or review coverage of the roadmap | `docforge figure pack --help`. [Saved figures](docs/figures.md), [acceptance ledger](docs/acceptance.md) |
+| Package a release or run many exports and builds | `docforge package create --help` and `docforge batch jobs.json -j 4`. [Interoperability](docs/interoperability.md) |
 
 The figure package uses Pillow and supports static external assets and Python
 render providers. Native PDF builds require `pip install -e ".[pdf]"` and
