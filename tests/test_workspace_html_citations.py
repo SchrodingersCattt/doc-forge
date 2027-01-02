@@ -158,7 +158,9 @@ def test_html_and_docx_keep_one_citation_producer(tmp_path: Path) -> None:
                     "template": "template.docx", "metadata": "metadata.md", "bibliography": "refs.json",
                     "citation_format": "bracketed",
                 },
-                "scientific-html": {"bibliography": "refs.json", "citation_format": "bracketed"},
+                "scientific-html": {
+                    "bibliography": "refs.json", "metadata": "metadata.md", "citation_format": "bracketed",
+                },
             }},
             "scientific": {},
         },
@@ -170,7 +172,15 @@ def test_html_and_docx_keep_one_citation_producer(tmp_path: Path) -> None:
     assert writers == ["docx"]
     page = (result.manifest.parent / "main.html").read_text(encoding="utf-8")
     assert "[1]" in page
+    assert page.count("Alpha reference.") == 1
+    assert "Synthetic study" in html.fromstring(page.encode()).xpath("string(//body)")
     assert (result.manifest.parent / "main.citations.json").is_file()
+
+    spec["policy"]["compile"]["backends"]["scientific-html"] = {}
+    (root / "docforge.pipeline.json").write_text(json.dumps(spec), encoding="utf-8")
+    inherited = compile_targets(root, load_spec(root), BuildRequest(formats=("docx", "html"), strict=True))
+    assert inherited.success, inherited.pipeline.report
+    assert (inherited.manifest.parent / "main.html").read_text(encoding="utf-8").count("Alpha reference.") == 1
 
 
 def test_continue_inheritance_extends_the_main_sequence(tmp_path: Path) -> None:
