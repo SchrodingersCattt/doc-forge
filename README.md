@@ -99,6 +99,7 @@ snapshot, backend capabilities, bound evidence and figure versions. See the
 | Pack a figure for rendering elsewhere, or review coverage of the roadmap | `docforge figure pack --help`. [Saved figures](docs/figures.md), [acceptance ledger](docs/acceptance.md) |
 | Package a release or run many exports and builds | `docforge package create --help` and `docforge batch jobs.json -j 4`. [Interoperability](docs/interoperability.md) |
 | Isolate a run, require signed approvals or share by role | `docforge protected --help`. [Protected operations and trust model](docs/protected.md) |
+| Propose, review and accept source changes | `docforge changes --help`. [Change sets, sessions and review threads](docs/changes.md) |
 
 The figure package uses Pillow and supports static external assets and Python
 render providers. Native PDF builds require `pip install -e ".[pdf]"` and
