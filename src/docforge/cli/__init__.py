@@ -315,6 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
     captions.add_argument("--policy", type=Path, required=True, help="JSON caption policy, optionally under a caption_policy key")
     captions.add_argument("--engine", choices=("auto", "word", "libreoffice"), default="auto")
     captions.add_argument("--report", type=Path, help="Also write the measurement report as JSON")
+    captions.add_argument("--fix-output", type=Path, help="Write a copy with layout controls applied and check that copy")
 
     pipeline = sub.add_parser("pipeline", help="Run a versioned, auditable document pipeline spec")
     pipeline.add_argument("spec", type=Path, help="JSON (or optional YAML) docforge.pipeline.v1 spec")
@@ -477,8 +478,9 @@ def _cmd_pipeline(args: argparse.Namespace) -> int:
     from ..pipeline import ArtifactPresenceValidator, CopyArtifactStage, PipelineRunner, PipelineSpec, Registry
 
     registry = Registry()
-    from ..gates.captions import VALIDATOR_KIND, validate_caption_policy
+    from ..gates.captions import STAGE_KIND, VALIDATOR_KIND, run_caption_layout, validate_caption_policy
 
+    registry.register_stage(STAGE_KIND, run_caption_layout)
     registry.register_gate(VALIDATOR_KIND, validate_caption_policy)
     registry.register_validator(VALIDATOR_KIND, validate_caption_policy)
 
@@ -1050,12 +1052,16 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         return 1 if findings else 0
     if args.gate_kind == "captions":
         import json
-        from ..gates import CaptionPolicy, caption_gate
+        from ..gates import CaptionPolicy, apply_caption_layout, caption_gate
 
         payload = json.loads(args.policy.read_text(encoding="utf-8-sig"))
         if isinstance(payload, dict) and "caption_policy" in payload:
             payload = payload["caption_policy"]
-        report = caption_gate(args.docx, CaptionPolicy.from_mapping(payload), engine=args.engine)
+        policy = CaptionPolicy.from_mapping(payload)
+        if args.fix_output:
+            report = apply_caption_layout(args.docx, args.fix_output, policy, engine=args.engine)
+        else:
+            report = caption_gate(args.docx, policy, engine=args.engine)
         if args.report:
             args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for finding in report["findings"]:

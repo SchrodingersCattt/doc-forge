@@ -259,14 +259,18 @@ docforge gate captions manuscript.docx --policy policy.json [--engine auto|word|
     "table_max_lines": 5,
     "keep_with_figure": true,
     "allow_caption_page_split": false,
-    "allow_font_shrink": false
+    "allow_font_shrink": false,
+    "min_figure_scale": 1.0,
+    "near_empty_page_fraction": 0.1
   }
 }
 ```
 
 The numbers are an example for one delivery profile, not a journal rule. An
 omitted budget is not checked. `allow_font_shrink` accepts only `false`: the
-gate never shrinks, truncates or reflows anything. An unknown key is an error.
+gate never shrinks fonts, truncates text or changes the page. An unknown key
+is an error. `min_figure_scale` (default 1.0, never resize) and
+`near_empty_page_fraction` (default off) are described below.
 
 The gate renders the DOCX and counts the lines of each caption in that PDF,
 including the visible label. It does not estimate from character counts. It
@@ -289,6 +293,9 @@ image by displayed size and order.
 | `caption.page_split` | failed | One caption on two pages. |
 | `caption.figure_detached` | failed | With `keep_with_figure`, the caption is not next to its figure. |
 | `caption.table_detached` | failed | The first two table rows do not start on the caption's page. |
+| `caption.one_row_continuation` | failed | The last page of a captioned table holds one data row. Repeated header rows do not count. |
+| `caption.near_empty_page` | failed | With `near_empty_page_fraction`, a later page uses less of the text height than that, and no forced page break starts it. |
+| `caption.cannot_fit` | failed | Fixing only: figure and caption are taller than the text area even at `min_figure_scale`. |
 | `caption.mapping`, `caption.figure_mapping`, `caption.table_mapping` | unverified | Missing or ambiguous mapping. |
 | `caption.unidentified` | unverified | Figures or tables exist but no caption was identified. |
 | `caption.renderer_unavailable`, `caption.render_failed`, `caption.measurement_unavailable` | unverified | No measurement was made. |
@@ -298,8 +305,32 @@ input error.
 
 Not covered: captions in text boxes, headers or table cells; vector (EMF/WMF)
 figures and equation-only captions that do not map (they are `unverified`);
-near-empty continuation pages; and applying keep-with-next or figure fitting to
-fix a finding.
+wide tables and figure width; and floating (anchored) figures.
+
+The near-empty check is a height threshold: it does not prove that a better
+break exists. Table row checks match the first non-empty cell of each row.
+Each caption record also has the section's `columns` and `column_span` (`full`
+or a column number).
+
+### Fixing the layout
+
+```bash
+docforge gate captions paper.docx --policy policy.json --fix-output fixed.docx
+```
+
+The copy gets keep-lines on captions (unless page splits are allowed),
+keep-with-next between a figure and its caption and between a table caption and
+its first rows, unsplittable first two rows, and the last two rows kept
+together. Long tables still break between other rows. When figure and caption
+are taller than the text area, the figure is scaled down, never below
+`min_figure_scale`. Text and fonts are not changed, and a line budget overflow
+is left for the author. The input file is not modified.
+
+In a pipeline, the stage kind `caption-layout` does the same. It consumes one
+DOCX artifact and takes `caption_policy`, `output`, `artifact_id` and
+optionally `role`, `engine` and `required` (default true). A failed result
+fails the stage, so nothing is published; an unverified result does too when
+`required`.
 
 ### In a pipeline
 

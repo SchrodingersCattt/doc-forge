@@ -6,6 +6,10 @@ estimates a line count from character counts, and nothing changes the
 document: no shrinking, truncation or page resizing.
 
 A measurement that cannot be made is ``unverified``, never ``passed``.
+
+``apply_caption_layout`` additionally writes a copy of the DOCX that uses
+Word's own layout controls (keep with next, keep lines, unsplittable rows and,
+only when the policy allows it, a smaller figure) and measures that copy.
 """
 
 from __future__ import annotations
@@ -17,9 +21,10 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..pipeline.models import Diagnostic, StageContext, ValidationReport
+from ..pipeline.models import ArtifactRef, Diagnostic, StageContext, StageResult, ValidationReport
 
 VALIDATOR_KIND = "caption-policy"
+STAGE_KIND = "caption-layout"
 
 _EMU_PER_POINT = 12700
 _LABEL = re.compile(
@@ -46,8 +51,17 @@ class CaptionPolicy:
     keep_with_figure: bool = True
     allow_caption_page_split: bool = False
     allow_font_shrink: bool = False
+    min_figure_scale: float = 1.0
+    near_empty_page_fraction: float | None = None
 
     def __post_init__(self) -> None:
+        for name, value in (
+            ("min_figure_scale", self.min_figure_scale), ("near_empty_page_fraction", self.near_empty_page_fraction),
+        ):
+            if value is None and name == "near_empty_page_fraction":
+                continue
+            if type(value) not in {int, float} or not 0 < value <= 1:
+                raise ValueError(f"caption_policy.{name} must be a number above 0 and at most 1")
         for name in ("figure_max_lines", "table_max_lines"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 1):
@@ -83,6 +97,21 @@ class _Caption:
     numbered_by_list: bool
     drawing: int | None = None
     rows: tuple[str, ...] = ()
+    position: int = 0
+    drawing_position: int | None = None
+    table_position: int | None = None
+    data_rows: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Section:
+    height: float
+    width: float
+    top: float
+    bottom: float
+    left: float
+    columns: int
+    gap: float
 
 
 @dataclass(frozen=True)
@@ -167,13 +196,19 @@ def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int]:
         )
         drawing = None
         rows: tuple[str, ...] = ()
+        data_rows: tuple[str, ...] = ()
+        table_position = None
         if table:
             if is_table(after):
-                found = []
-                for row in blocks[after].findall(qn("w:tr"))[:2]:
+                table_position = after
+                found, data = [], []
+                for row in blocks[after].findall(qn("w:tr")):
                     cells = (_element_text(cell).strip() for cell in row.findall(qn("w:tc")))
-                    found.append(next((cell for cell in cells if cell), ""))
-                rows = tuple(found)
+                    first = next((cell for cell in cells if cell), "")
+                    found.append(first)
+                    if row.find(f"{qn('w:trPr')}/{qn('w:tblHeader')}") is None and first:
+                        data.append(first)
+                rows, data_rows = tuple(found[:2]), tuple(data)
         elif position in owned:
             drawing = owned[position][-1]
         elif before in owned:
@@ -183,9 +218,109 @@ def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int]:
         captions.append(_Caption(
             len(captions) + 1, "table" if table else "figure", label[0].strip().rstrip(".:|") if label else "",
             text, properties is not None and properties.find(qn("w:numPr")) is not None, drawing, rows,
+            position, next((at for at, items in owned.items() if drawing in items), None), table_position, data_rows,
         ))
     tables = sum(1 for block in blocks if block.tag == qn("w:tbl"))
     return captions, drawings, tables
+
+
+def _layout_facts(path: Path) -> tuple[list[_Section], list[int], list[str]]:
+    """Sections, the section of each body block, and text that starts a forced page."""
+
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    body = Document(path).element.body
+    sections: list[_Section] = []
+    owner: list[int] = []
+    forced: list[str] = []
+    pending: list[int] = []
+    break_next = False
+
+    def read(properties: Any) -> _Section:
+        def points(tag: str, name: str, default: int) -> float:
+            node = None if properties is None else properties.find(qn(tag))
+            return int(float((None if node is None else node.get(qn(name))) or default)) / 20
+
+        left, right = points("w:pgMar", "w:left", 1440), points("w:pgMar", "w:right", 1440)
+        top, bottom = points("w:pgMar", "w:top", 1440), points("w:pgMar", "w:bottom", 1440)
+        cols = None if properties is None else properties.find(qn("w:cols"))
+        columns = 1 if cols is None else max(1, int(cols.get(qn("w:num")) or 1))
+        gap = 36.0 if cols is None else int(cols.get(qn("w:space")) or 720) / 20
+        return _Section(
+            points("w:pgSz", "w:h", 15840) - top - bottom, points("w:pgSz", "w:w", 12240) - left - right,
+            top, bottom, left, columns, gap,
+        )
+
+    def close(properties: Any) -> None:
+        for block in pending:
+            owner[block] = len(sections)
+        pending.clear()
+        sections.append(read(properties))
+
+    for block in body:
+        if block.tag not in {qn("w:p"), qn("w:tbl")}:
+            continue
+        pending.append(len(owner))
+        owner.append(0)
+        if block.tag != qn("w:p"):
+            continue
+        text = _element_text(block).strip()
+        page_break = any(node.get(qn("w:type")) == "page" for node in block.iter(qn("w:br")))
+        properties = block.find(qn("w:pPr"))
+        before = properties is not None and properties.find(qn("w:pageBreakBefore")) is not None
+        if text and (break_next or page_break or before):
+            forced.append(_normal(text))
+            break_next = False
+        elif page_break:
+            break_next = True
+        section = None if properties is None else properties.find(qn("w:sectPr"))
+        if section is not None:
+            close(section)
+            break_next = True
+    close(body.find(qn("w:sectPr")))
+    return sections, owner, forced
+
+
+def _one_row_continuation(lines: list[_Line], after: int, rows: tuple[str, ...], section: _Section, document: Any) -> bool | None:
+    """Whether a table's last page holds a single data row; None if unmapped."""
+
+    def body(line: _Line) -> bool:
+        height = document[line.page - 1].rect.height
+        return line.y1 > section.top and line.y0 < height - section.bottom
+
+    pages: list[int] = []
+    position = after + 1
+    for row in rows:
+        target = _normal(row)
+        for index in range(position, len(lines)):
+            text = _normal(lines[index].text)
+            if body(lines[index]) and (text.startswith(target) or (len(text) >= min(8, len(target)) and target.startswith(text))):
+                pages.append(lines[index].page)
+                position = index + 1
+                break
+        else:
+            return None
+    return len(pages) > 1 and pages[-1] != pages[0] and pages.count(pages[-1]) == 1
+
+
+def _near_empty_pages(
+    document: Any, lines: list[_Line], section: _Section, forced: list[str], fraction: float,
+) -> list[tuple[int, float]]:
+    found = []
+    for number, page in enumerate(document, 1):
+        if number == 1:
+            continue
+        low, high = section.top - 2, page.rect.height - section.bottom + 2
+        own = [line for line in lines if line.page == number and line.y0 >= low and line.y1 <= high]
+        spans = [(line.y0, line.y1) for line in own]
+        spans += [(info["bbox"][1], info["bbox"][3]) for info in page.get_image_info()]
+        spans += [(item["rect"].y0, item["rect"].y1) for item in page.get_drawings()]
+        used = (max(b for _, b in spans) - min(a for a, _ in spans)) / section.height if spans else 0.0
+        first = _normal(own[0].text) if own else ""
+        if used < fraction and not (first and any(text.startswith(first) for text in forced)):
+            found.append((number, round(used, 3)))
+    return found
 
 
 def _pdf_lines(document: Any) -> list[_Line]:
@@ -299,6 +434,7 @@ def measure_captions(
     import fitz
 
     captions, drawings, tables = _read_docx(Path(docx))
+    sections, owner, forced = _layout_facts(Path(docx))
     findings: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
 
@@ -328,7 +464,15 @@ def measure_captions(
                 add("unverified", "mapping", f"{name}: cannot map to the rendered PDF, {reason}", record)
                 continue
             found = [lines[index] for index in matches[0]]
+            section = sections[owner[caption.position]]
+            width = (section.width - section.gap * (section.columns - 1)) / section.columns
+            extent = max(line.x1 for line in found) - min(line.x0 for line in found)
+            start = min(line.x0 for line in found) - section.left
+            span: Any = "single"
+            if section.columns > 1:
+                span = "full" if extent > width * 1.05 else min(section.columns, int((start + 2) // (width + section.gap)) + 1)
             record.update(
+                columns=section.columns, column_span=span,
                 mapping="exact-text", lines=len(found), pages=sorted({line.page for line in found}),
                 fragments=[{
                     "page": line.page, "page_width": round(document[line.page - 1].rect.width, 1),
@@ -347,6 +491,12 @@ def measure_captions(
                     add("failed", "table_detached", f"{name}: caption is not on the page of the first table rows", record)
                 elif attached is None:
                     add("unverified", "table_mapping", f"{name}: the first table rows could not be located", record)
+                short = _one_row_continuation(lines, matches[0][-1], caption.data_rows, section, document)
+                record["one_row_continuation"] = short
+                if short:
+                    add("failed", "one_row_continuation", f"{name}: the table continues with a single row", record)
+                elif short is None and attached is not None:
+                    add("unverified", "table_mapping", f"{name}: not every table row could be located", record)
             elif policy.keep_with_figure:
                 place = _figure_places(document, caption.drawing, drawings) if caption.drawing is not None else None
                 if place is None:
@@ -362,6 +512,11 @@ def measure_captions(
                 if not adjacent:
                     add("failed", "figure_detached", f"{name}: caption is not next to its figure (page {page})", record)
         pages = len(document)
+        if policy.near_empty_page_fraction is not None:
+            for number, used in _near_empty_pages(
+                document, lines, sections[-1], forced, policy.near_empty_page_fraction,
+            ):
+                add("failed", "near_empty_page", f"page {number} is nearly empty: {used:.0%} of the text height is used")
     states = {item["status"] for item in findings}
     return {
         "status": "failed" if "failed" in states else "unverified" if states else "passed",
@@ -406,6 +561,160 @@ def caption_gate(docx: Path, policy: CaptionPolicy, *, engine: str = "auto") -> 
         return measure_captions(docx, pdf, policy, renderer=renderer.to_dict())
 
 
+def _apply_controls(source: Path, output: Path, policy: CaptionPolicy, scales: Mapping[int, float]) -> list[str]:
+    """Write *output* with keep controls, and drawings scaled by DOCX drawing index."""
+
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.text.paragraph import Paragraph
+
+    captions, _, _ = _read_docx(source)
+    document = Document(source)
+    body = document.element.body
+    blocks = [child for child in body if child.tag in {qn("w:p"), qn("w:tbl")}]
+    actions: list[str] = []
+
+    def keep(element: Any, *, lines: bool = False, following: bool = False) -> None:
+        form = Paragraph(element, document._body).paragraph_format
+        if lines:
+            form.keep_together = True
+        if following:
+            form.keep_with_next = True
+
+    for caption in captions:
+        name = caption.label or f"{caption.kind} caption {caption.index}"
+        paragraph = blocks[caption.position]
+        if not policy.allow_caption_page_split:
+            keep(paragraph, lines=True)
+            actions.append(f"{name}: keep lines together")
+        if caption.kind == "figure" and policy.keep_with_figure and caption.drawing_position is not None:
+            first, last = sorted((caption.drawing_position, caption.position))
+            for block in blocks[first:last]:
+                if block.tag == qn("w:p"):
+                    keep(block, following=True)
+            if first != last:
+                actions.append(f"{name}: keep figure and caption on one page")
+        if caption.table_position is not None:
+            keep(paragraph, following=True)
+            rows = blocks[caption.table_position].findall(qn("w:tr"))
+            for row in rows[:2]:
+                properties = row.find(qn("w:trPr"))
+                if properties is None:
+                    properties = OxmlElement("w:trPr")
+                    cell = row.find(qn("w:tc"))
+                    cell.addprevious(properties)
+                if properties.find(qn("w:cantSplit")) is None:
+                    properties.append(OxmlElement("w:cantSplit"))
+            # The first row stays with the second, and the last two rows stay
+            # together; every other row may break, so long tables still flow.
+            for row in [*rows[:1], *rows[-2:-1]]:
+                for item in row.iter(qn("w:p")):
+                    keep(item, following=True)
+            actions.append(f"{name}: keep caption with the first table rows")
+    extents = list(body.iter(qn("wp:extent")))
+    for index, scale in scales.items():
+        extent = extents[index]
+        old = extent.get("cx"), extent.get("cy")
+        new = tuple(str(int(int(value) * scale)) for value in old)
+        container = extent.getparent()
+        extent.set("cx", new[0])
+        extent.set("cy", new[1])
+        for inner in container.iter(qn("a:ext")):
+            if (inner.get("cx"), inner.get("cy")) == old:
+                inner.set("cx", new[0])
+                inner.set("cy", new[1])
+        actions.append(f"drawing {index + 1}: scaled to {scale:.0%}")
+    document.save(output)
+    return actions
+
+
+def apply_caption_layout(docx: Path, output: Path, policy: CaptionPolicy, *, engine: str = "auto") -> dict[str, Any]:
+    """Fix what Word's layout controls can fix, write *output*, and measure it.
+
+    Text and fonts are never changed. A figure is made smaller only down to
+    ``policy.min_figure_scale``, and only when it and its caption are taller
+    than the text area. If that is not enough the report says ``cannot_fit``.
+    """
+
+    source, output = Path(docx), Path(output)
+    if source.resolve() == output.resolve():
+        raise ValueError("caption layout output must differ from its input")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    actions = _apply_controls(source, output, policy, {})
+    report = caption_gate(output, policy, engine=engine)
+    captions, drawings, _ = _read_docx(source)
+    sections, owner, _ = _layout_facts(source)
+    scales: dict[int, float] = {}
+    blocked: list[tuple[str, float]] = []
+    for caption, record in zip(captions, report["captions"]):
+        if caption.kind != "figure" or caption.drawing is None or not record.get("fragments"):
+            continue
+        height = sum(item["bbox"][3] - item["bbox"][1] for item in record["fragments"])
+        room = sections[owner[caption.position]].height * 0.97 - height * 1.2 - 14
+        tall = drawings[caption.drawing].height
+        if tall <= room:
+            continue
+        scale = room / tall
+        if scale >= policy.min_figure_scale:
+            scales[caption.drawing] = scale
+        else:
+            blocked.append((caption.label or f"figure caption {caption.index}", scale))
+    if scales:
+        actions = _apply_controls(source, output, policy, scales)
+        report = caption_gate(output, policy, engine=engine)
+    for name, scale in blocked:
+        report["findings"].append({
+            "status": "failed", "code": "caption.cannot_fit", "details": {},
+            "message": f"{name}: figure and caption do not fit on one page without scaling the figure to "
+                       f"{max(scale, 0):.0%}, below min_figure_scale; edit the caption or the figure",
+        })
+        report["status"] = "failed"
+    report["actions"] = actions
+    return report
+
+
+def _diagnostics(report: Mapping[str, Any], artifact_id: str, digest: str, strict: bool) -> list[Diagnostic]:
+    identity = {"artifact_id": artifact_id}
+    result = [Diagnostic("info", "caption.measured", f"caption layout {report['status']}: {artifact_id}", details={
+        **identity, "artifact_sha256": digest, "renderer": report["renderer"], "policy": report["policy"],
+        "page_count": report["page_count"], "captions": report["captions"], "actions": report.get("actions", []),
+    })]
+    for finding in report["findings"]:
+        severity = "error" if finding["status"] == "failed" or strict else "warning"
+        result.append(Diagnostic(severity, finding["code"], finding["message"], details={**identity, **finding["details"]}))
+    return result
+
+
+def run_caption_layout(context: StageContext) -> StageResult:
+    """Pipeline stage of kind ``caption-layout``: fix one DOCX, then judge it.
+
+    Consumes one DOCX artifact. Parameters: ``caption_policy``, ``output``,
+    ``artifact_id`` and optionally ``role``, ``engine`` and ``required``
+    (default true: an unverified result fails the stage).
+    """
+
+    parameters = context.parameters
+    stray = set(parameters) - {"caption_policy", "output", "artifact_id", "role", "engine", "required"}
+    if stray:
+        raise ValueError(f"caption-layout has unknown parameters: {', '.join(sorted(stray))}")
+    if len(context.inputs) != 1:
+        raise ValueError("caption-layout consumes exactly one DOCX artifact")
+    source = next(iter(context.inputs.values()))
+    output = context.output_path(str(parameters["output"]))
+    report = apply_caption_layout(
+        context.output_path(source.path), output, CaptionPolicy.from_mapping(parameters["caption_policy"]),
+        engine=str(parameters.get("engine", "auto")),
+    )
+    strict = bool(parameters.get("required", True)) or context.spec.release.warnings_as_errors
+    artifact = ArtifactRef(str(parameters["artifact_id"]), str(parameters.get("role", "docx")), str(parameters["output"]))
+    failed = report["status"] == "failed" or (report["status"] == "unverified" and strict)
+    return StageResult(
+        artifacts=(artifact,), status="fail" if failed else "pass",
+        diagnostics=tuple(_diagnostics(report, artifact.id, source.sha256, strict)),
+    )
+
+
 def validate_caption_policy(context: StageContext) -> ValidationReport:
     """Pipeline gate or validator of kind ``caption-policy``.
 
@@ -431,18 +740,12 @@ def validate_caption_policy(context: StageContext) -> ValidationReport:
             context.output_path(artifact.path), policy, engine=str(parameters.get("engine", "auto")),
         )
         statuses.add(report["status"])
-        identity = {"artifact_id": artifact.id}
-        diagnostics.append(Diagnostic("info", "caption.measured", f"caption layout {report['status']}: {artifact.id}", details={
-            **identity, "artifact_sha256": artifact.sha256, "renderer": report["renderer"], "policy": report["policy"],
-            "page_count": report["page_count"], "captions": report["captions"],
-        }))
-        for finding in report["findings"]:
-            severity = "error" if finding["status"] == "failed" or strict else "warning"
-            diagnostics.append(Diagnostic(
-                severity, finding["code"], finding["message"], details={**identity, **finding["details"]},
-            ))
+        diagnostics.extend(_diagnostics(report, artifact.id, artifact.sha256, strict))
     status = "fail" if "failed" in statuses else "unavailable" if "unverified" in statuses else "pass"
     return ValidationReport(status, tuple(diagnostics))
 
 
-__all__ = ["VALIDATOR_KIND", "CaptionPolicy", "caption_gate", "measure_captions", "validate_caption_policy"]
+__all__ = [
+    "STAGE_KIND", "VALIDATOR_KIND", "CaptionPolicy", "apply_caption_layout", "caption_gate", "measure_captions",
+    "run_caption_layout", "validate_caption_policy",
+]

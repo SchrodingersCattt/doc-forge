@@ -1,7 +1,14 @@
 """Project-neutral CI gates for text and TeX source repositories."""
 
 from .abbreviations import AbbreviationFinding, check_abbreviations, load_abbreviation_whitelist
-from .captions import CaptionPolicy, caption_gate, measure_captions, validate_caption_policy
+from .captions import (
+    CaptionPolicy,
+    apply_caption_layout,
+    caption_gate,
+    measure_captions,
+    run_caption_layout,
+    validate_caption_policy,
+)
 from .evidence import (
     EvidenceConfig,
     EvidenceFinding,
@@ -17,6 +24,8 @@ from .style import StyleFinding, baseline_payload, check_style, load_style_confi
 
 __all__ = [
     "CaptionPolicy",
+    "apply_caption_layout",
+    "run_caption_layout",
     "caption_gate",
     "measure_captions",
     "validate_caption_policy",
