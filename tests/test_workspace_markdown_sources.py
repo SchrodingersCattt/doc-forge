@@ -269,3 +269,15 @@ def test_crlf_image_span_keeps_original_byte_pin(tmp_path: Path) -> None:
     joined = join_markdown_sources(tmp_path, "doc", ("one.md", "two/two.md"))
     assert "![Reading](two/plot.png)" in joined.text
     assert joined.identity[-1][1] == digest_bytes(raw)
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\r", b"\n"])
+def test_image_offsets_match_parser_newlines(tmp_path: Path, newline: bytes) -> None:
+    (tmp_path / "part").mkdir()
+    (tmp_path / "start.md").write_bytes(b"Introduction")
+    raw = newline.join([b"Paragraph", b"", b"![Figure](image.png)"])
+    (tmp_path / "part/body.md").write_bytes(raw)
+    _png(tmp_path / "part/image.png", (1, 2, 3))
+    joined = join_markdown_sources(tmp_path, "main", ("start.md", "part/body.md"))
+    assert "Paragraph\n\n![Figure](part/image.png)" in joined.text
+    assert b"\r" not in joined.text.encode()

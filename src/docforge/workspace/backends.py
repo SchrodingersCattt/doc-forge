@@ -23,6 +23,7 @@ class HtmlConfig:
 
     ``bibliography`` and ``metadata`` are workspace-relative. When
     ``bibliography`` is set, an HTML-only build numbers citations itself.
+    The default ``shared`` policy inherits matching keys and numbers new entries from S1.
     ``citation_inheritance`` ``command`` keeps companion ``\\mainref`` numbers
     and an ``S`` sequence for ordinary citations. ``continue`` reuses the
     companion number for ordinary citations and continues that sequence for
@@ -36,7 +37,7 @@ class HtmlConfig:
     citation_numbering: Literal["first-citation", "source-order"] = "first-citation"
     bibliography_scope: Literal["auto", "all", "new-only"] = "auto"
     bibliography_profile: Literal["plain", "markdown"] = "plain"
-    citation_inheritance: Literal["command", "continue"] = "command"
+    citation_inheritance: Literal["shared", "command", "continue"] = "shared"
 
 
 @dataclass(frozen=True)

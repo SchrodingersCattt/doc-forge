@@ -163,9 +163,16 @@ generated LaTeX preamble defines `\citep` and `\mainref` with
 `\providecommand` as `\cite` when the body uses them, so the export compiles
 without natbib or a companion-document macro.
 
-`command` also fixes the numbering domain. `\mainref` is inherited: it uses
-the number from a companion document when the key has one. `\cite` and
-`\citep` are local: they always use the document's own numbering. Legacy
-`tex2docx` (`inherited_citations`) and template-backed Markdown
-(`citation_base_path`) both apply this rule. A key cited both ways gets its
-inherited number at `\mainref` and a local number at `\cite`.
+Template-backed Markdown reuses main numbers by bibliography key for
+`\cite`, `\citep` and `\mainref` when a citation base is supplied.
+New entries start at S1. Legacy `tex2docx` retains command-specific
+inheritance through `\mainref`.
+
+## Tracked Word drawings
+
+When an image is unchanged, the redline keeps the current drawing and its
+relationship ID. Review comments retain their positions before or around the
+image. Styles referenced by comments and their anchors are resolved against
+the current styles, including inherited and linked styles from the review.
+When one picture replaces another, its comment anchors surround the inserted
+drawing outside the revision so that acceptance preserves the selection.

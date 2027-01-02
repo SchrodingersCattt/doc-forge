@@ -121,7 +121,7 @@ def _render_mathml(tex: str, display: bool, identity: tuple[str | None, str | No
             [node, str(_RENDER), "display" if display else "inline"],
             input=tex,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=15,
             check=False,
             cwd=str(_VENDOR),

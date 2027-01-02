@@ -104,8 +104,23 @@ def test_end_matter_placement(fixture, placement):
     assert (index > texts.index("[1] Reference.")) == (placement == "end")
     assert next(p for p in doc.paragraphs if p.text == "A summary.").style.name == "TableOfContentText"
     if placement == "end":
-        assert doc.paragraphs[index - 1]._p.xpath('.//w:br[@w:type="page"]')
+        assert doc.paragraphs[index].paragraph_format.page_break_before
+        assert not doc.paragraphs[index - 1]._p.xpath('.//w:br[@w:type="page"]')
+    else:
+        assert not doc.paragraphs[index].paragraph_format.page_break_before
     assert result.end_matter_placement == placement
+
+
+def test_deferred_heading_before_image_owns_only_break(fixture):
+    root, _, _, _, _, build = fixture
+    Image.new("RGB", (80, 40), "white").save(root / "image.png")
+    doc, _ = build(
+        "# TOC\n\n![image.png](image.png)\n\n# Introduction\n\nBody.\n",
+        end_matter_placement="end",
+    )
+    assert [p.text for p in doc.paragraphs if p.paragraph_format.page_break_before] == ["TOC"]
+    assert not doc.element.body.xpath('.//w:br[@w:type="page"]')
+    assert len(doc.inline_shapes) == 1
 
 
 @pytest.mark.parametrize("policy", ["clear_all", "clear_conflicting", "preserve"])
@@ -337,3 +352,26 @@ def test_absolute_value_delimiters_render_in_libreoffice(fixture):
     with fitz.open(root / "render" / "output.pdf") as pdf:
         text = "".join(page.get_text() for page in pdf)
     assert "|A|" in "".join(text.split())
+
+
+@pytest.mark.parametrize("suppress", [True, False, None])
+def test_role_hyphenation_preserves_unspecified_overrides(tmp_path: Path, suppress: bool | None) -> None:
+    source, output = tmp_path / "input.docx", tmp_path / "output.docx"
+    doc = Document()
+    doc.styles.add_style("Cover", WD_STYLE_TYPE.PARAGRAPH)
+    p = doc.add_paragraph("Long manuscript title", style="Cover")
+    tag = qn("w:suppressAutoHyphens")
+    etree.SubElement(p._p.get_or_add_pPr(), tag).set(qn("w:val"), "0" if suppress else "1")
+    doc.add_paragraph("Other text")
+    doc.save(source)
+    options = {} if suppress is None else {"suppress_auto_hyphens": suppress}
+    restyle_docx(source, output, {"roles": {"title": {"word_style": "Cover", "paragraph": options}}})
+    result = Document(output)
+    direct = result.paragraphs[0]._p.find(".//" + tag)
+    inherited = result.styles["Cover"].element.find(".//" + tag)
+    if suppress is None:
+        assert direct is not None and inherited is None
+    else:
+        assert direct is None and inherited is not None
+        assert inherited.get(qn("w:val"), "1") == ("1" if suppress else "0")
+    assert result.styles["Normal"].element.find(".//" + tag) is None

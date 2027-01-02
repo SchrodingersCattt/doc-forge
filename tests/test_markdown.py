@@ -656,3 +656,10 @@ def test_malformed_pipe_table_fails_with_source_location(tmp_path: Path) -> None
         parse_markdown(path)
     assert "Malformed Markdown table" in str(excinfo.value)
 
+
+
+def test_inline_vector_hat_and_prime_preserve_script() -> None:
+    from docforge.tex.tokenize import tokenize_tex
+    runs = tokenize_tex(r"$\hat{\mathbf{n}}_i + x^{\prime *}$")
+    assert any("n\u0302" in r.text and r.bold for r in runs)
+    assert any("′" in r.text and r.superscript for r in runs)

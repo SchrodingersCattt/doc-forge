@@ -10,6 +10,23 @@ from .model import BibliographyEntry
 Formatter = Callable[[BibliographyEntry, str], str]
 
 
+def _locator(entry: BibliographyEntry, fallback: str, alternate: str) -> str:
+    """Render structured pagination while preserving legacy locator precedence."""
+    def field(name: str) -> str:
+        value = entry.get(name)
+        return "" if value is None else str(value).strip()
+
+    start, end = field("page_start"), field("page_end")
+    article = field("article_number")
+    if end and not start:
+        raise ValueError(f"{entry.key}: page_end requires page_start")
+    if article and start:
+        raise ValueError(f"{entry.key}: specify either article_number or pages")
+    if start:
+        return f"{start}–{end}" if end and end != start else start
+    return article or field(fallback) or field(alternate)
+
+
 def _authors(entry: BibliographyEntry) -> str:
     value: Any = entry.get("authors", entry.get("author", ""))
     if isinstance(value, (list, tuple)):
@@ -45,7 +62,7 @@ def plain(entry: BibliographyEntry, label: str = "") -> str:
     venue = _venue(entry)
     year = str(entry.get("year", "")).strip()
     volume = str(entry.get("volume", "")).strip()
-    pages = str(entry.get("pages", entry.get("locator", ""))).strip()
+    pages = _locator(entry, "pages", "locator")
     doi = str(entry.get("doi", "")).strip()
     parts = [_sentence(authors)]
     if title:
@@ -86,7 +103,7 @@ def markdown(entry: BibliographyEntry, label: str = "") -> str:
         journal_part += f", *{str(entry.get('volume')).strip()}*"
     if entry.get("issue") not in (None, ""):
         journal_part += f" ({str(entry.get('issue')).strip()})"
-    locator = entry.get("locator", entry.get("pages"))
+    locator = _locator(entry, "locator", "pages")
     if locator:
         journal_part += f", {str(locator).strip()}"
     parts.append(journal_part + ".")

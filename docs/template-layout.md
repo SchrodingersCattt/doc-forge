@@ -236,3 +236,26 @@ The Python options are `inline_math="omml"`, `end_matter_placement="end"`, `tabl
 The Python entry point is `write_assembly_sidecars(..., manifest_dir=..., sidecar_dir=..., checksum_path=...)`. The `contract` and `deliver` commands use their existing bundle layouts with per-document sidecars next to the DOCX.
 
 Any tool that rewrites the DOCX after the build, including a word processor refreshing fields, makes both digests stale. Use `refresh_assembly_sidecars(output)` to update the default pair, with a fallback to existing adjacent sidecars when the nested manifest is absent. Pass `manifest_path` and `checksum_path` when the original build used custom destinations. The refresh updates `output.path`, `output.sha256` and `output.size_bytes` together with the checksum and preserves the original assembly time.
+
+### Automatic hyphenation
+
+A style profile can suppress Word's automatic word breaks in one paragraph
+role while leaving body text alone. For example, a title style can keep the
+template's font and spacing while disabling automatic hyphenation.
+
+```json
+{
+  "schema": "docforge.style.v1",
+  "roles": {
+    "title": {
+      "word_style": "Title",
+      "paragraph": {"suppress_auto_hyphens": true}
+    }
+  }
+}
+```
+
+Use a dedicated Word style for this role. Other paragraphs using the same
+style inherit the setting. Set the option to false to allow automatic
+hyphenation where the document enables it. Omit it to keep existing settings.
+Explicit or discretionary hyphens remain part of the text.

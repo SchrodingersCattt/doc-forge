@@ -168,6 +168,7 @@ class AssemblyResult:
     reference_font_size: float | None = None
     metadata_style_conflicts: tuple[Mapping[str, object], ...] = ()
     caption_prototype_roles: tuple[str, ...] = ()
+    require_author_info: bool = False
 
 
 def sha256_file(path: Path) -> str:
@@ -358,22 +359,13 @@ def _citation_plan(
     cited: Sequence[tuple[str, bool]], bibliography: Mapping[str, str | BibliographyEntry],
     base: Mapping[str, int] | None, *, numbering: str = "first-citation"
 ) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
-    """Number citations the way ``tex2docx`` does.
-
-    ``cited`` comes from :func:`_citation_uses`. An inherited command
-    (``\\mainref``) uses the number from ``base`` when the key has one.
-    Every other citation, including ``\\cite`` of a key that is in ``base``,
-    gets the document's own number (``S1``, ``S2`` ... when a base is given).
-
-    Returns ``(used, mapping, inherited)``. ``mapping`` is one number per key
-    for the manifest and the reference list: the local number when the key
-    has one, otherwise the inherited number. ``inherited`` holds the base
-    numbers used by inherited commands.
-    """
-
+    """Reuse main numbers by key and assign independent S labels to new keys."""
     from ..bibliography.resolver import plan_citation_keys
 
-    return plan_citation_keys(cited, bibliography, base, numbering=numbering)
+    return plan_citation_keys(
+        cited,
+        bibliography, base, numbering=numbering,
+    )
 
 
 def _extract_abstract(blocks: Iterable[Block]) -> tuple[str, tuple[Block, ...]]:
@@ -769,6 +761,8 @@ def _override_run_size(element, points: float) -> None:
 
 def _remove_run_emphasis(element, *, preserve_math: bool = False) -> None:
     for properties in element.iter(qn("w:rPr")):
+        if preserve_math and properties.find(qn("w:vertAlign")) is not None:
+            continue
         tags = ("b", "bCs") if preserve_math else ("b", "bCs", "i", "iCs")
         for tag in tags:
             for node in list(properties.findall(qn("w:" + tag))):
@@ -1095,6 +1089,18 @@ def _terminal_heading(
     if page_break_before:
         _set_page_break_before(heading)
     return heading
+
+
+def _suppress_heading_list(element, style) -> None:
+    """Keep H2 numbering opt-in even when a base style defines a list."""
+    _remove_paragraph_numbering(element)
+    seen = set()
+    while style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        if style.element.find("./" + qn("w:pPr") + "/" + qn("w:numPr")) is not None:
+            element.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = 0
+            return
+        style = style.base_style
 
 
 def _number_heading(element, number: int) -> None:
@@ -1963,6 +1969,8 @@ def _clone_rendered_block(
         # when a template uses an uppercase Heading 1 style; style formatting
         # must not rewrite the source text.
         heading = _new_paragraph(target, styles[role], block.text, prototype=p.get(role), bold_default=False)
+        if level == 2:
+            _suppress_heading_list(heading, Paragraph(heading, target._body).style)
         _set_paragraph_flag(heading, "w:keepNext")
         return [heading]
     if block.kind in {"paragraph", "reference", "quote", "ordered", "bullet", "code", "equation", "table", "separator"}:
@@ -2683,6 +2691,7 @@ def assemble_markdown_template(
     font_family: str | None = None,
     east_asia_font: str | None = None,
     style_profile: str = "template",
+    require_author_info: bool = False,
     preserve_metadata_prototypes: bool = False,
     preserve_caption_prototypes: bool = False,
     line_numbers: str = "template",
@@ -2876,6 +2885,17 @@ def assemble_markdown_template(
         )
 
     metadata = parse_metadata(metadata_path) if metadata_path else ManuscriptMetadata()
+    if require_author_info:
+        missing = [
+            field for field, value in (
+                ("authors", metadata.authors),
+                ("affiliations", metadata.affiliations),
+            ) if not _is_filled_metadata(value)
+        ]
+        if not metadata.contacts or not all(map(_is_filled_metadata, metadata.contacts)):
+            missing.append("contacts")
+        if missing:
+            raise ValueError("Missing required author information: " + ", ".join(missing))
     resolved_title = title.strip() or metadata.title
     if not resolved_title:
         raise ValueError("Template assembly requires --title or a TITLE metadata value")
@@ -3348,7 +3368,9 @@ def assemble_markdown_template(
         output_nodes.append(_page_break_node())
         output_nodes.extend(native_end)
     if deferred:
-        output_nodes.append(_page_break_node())
+        # Deferred content starts with its level-one heading. A separate
+        # break paragraph can occupy a blank page at a page boundary.
+        first_deferred_paragraph = True
         for preceding, image, caption in _figure_groups(deferred):
             fit_section = end_section
             span_restore_after: int | None = None
@@ -3377,6 +3399,9 @@ def assemble_markdown_template(
                         _section_width_twips(fit_section),
                         widths=_table_widths_mode(preceding_blocks, index),
                     )
+                if first_deferred_paragraph and nodes:
+                    _set_page_break_before(nodes[0])
+                    first_deferred_paragraph = False
                 output_nodes.extend(nodes)
                 if block.kind == "equation":
                     equation_index += 1
@@ -3576,6 +3601,7 @@ def assemble_markdown_template(
         preserve_metadata_prototypes=preserve_metadata_prototypes,
         preserve_caption_prototypes=preserve_caption_prototypes,
         line_numbers=line_numbers,
+        require_author_info=require_author_info,
         contacts=metadata.contacts,
         include_title=include_title,
         strip_level_one_headings=strip_level_one_headings,
@@ -3990,6 +4016,7 @@ def write_assembly_sidecars(
         "output": output,
         "title": result.title,
         "metadata_fields": {
+            "require_author_info": result.require_author_info,
             "contacts": list(result.contacts),
             "include_back_matter": result.include_metadata_back_matter,
         },

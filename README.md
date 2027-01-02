@@ -123,6 +123,12 @@ examples as separate figure and table formatting prototypes. The manifest lists
 the roles that adopted a sample. Omit the option to retain the default
 named-style discovery behavior.
 
+Use `--require-author-info` for a signed template manuscript. Assembly stops
+before writing the document if authors, affiliations or contact lines are
+absent or marked TODO, TBD or TBA. This checks presence only. Verify names,
+contact details and placement on the rendered first page. Leave the option
+off for anonymous review. Delivery profiles use `require_author_info: true`.
+
 A cover sample that uses different formatting from the selected named style,
 such as an unused built-in Title, is reported in
 `rendering.metadata_style_conflicts` and as a warning. The DOCX still follows

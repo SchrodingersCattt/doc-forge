@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 GREEK = {
+    r"\prime": "′",
     r"\alpha": "α",
     r"\beta": "β",
     r"\gamma": "γ",
@@ -405,6 +406,14 @@ def tokenize_tex(
                 if m:
                     cmd = m.group(0)
                     cmd_end = i + len(cmd)
+                    if cmd == r"\hat" and s[cmd_end:cmd_end+1] == "{":
+                        brace_end = _find_matching_brace(s, cmd_end)
+                        first = len(spans)
+                        _parse_math(s[cmd_end+1:brace_end-1], bold=bold, sup=sup, sub=sub, color=color, hl=hl)
+                        if len(spans) > first:
+                            spans[-1].text += "\u0302"
+                        i = brace_end
+                        continue
                     if cmd in (r"\frac", r"\tfrac", r"\dfrac"):
                         if cmd_end < len(s) and s[cmd_end] == "{":
                             num_end = _find_matching_brace(s, cmd_end)

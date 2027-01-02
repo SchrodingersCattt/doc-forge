@@ -142,8 +142,7 @@ def join_markdown_sources(root: Path, target: str, inputs: tuple[str, ...]) -> J
             raise ValueError(f"scientific target {target!r}: Markdown source is not a file: {relative}")
         try:
             raw = location.read_bytes()
-            # parse_markdown reads with universal newlines. Its character
-            # offsets refer to that text. Keep the original bytes for pins.
+            # Match the parser’s universal-newline offsets before applying image spans.
             text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeError as exc:
             raise ValueError(f"scientific target {target!r}: Markdown source {relative} is not UTF-8") from exc

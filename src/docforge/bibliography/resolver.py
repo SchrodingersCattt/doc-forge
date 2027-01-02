@@ -132,12 +132,12 @@ def plan_citation_keys(
     base: Mapping[str, int] | None,
     *,
     numbering: NumberingPolicy = "first-citation",
-    inheritance: Literal["command", "continue"] = "command",
+    inheritance: Literal["shared", "command", "continue"] = "shared",
 ) -> tuple[tuple[str, ...], dict[str, str | int], dict[str, int]]:
     """Number citation keys the way template assembly and ``tex2docx`` do.
 
     ``cited`` is ``(key, inherited)`` in source order. ``inherited`` is true
-    for ``\\\\mainref``. In ``command`` mode that flag keeps the base number
+    for ``\\\\mainref``. By default shared keys keep their numbers and new keys start at S1. In ``command`` mode that flag keeps the base number
     and every other citation gets the document's own number, with an ``S``
     prefix when a base is present. In ``continue`` mode a key that is in the
     base keeps that number for every command, and a key that is not continues
@@ -147,8 +147,8 @@ def plan_citation_keys(
     for each key. ``inherited`` is the base numbers actually used.
     """
 
-    if inheritance not in {"command", "continue"}:
-        raise ValueError("citation inheritance must be command or continue")
+    if inheritance not in {"shared", "command", "continue"}:
+        raise ValueError("citation inheritance must be shared, command or continue")
     if numbering not in {"first-citation", "source-order"}:
         raise ValueError("citation numbering must be first-citation or source-order")
     entries = {
@@ -181,12 +181,12 @@ def plan_citation_keys(
     inherited: dict[str, int] = {}
     local: list[str] = []
     for key, from_main in cited:
-        if from_main and base_numbers and key in base_numbers:
+        if (inheritance == "shared" or from_main) and base_numbers and key in base_numbers:
             inherited.setdefault(key, base_numbers[key])
         else:
             local.append(key)
     local_used, local_mapping = resolver.plan(
-        local, inherited_numbers={}, local_prefix="S" if base_numbers else "", numbering=numbering,
+        local, inherited_numbers={}, local_prefix="S" if base is not None else "", numbering=numbering,
     )
     inherited_only = tuple(key for key in inherited if key not in local_mapping)
     mapping = {key: inherited[key] for key in inherited_only}
