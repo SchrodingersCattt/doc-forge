@@ -88,7 +88,7 @@ def _skip_reason(engine: str, *, word: bool, soffice: bool) -> str:
 
 def _page_count(pdf: Path) -> int | None:
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return None
     with fitz.open(pdf) as document:

@@ -102,7 +102,7 @@ def _vector_pdf(figure: ResolvedFigure) -> bytes | None:
     """Convert the composed SVG with the optional renderer, or return None when it is not installed."""
 
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return None
     svg = etree.tostring(svg_tree(figure, interactive=False), encoding="utf-8")

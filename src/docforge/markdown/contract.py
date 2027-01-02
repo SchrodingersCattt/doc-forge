@@ -173,7 +173,7 @@ def _render_receipts(paths: Sequence[Path], output_dir: Path, engine: str) -> di
     for docx, pdf in zip(paths, pdfs):
         pages: list[dict[str, Any]] = []
         try:
-            import fitz
+            import pymupdf as fitz
         except ImportError:  # pragma: no cover - exercised on minimal installs
             fitz = None
         if fitz is not None:

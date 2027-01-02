@@ -1327,7 +1327,7 @@ def test_word_compatible_image_bytes_flattens_transparency_and_pdf(tmp_path: Pat
         assert flattened.getpixel((1, 1)) == (255, 255, 255)
         assert flattened.getpixel((0, 0)) == (255, 0, 0)
     try:
-        import fitz
+        import pymupdf as fitz
     except ImportError:
         return
     pdf = tmp_path / "figure.pdf"
