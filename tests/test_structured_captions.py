@@ -345,6 +345,18 @@ def test_every_build_rejects_placeholders_without_a_sidecar(tmp_path, body):
     reject_leftover_in_bundle("part.md", "\\{\\{ref:f\\}\\} <!-- {{ref:f}} -->")
 
 
+@pytest.mark.parametrize("body", [
+    "Energy $E_{{ref}}$ relative to $T_{{ref}}$.",
+    "The model selects {{ ref('orders') }} rows.",
+    "The template prints {{ caption }} here.",
+    "\\textbf{{Ref. 12}}",
+])
+def test_ordinary_double_braces_still_build_without_a_sidecar(tmp_path, body):
+    md, _ = _write(tmp_path, body + "\n", [])
+    assert main(["md2docx", str(md), "-o", str(tmp_path / "o.docx")]) == 0
+    parse_markdown(md)
+
+
 def test_bundle_without_captions_key_rejects_directives(tmp_path):
     from docforge.docxmd import ExportOptions, build_docx, export_docx
 

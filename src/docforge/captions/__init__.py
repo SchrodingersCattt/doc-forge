@@ -29,7 +29,8 @@ _REF = re.compile(rf"\{{\{{ref:({_ID})(?:\.({_PANEL}))?\}}\}}")
 # A code span closes on a backtick run of the same length; escaped ones do not open.
 _CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-_LEFTOVER = re.compile(r"\{\{\s*(?:ref|caption)(?![A-Za-z])", re.IGNORECASE)
+# The colon is required: ``E_{{ref}}`` is ordinary TeX and ``{{ ref('x') }}`` ordinary template text.
+_LEFTOVER = re.compile(r"\{\{\s*(?:ref|caption)\s*[:\uff1a]", re.IGNORECASE)
 _AUTHORED = re.compile(
     r"^(?:(?:Supplementary|Supp\.?|Extended\s+Data)\s+)?(?:(?P<table>Table)|Figure|Fig\.|Scheme|Chart)\s*:?\s*"
     r"[A-Za-z]{0,2}\d+\s*[.:|]|^(?:补充|附)?(?:(?P<cjk_table>表)|图)\s*[A-Za-z]{0,2}\d+(?:[\s.:|：。、．]|$)",
