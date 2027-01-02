@@ -98,9 +98,10 @@ def _capabilities(figure: ResolvedFigure, format: str) -> CapabilityReport:
     native = any(panel.points for panel in figure.panels)
     raster = any(panel.raster for panel in figure.panels)
     selection = "degraded" if interactive and native and raster else "supported" if interactive and native else "unsupported"
-    vector = "degraded" if format in {"svg", "html"} and raster else "supported" if format in {"svg", "html"} else "unsupported"
+    raster_only = any(panel.raster and not (panel.vector and format == "svg") for panel in figure.panels)
+    vector = "degraded" if format in {"svg", "html"} and raster_only else "supported" if format in {"svg", "html"} else "unsupported"
     return CapabilityReport(f"figure-{format}", (
-        Capability("figure.composition", "supported", "saved ordered grid with stable panel ids"),
+        Capability("figure.composition", "supported", "saved grid, insets, shared domains and legend with stable panel ids"),
         Capability("figure.mark-selection", selection, "native marks and the data table link to their locked rows"
                    if interactive and native else "this rendition has no interactive mark selection"),
         Capability("figure.zoom", "unsupported", "no plot or scene zoom control in this rendition"),

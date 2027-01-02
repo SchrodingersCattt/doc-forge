@@ -131,6 +131,12 @@ class MarkdownWriter:
         from .protocol import LossReport
 
         diagnostics, dropped = export_losses(document, _CAPABILITIES)
+        diagnostics += tuple(
+            finding("warning", "markdown.float_label", "Markdown export has no anchor for a float label",
+                    category="loss", block=block.id, label=node.attr("label"))
+            for block in document.walk() if block.kind in {"figure", "table"}
+            for node in block.inlines if node.attr("label")
+        )
         return WritePlan(
             "markdown", "REBUILD", document, source, options,
             LossReport(options.loss_policy, diagnostics, dropped),
@@ -546,10 +552,11 @@ def _render_latex_table(
     tabular = "\\begin{tabular}{" + cols + "}\n" + "\n".join(body) + "\n\\end{tabular}"
     if caption is None:
         caption = next((child for child in block.children if child.kind == "caption"), None)
+    label = write_latex_inlines(block.inlines)
     if caption is None:
-        return tabular
+        return f"\\begin{{table}}\n{tabular}\n{label}\n\\end{{table}}" if label else tabular
     caption_text = write_latex_inlines(caption.inlines)
-    return "\\begin{table}\n\\caption{" + caption_text + "}\n" + tabular + "\n\\end{table}"
+    return "\\begin{table}\n\\caption{" + caption_text + "}\n" + (label + "\n" if label else "") + tabular + "\n\\end{table}"
 
 
 def _render_latex_block(block: BlockNode, paths: dict[str, str]) -> str:
@@ -580,7 +587,10 @@ def _render_latex_block(block: BlockNode, paths: dict[str, str]) -> str:
         lines = ["\\begin{figure}"]
         if path:
             lines.append("\\includegraphics{" + _latex_filename(path) + "}")
-        lines.extend((f"\\caption{{{caption}}}", "\\end{figure}"))
+        lines.append(f"\\caption{{{caption}}}")
+        if block.inlines:
+            lines.append(write_latex_inlines(block.inlines))
+        lines.append("\\end{figure}")
         return "\n".join(lines)
     if block.kind == "thematic_break":
         return r"\noindent\rule{\textwidth}{0.4pt}"
