@@ -344,7 +344,7 @@ def test_absolute_value_delimiters_render_in_libreoffice(fixture):
     from docforge.gates.render import layout_gate
     if _soffice() is None:
         pytest.skip("LibreOffice unavailable; this skip is not a render pass")
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     root, _, _, _, output, build = fixture
     build(r"Body $\frac{1}{|A|}$.", inline_math="omml")
     report = layout_gate(output, root / "render", "libreoffice")

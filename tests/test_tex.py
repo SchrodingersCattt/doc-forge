@@ -186,7 +186,7 @@ class TokenizeTests(unittest.TestCase):
 
     def test_pdf_figure_is_embedded(self) -> None:
         try:
-            import fitz  # noqa: F401
+            import pymupdf as fitz  # noqa: F401
         except ImportError:
             self.skipTest("PyMuPDF is required to rasterize PDF figures")
         from PIL import Image
