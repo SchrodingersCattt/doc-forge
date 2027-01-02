@@ -22,10 +22,10 @@ from urllib.parse import unquote
 
 from ..contracts import digest_bytes, digest_json
 from ..pipeline.models import PipelineSpec, _is_link_or_junction
-from ._store import write_json
+from ._store import locked, write_json
 from .access import (
-    AuthenticationError, AuthorizationError, Principal, _root, authorize, change_store, check_token, holds, new_token,
-    read_store, require,
+    AuthenticationError, AuthorizationError, Principal, _append, _root, authorize, change_store, check_token, holds,
+    new_token, read_store, require,
 )
 
 EXPORT_SCHEMA = "docforge.protected.export.v1"
@@ -78,7 +78,9 @@ def _forms(payload: bytes) -> tuple[str, ...] | None:
     if "\x00" in text:
         return None
     escaped = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match[1], 16)), text)
-    return text, html.unescape(text), unquote(text), escaped.replace("\\/", "/")
+    # Word splits one phrase over several runs, so tags are also read as absent.
+    untagged = html.unescape(re.sub(r"<[^<>]*>", "", text))
+    return text, html.unescape(text), unquote(text), escaped.replace("\\/", "/"), untagged
 
 
 def _mentions(payload: bytes, needles: re.Pattern[str], depth: int = 0) -> bool | None:
@@ -312,9 +314,6 @@ def export_share(
 
 
 def _log_share(root: Path, share: Share) -> None:
-    from ._store import locked
-    from .access import _append
-
     with locked(root):
         _append(root, {"event": "share-open", "principal": f"share:{share.key}", "permission": "read",
                        "resource": f"release:{share.name}", "allowed": True, "reason": "live share token"})

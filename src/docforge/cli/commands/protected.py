@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 
@@ -139,14 +140,23 @@ def _export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run(args: argparse.Namespace) -> int:
+    try:
+        return args.protected_handler(args)
+    except PermissionError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+
+
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser("protected", help="Isolated execution, signed releases, users and filtered export")
+    parser.set_defaults(handler=_run)
     actions = parser.add_subparsers(dest="protected_action", required=True)
 
     def common(action: argparse.ArgumentParser, handler, *, needs_root: bool = True) -> None:
         action.add_argument("--access-root", type=Path, required=needs_root, help="Access store directory, outside the workspace")
         action.add_argument("--token-file", type=Path, default=None, help="File with the token (default: DOCFORGE_TOKEN)")
-        action.set_defaults(handler=handler)
+        action.set_defaults(protected_handler=handler)
 
     init = actions.add_parser("init", help="Create an access store and print the administrator token once")
     init.add_argument("--admin", required=True)
@@ -168,7 +178,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     names = ("auto", "staged", "bubblewrap", "unshare")
     probe = actions.add_parser("probe", help="Report which restrictions an executor enforces on this machine")
     probe.add_argument("--executor", choices=names, default="auto")
-    probe.set_defaults(handler=_execution)
+    probe.set_defaults(protected_handler=_execution)
     run = actions.add_parser("exec", help="Run a command on declared inputs and collect declared outputs")
     run.add_argument("--workspace", type=Path, default=Path("."))
     run.add_argument("--executor", choices=names, default="auto")
