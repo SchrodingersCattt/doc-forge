@@ -119,8 +119,24 @@ def build_html(context: BuildContext) -> BackendResult:
     metadata = {**projection.inspection, "snapshot": context.snapshot.digest}
     if projection.canonical_revision:
         metadata["canonical_source_revision"] = projection.canonical_revision
+    document = _apply_citation_map(projection.document, context, projection.citation_format)
+    config = context.config
+    statements = [Capability("document.structure", "supported"), Capability("inspection.handles", "supported")]
+    docx_map = context.stage.inputs.get(f"{context.target}.citations")
+    if docx_map is not None:
+        from .citations import complete_from_docx
+
+        record = json.loads(context.stage.artifact_path(docx_map).read_text(encoding="utf-8"))
+        document = complete_from_docx(
+            document, record, projection.reference_texts, root=context.workspace, target=context.target,
+            title=config.title, metadata=None if config.metadata is None else str(config.metadata),
+        )
+        if projection.reference_texts is None and record.get("reference_keys"):
+            statements.append(Capability(
+                "document.bibliography", "degraded", "the DOCX lists references that this HTML omits",
+            ))
     html = render_document(
-        _apply_citation_map(projection.document, context, projection.citation_format),
+        document,
         document_id=context.target, inspection=metadata,
         fragments=projection.fragments, asset_root=context.workspace,
         source_revision=projection.revision, title=context.config.title or None,
@@ -142,8 +158,7 @@ def build_html(context: BuildContext) -> BackendResult:
         artifacts.append(context.citations_artifact())
     return BackendResult(
         tuple(artifacts),
-        CapabilityReport(context.backend, (Capability("document.structure", "supported"),
-                                           Capability("inspection.handles", "supported"))),
+        CapabilityReport(context.backend, tuple(statements)),
         html.diagnostics,
         {"html_fidelity": html.capabilities.to_dict(), "checksum": written.digest},
     )
