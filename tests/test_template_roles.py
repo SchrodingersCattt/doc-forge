@@ -344,7 +344,7 @@ def test_absolute_value_delimiters_render_in_libreoffice(fixture):
     from docforge.gates.render import layout_gate
     if _soffice() is None:
         pytest.skip("LibreOffice unavailable; this skip is not a render pass")
-    fitz = pytest.importorskip("fitz")
+    fitz = pytest.importorskip("pymupdf")
     root, _, _, _, output, build = fixture
     build(r"Body $\frac{1}{|A|}$.", inline_math="omml")
     report = layout_gate(output, root / "render", "libreoffice")
@@ -375,3 +375,19 @@ def test_role_hyphenation_preserves_unspecified_overrides(tmp_path: Path, suppre
         assert direct is None and inherited is not None
         assert inherited.get(qn("w:val"), "1") == ("1" if suppress else "0")
     assert result.styles["Normal"].element.find(".//" + tag) is None
+
+
+def test_caption_superscripts_lose_source_bold_like_the_rest_of_the_caption() -> None:
+    from docx import Document
+
+    from docforge.markdown.template import _format_caption_runs
+
+    paragraph = Document().add_paragraph()
+    for text, raised in (("Figure 1.", False), (" Area in cm", False), ("2", True)):
+        run = paragraph.add_run(text)
+        run.bold = True
+        run.font.superscript = raised or None
+    _format_caption_runs(paragraph._p)
+    label, body, raised = paragraph.runs
+    assert label.bold and not body.bold and not raised.bold
+    assert raised.font.superscript

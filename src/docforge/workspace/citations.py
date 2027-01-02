@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ..adapters.inlines import citation_command
 from ..bibliography import format_entry, load_json, plan_citation_keys
@@ -124,6 +124,68 @@ def _retag_block(
     )
 
 
+def reference_texts(root: Path, bibliography: str, profile: str) -> dict[str, str]:
+    """Format every entry of a JSON bibliography."""
+
+    entries = load_json(confined_path(root, bibliography, allow_missing=False))
+    return {key: format_entry(entry, profile=profile) for key, entry in entries.items()}
+
+
+def _reference_section(
+    target: str, keys: Sequence[str], labels: Mapping[str, int | str], texts: Mapping[str, str],
+) -> BlockNode:
+    return BlockNode(
+        f"{target}-bibliography", "bibliography",
+        inlines=(text_node("References"),),
+        children=tuple(
+            BlockNode(
+                f"bib-{key}", "reference_entry",
+                inlines=(text_node(f"[{labels[key]}] {texts[key]}"),),
+                attrs=(("key", key), ("text", texts[key])),
+            )
+            for key in keys
+        ),
+    )
+
+
+def _described(document: SemanticDocument, root: Path, title: str, metadata: str | None) -> SemanticDocument:
+    if not metadata and not title:
+        return document
+    from ..markdown.template import parse_metadata
+
+    authors = document.metadata.authors
+    affiliations = document.metadata.affiliations
+    shown = title or document.metadata.title
+    if metadata:
+        described = parse_metadata(confined_path(root, metadata, allow_missing=False))
+        shown = title or described.title or shown
+        if described.authors:
+            authors = (described.authors,)
+        affiliations = tuple(item for item in (described.affiliations, *described.contacts) if item)
+    return replace(
+        document, metadata=replace(document.metadata, title=shown, authors=authors, affiliations=affiliations),
+    )
+
+
+def complete_from_docx(
+    document: SemanticDocument, record: Mapping[str, Any], texts: Mapping[str, str] | None, *, root: Path, target: str,
+    title: str, metadata: str | None,
+) -> SemanticDocument:
+    """Add the references and byline to HTML whose numbers come from the DOCX citation map.
+
+    The DOCX build decides the numbers and which entries this document lists,
+    so both outputs show the same reference section.
+    """
+
+    keys = tuple(record.get("reference_keys", ()))
+    if texts is not None and keys:
+        if missing := [key for key in keys if key not in texts]:
+            raise ValueError(f"target {target}: the HTML bibliography lacks {', '.join(missing)}, which the DOCX lists")
+        section = _reference_section(target, keys, record["citation_map"], texts)
+        document = replace(document, blocks=(*document.blocks, section))
+    return _described(document, root, title, metadata)
+
+
 def apply_html_citations(
     document: SemanticDocument,
     *,
@@ -173,18 +235,8 @@ def apply_html_citations(
     local = set(local_keys)
     blocks = tuple(_retag_block(block, mapping, inherited, local, parent, brackets, superscript) for block in document.blocks)
     if local_keys:
-        children = tuple(
-            BlockNode(
-                f"bib-{key}", "reference_entry",
-                inlines=(text_node(f"[{mapping[key]}] {format_entry(entries[key], profile=profile)}"),),
-                attrs=(("key", key), ("text", format_entry(entries[key], profile=profile))),
-            )
-            for key in local_keys
-        )
-        blocks = (*blocks, BlockNode(
-            f"{target}-bibliography", "bibliography",
-            inlines=(text_node("References"),),
-            children=children,
+        blocks = (*blocks, _reference_section(
+            target, local_keys, mapping, {key: format_entry(entries[key], profile=profile) for key in local_keys},
         ))
     if missing and not strict:
         blocks = (*blocks, BlockNode(
@@ -192,21 +244,7 @@ def apply_html_citations(
             inlines=(text_node("Missing bibliography entries: " + ", ".join(missing)),),
         ))
     updated = replace(document, blocks=blocks)
-    if metadata or title:
-        from ..markdown.template import parse_metadata
-
-        authors = document.metadata.authors
-        affiliations = document.metadata.affiliations
-        shown = title or document.metadata.title
-        if metadata:
-            described = parse_metadata(confined_path(root, metadata, allow_missing=False))
-            shown = title or described.title or shown
-            if described.authors:
-                authors = (described.authors,)
-            affiliations = tuple(item for item in (described.affiliations, *described.contacts) if item)
-        updated = replace(
-            updated, metadata=replace(updated.metadata, title=shown, authors=authors, affiliations=affiliations),
-        )
+    updated = _described(updated, root, title, metadata)
     record = {
         "schema": "docforge.compile.citations.v1",
         "target": target,

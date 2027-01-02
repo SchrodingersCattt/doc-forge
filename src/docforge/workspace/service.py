@@ -93,6 +93,8 @@ class DocumentProjection:
     canonical_revision: str | None = None
     source_identity: tuple[tuple[str, str], ...] = ()
     citation_record: Mapping[str, Any] | None = None
+    # Formatted entries for HTML whose citation numbers come from the DOCX build.
+    reference_texts: Mapping[str, str] | None = None
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -218,7 +220,7 @@ def _asset_path(source: str, id: str, *, tex: bool) -> tuple[str, ...]:
 def _figure(
     inputs: WorkspaceInputs, id: str, path: str, lock: Any, providers: Mapping[str, FigureProvider] | None,
 ) -> FigureProjection:
-    from ..figures import inspect_figure, load_figure, render_figure, resolve_figure
+    from ..figures import capture_files, inspect_figure, load_figure, render_figure, resolve_figure
 
     inputs.add(f"figure-spec.{id}", path)
     spec = load_figure(confined_path(inputs.root, path, allow_missing=False))
@@ -228,6 +230,10 @@ def _figure(
         for name, relative in panel.input_files().items():
             identity = f"figure-asset.{id}.{panel.id}" if panel.kind == "asset" else f"figure-scene.{id}.{panel.id}.{name}"
             inputs.add(identity, relative)
+        if panel.kind == "scene" and panel.provider not in (providers or {}):
+            for name, relative in zip(("capture", "capture-receipt"), capture_files(spec.id, panel)):
+                if confined_path(inputs.root, relative).is_file():
+                    inputs.add(f"figure-scene.{id}.{panel.id}.{name}", relative)
     resolved = resolve_figure(spec, workspace=inputs.root, lock=lock, registry=inputs.registry, providers=providers)
     ref = parse_ref(resolved.ref)
     if ref.id != id:
@@ -629,6 +635,15 @@ def _public_projection(projection: DocumentProjection, policy: TargetPolicy, *, 
     return replace(projection, document=document, inspection=inspection)
 
 
+def _audit_subject(details: Mapping[str, Any]) -> str:
+    """Name the unmet obligation. Evidence values stay out of release reports."""
+
+    if "obligation" not in details:
+        return ""
+    requirement = f" requirement {details['requirement']}" if "requirement" in details else ""
+    return f" for obligation {details['obligation']}{requirement}"
+
+
 def _audit(
     inputs: WorkspaceInputs, policy: ScientificPolicy, data: DataResolver, strict: bool,
 ) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
@@ -642,7 +657,7 @@ def _audit(
         Diagnostic(item.severity, item.code,
                    "scientific audit evidence differs from the materialized data; update the artifact map and issue current evidence"
                    if MAPPING_MISMATCH in item.message else
-                   f"scientific audit reported {item.code}; run docforge obligations plan --spec <pipeline-spec> "
+                   f"scientific audit reported {item.code}{_audit_subject(item.details)}; run docforge obligations plan --spec <pipeline-spec> "
                    "to inspect the affected requirement and record current evidence",
                    details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
         for item in report.diagnostics if item.severity in {"error", "warning"}
@@ -736,12 +751,21 @@ def prepare_workspace(
         )
         for id, projection in projections.items()
     }
+    from .backends import HtmlConfig
+    from .citations import apply_html_citations, reference_texts
+
     docx_citation_owners = {
         item.target for item in builds if item.output_format == "docx" and item.writes_citations
     }
+    for target in docx_citation_owners & projections.keys():
+        sources = {item.output_format: item.config.value for item in builds if item.target == target}
+        if isinstance(sources.get("html"), HtmlConfig):
+            config = sources["html"] if sources["html"].bibliography is not None else sources["docx"]
+            if config.bibliography is not None and Path(config.bibliography).suffix.lower() == ".json":
+                projections[target] = replace(projections[target], reference_texts=reference_texts(
+                    root, str(config.bibliography), config.bibliography_profile,
+                ))
     citation_records: dict[str, Mapping[str, Any]] = {}
-    from .backends import HtmlConfig
-    from .citations import apply_html_citations
 
     for item in builds:
         if item.output_format != "html" or item.target in docx_citation_owners or item.target not in projections:

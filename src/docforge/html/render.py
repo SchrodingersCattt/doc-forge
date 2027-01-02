@@ -412,6 +412,9 @@ class _DocumentRenderer:
                         f"block {block.id}: label {label!r} is defined more than once; links go to its first definition",
                         block=block.id, label=label,
                     )
+                elif block.kind in {"figure", "table"}:
+                    # The label names the float, so a link goes to the float's own element.
+                    self.labels[label] = block_dom_id(block.id)
                 else:
                     self.labels[label] = label_dom_id(label)
         for reference in self.document.references:
