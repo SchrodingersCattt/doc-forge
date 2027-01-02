@@ -98,7 +98,7 @@ def test_unreadable_registry_stops_the_export(case) -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
 def test_links_and_a_misplaced_access_store_never_leave(case, tmp_path: Path) -> None:
-    (tmp_path / "elsewhere.txt").write_text("outside")
+    (tmp_path / "elsewhere.txt").write_text("outside-marker-5e1")
     (case.root / "link.txt").symlink_to(tmp_path / "elsewhere.txt")
     (case.root / "linked").symlink_to(tmp_path)
     inner = case.root / "access"
@@ -106,7 +106,7 @@ def test_links_and_a_misplaced_access_store_never_leave(case, tmp_path: Path) ->
     user = authenticate(inner, add_user(admin, "ann", [("reader", "*")]))
     result = export_workspace(user, case.root, case.out, spec=case.spec)
     assert result.withheld["link"] == 2 and result.withheld["internal"] == 3
-    assert b"outside" not in _bytes(case.out) and b'"salt"' not in _bytes(case.out)
+    assert b"outside-marker-5e1" not in _bytes(case.out) and b'"salt"' not in _bytes(case.out)
 
 
 def test_release_export_withholds_files_that_name_protected_data(case) -> None:
