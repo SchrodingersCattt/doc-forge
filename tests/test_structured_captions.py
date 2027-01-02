@@ -193,3 +193,33 @@ def test_contract_build_reads_and_records_sidecar(tmp_path):
     manifest = json.loads(out.with_suffix(".manifest.json").read_text(encoding="utf-8"))
     assert manifest["structured_captions"]["captions_file"]["sha256"]
     assert manifest["inputs"]["captions"]["sha256"]
+
+
+def test_bundle_build_reads_sidecar_and_records_it(tmp_path):
+    from docforge.docxmd import ExportOptions, build_docx, export_docx
+
+    source = Document()
+    for text in ("Intro text.", "Figure 1. Legacy.", "PLACEHOLDER"):
+        source.add_paragraph(text)
+    source.save(tmp_path / "source.docx")
+    bundle = tmp_path / "bundle"
+    export_docx(tmp_path / "source.docx", bundle, ExportOptions("main"))
+    manifest = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+    part = bundle / manifest["documents"][0]["parts"][0]
+    Image.new("RGB", (20, 20), "white").save(bundle / "p.png")
+    part.write_text(part.read_text(encoding="utf-8").replace(
+        "PLACEHOLDER", "![x](p.png){cx=190500 cy=190500}\n\n{{caption:fig-a}}"), encoding="utf-8")
+    (bundle / "captions.json").write_text(json.dumps({"schema": SCHEMA, "captions": [
+        _figure(panels=[], lead="Bundle *lead*.")]}), encoding="utf-8")
+    manifest["documents"][0]["captions"] = "captions.json"
+    (bundle / "bundle.json").write_text(json.dumps(manifest), encoding="utf-8")
+    out = tmp_path / "built.docx"
+    build_docx(bundle, "main", out)
+    assert "Figure 2. Bundle lead." in _text(out)
+    record = json.loads((tmp_path / "built.captions-manifest.json").read_text(encoding="utf-8"))
+    assert record["captions"][0]["number"] == "Figure 2" and record["captions_file"]["sha256"]
+    assert "{{caption:fig-a}}" in part.read_text(encoding="utf-8")
+    manifest["documents"][0]["captions"] = "../captions.json"
+    (bundle / "bundle.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="escapes"):
+        build_docx(bundle, "main", tmp_path / "other.docx")

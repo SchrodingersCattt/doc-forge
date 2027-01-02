@@ -80,6 +80,29 @@ With a matching `--figure-manifest` file, panel ids must equal the declared pane
 order, and a mismatch fails. Without one the manifest records
 `"panel_check": "unverified"`. No pixels or OCR are inspected.
 
+## Reversible bundles
+
+A `docxmd` document in `bundle.json` may name its sidecar, and `md-build`
+reads it. Paths are bundle-relative.
+
+```json
+{"id": "si", "captions": "captions.json", "caption_prefix": "S", "caption_companion": "main"}
+```
+
+`caption_figures` lists figure declarations. Bundle captions are literal text,
+so a structured caption takes the number after the previous caption of its
+kind. The directive keeps the attribute line below it:
+
+```text
+{{caption:fig-response}}
+{: .CaptionClass}
+```
+
+Caption text in a bundle follows the
+[bundle inline syntax](docxmd-syntax.md), which has no `$...$` math.
+`md-build` writes `<output>.captions-manifest.json`. The directive and sidecar
+stay the editable source; `md-export` of a built DOCX gives literal captions.
+
 ## What is recorded
 
 The record holds SHA-256 digests of the sources, resolved text, sidecar, figure

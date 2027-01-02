@@ -157,7 +157,8 @@ def _sub_refs(line: str, replace) -> str:
 
 def _neighbor(lines: Sequence[str], index: int, step: int) -> str:
     index += step
-    while 0 <= index < len(lines) and not lines[index].strip():
+    # Blank lines and reversible-bundle attribute or comment lines are not content.
+    while 0 <= index < len(lines) and (not lines[index].strip() or lines[index].lstrip().startswith(("{:", "<!--"))):
         index += step
     return lines[index].strip() if 0 <= index < len(lines) else ""
 
@@ -177,9 +178,11 @@ def _check_placement(source: Path, lines: Sequence[str], index: int, caption: Ca
     if authored.match(before) or authored.match(after):
         raise ValueError(f"{where}: competing caption sources for {caption.id!r}; remove the authored caption")
     following = index + 1
-    while following < len(lines) and (not lines[following].strip() or re.match(r"^\s*Table\s+\w+\s*:", lines[following])):
+    while following < len(lines) and (
+        not lines[following].strip() or re.match(r"^\s*(\{:|Table\s+\w+\s*:)", lines[following])
+    ):
         following += 1
-    if following >= len(lines) or not lines[following].lstrip().startswith("|"):
+    if following >= len(lines) or not lines[following].lstrip().startswith(("|", "::: table")):
         raise ValueError(f"{where}: table caption {caption.id!r} must precede its table")
 
 
@@ -269,10 +272,12 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _place(sources: Sequence[Path], known: Mapping[str, Caption]):
+def _place(sources: Sequence[Path], known: Mapping[str, Caption], contents: Sequence[str] | None = None):
     """Read sources and locate every caption directive."""
 
-    originals = [source.read_text(encoding="utf-8-sig").splitlines() for source in sources]
+    if contents is None:
+        contents = [source.read_text(encoding="utf-8-sig") for source in sources]
+    originals = [content.splitlines() for content in contents]
     placements: list[dict[int, Caption]] = []
     placed: dict[str, str] = {}
     for source, lines in zip(sources, originals):
@@ -294,12 +299,12 @@ def _place(sources: Sequence[Path], known: Mapping[str, Caption]):
     return originals, placements, placed
 
 
-def _expand(originals, placements, render) -> list[str]:
+def _expand(originals, placements, render, pad: str = "\n") -> list[str]:
     texts = []
     for lines, found in zip(originals, placements):
         out = list(lines)
         for index, caption in found.items():
-            out[index] = f"\n{render(caption)}\n"
+            out[index] = f"{pad}{render(caption)}{pad}"
         texts.append("\n".join(out) + "\n")
     return texts
 
@@ -318,6 +323,107 @@ def _number_sources(sources, originals, placements, placed, prefix, end_matter_p
     if lost:
         raise ValueError(f"Captions were not recognized at their placement: {lost}")
     return numbers
+
+
+def _finish(originals, placements, known, numbers, external, literal: bool = False):
+    """Substitute numbered captions and references into the sources.
+
+    ``literal`` is for reversible bundles, where a caption is one paragraph
+    line that already carries its printed number.
+    """
+
+    used_external: dict[str, str] = {}
+
+    def reference(match: re.Match[str]) -> str:
+        ident, panel = match.group(1), match.group(2)
+        if ident in numbers:
+            number = numbers[ident]
+        elif ident in external:
+            number = used_external[ident] = external[ident]
+        else:
+            raise ValueError(f"Unresolved caption reference {match.group(0)}")
+        if panel and panel not in [item.label for item in known[ident].panels]:
+            raise ValueError(f"Unresolved panel reference {match.group(0)}")
+        return number + (panel or "")
+
+    def render(caption: Caption) -> str:
+        body = _sub_refs(caption.body(), reference)
+        if caption.kind == "table" and not caption.label and not literal:
+            return f"Table: {body}"
+        return f"{numbers[caption.id]}. {body}"
+
+    texts = []
+    for text in _expand(originals, placements, render, "" if literal else "\n"):
+        lines = text.split("\n")
+        visible = _visible_lines(lines)
+        texts.append("\n".join(_sub_refs(line, reference) if seen else line for line, seen in zip(lines, visible)))
+    return texts, used_external
+
+
+_LITERAL_CAPTION = re.compile(r"^(Figure|Scheme|Chart|Table)\s+([A-Za-z]*?)(\d+)\s*[.:|]", re.IGNORECASE)
+_MARKUP = re.compile(r"<[^>]*>|\{[^{}]*\}|[*_\[\]]")
+
+
+def _literal_numbers(originals, placements, prefix: str) -> dict[str, str]:
+    """Number bundle captions, which are literal text, in document order."""
+
+    sequence: list[Any] = []
+    reserved: set[str] = set()
+    for lines, found in zip(originals, placements):
+        visible = _visible_lines(lines)
+        for index, line in enumerate(lines):
+            if index in found:
+                sequence.append(found[index])
+                reserved.add(found[index].label)
+                continue
+            match = _LITERAL_CAPTION.match(_MARKUP.sub("", line).strip()) if visible[index] else None
+            if match:
+                kind = match.group(1).capitalize()
+                sequence.append(("table" if kind == "Table" else "figure", int(match.group(3))))
+                reserved.add(f"{kind} {match.group(2)}{match.group(3)}")
+    counters = {"figure": 0, "table": 0}
+    numbers: dict[str, str] = {}
+    for item in sequence:
+        if isinstance(item, tuple):
+            counters[item[0]] = item[1]
+        elif item.label:
+            numbers[item.id] = item.label
+            counters[item.kind] = int(re.search(r"\d+$", item.label).group())
+        else:
+            name = item.kind.capitalize()
+            counters[item.kind] += 1
+            while f"{name} {prefix}{counters[item.kind]}" in reserved:
+                counters[item.kind] += 1
+            numbers[item.id] = f"{name} {prefix}{counters[item.kind]}"
+    return numbers
+
+
+def expand_bundle_parts(
+    parts: Sequence[Path],
+    contents: Sequence[str],
+    captions: Path,
+    *,
+    numbering_prefix: str = "",
+    figures: Sequence[Path] = (),
+    companion_parts: Sequence[Path] = (),
+    companion_prefix: str = "",
+) -> tuple[list[str], dict[str, Any]]:
+    """Resolve captions inside reversible-bundle parts."""
+
+    known = load_captions(captions)
+    originals, placements, placed = _place(parts, known, contents)
+    numbers = _literal_numbers(originals, placements, numbering_prefix)
+    external: dict[str, str] = {}
+    if companion_parts:
+        other, other_placements, other_placed = _place(companion_parts, known)
+        if set(placed) & set(other_placed):
+            raise ValueError("Captions placed in both this document and its companion")
+        external = _literal_numbers(other, other_placements, companion_prefix)
+    texts, used_external = _finish(originals, placements, known, numbers, external, literal=True)
+    return texts, _record(
+        parts, texts, captions, known, placed, numbers, used_external, external, figures,
+        companion_parts, numbering_prefix, companion_prefix,
+    )
 
 
 def expand_captions(
@@ -352,32 +458,17 @@ def expand_captions(
         if repeated:
             raise ValueError(f"Captions placed in both this document and its companion: {repeated}")
         external = _number_sources(companions, other, other_placements, other_placed, companion_prefix, end_matter_placement)
-    used_external: dict[str, str] = {}
+    texts, used_external = _finish(originals, placements, known, numbers, external)
+    return texts, _record(
+        sources, texts, captions, known, placed, numbers, used_external, external, figures,
+        companions, numbering_prefix, companion_prefix,
+    )
 
-    def reference(match: re.Match[str]) -> str:
-        ident, panel = match.group(1), match.group(2)
-        if ident in numbers:
-            number = numbers[ident]
-        elif ident in external:
-            number = used_external[ident] = external[ident]
-        else:
-            raise ValueError(f"Unresolved caption reference {match.group(0)}")
-        if panel and panel not in [item.label for item in known[ident].panels]:
-            raise ValueError(f"Unresolved panel reference {match.group(0)}")
-        return number + (panel or "")
 
-    def render(caption: Caption) -> str:
-        body = _sub_refs(caption.body(), reference)
-        if caption.kind == "figure":
-            return f"{numbers[caption.id]}. {body}"
-        return f"{caption.label}. {body}" if caption.label else f"Table: {body}"
-
-    texts = []
-    for text in _expand(originals, placements, render):
-        lines = text.split("\n")
-        visible = _visible_lines(lines)
-        texts.append("\n".join(_sub_refs(line, reference) if seen else line for line, seen in zip(lines, visible)))
-
+def _record(
+    sources, texts, captions, known, placed, numbers, used_external, external, figures,
+    companions, numbering_prefix, companion_prefix,
+) -> dict[str, Any]:
     checks = _panel_checks([known[ident] for ident in placed], figures)
     order = list(known)
 
@@ -393,7 +484,7 @@ def expand_captions(
             record["metadata"] = dict(caption.metadata)
         return record
 
-    return texts, {
+    return {
         "schema": MANIFEST_SCHEMA,
         "numbering_prefix": numbering_prefix,
         "captions_file": _file_record(captions),
@@ -455,6 +546,6 @@ def write_caption_manifest(path: Path, record: Mapping[str, Any]) -> None:
 
 
 __all__ = [
-    "Caption", "MANIFEST_SCHEMA", "Panel", "SCHEMA", "expand_captions", "load_captions", "resolve_captions",
+    "Caption", "MANIFEST_SCHEMA", "Panel", "SCHEMA", "expand_bundle_parts", "expand_captions", "load_captions", "resolve_captions",
     "write_caption_manifest",
 ]
