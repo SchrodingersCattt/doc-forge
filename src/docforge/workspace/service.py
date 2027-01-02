@@ -17,7 +17,7 @@ from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import expand_confined_tex, implicit_files, materialized_inputs, tex_graphic_paths
 from ..contracts import Digest, InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
-from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
+from ..data import KEYED_FORMATS, DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
@@ -553,7 +553,7 @@ def _arguments(
                 inputs.data(ref.id)
                 try:
                     artifact = inputs.registry.get(ref.id)
-                    datum = resolver.resolve_table(ref) if artifact.format == "table" and not ref.selector else resolver.resolve(ref)
+                    datum = resolver.resolve_table(ref) if artifact.format in KEYED_FORMATS and not ref.selector else resolver.resolve(ref)
                 except DataError:
                     continue
                 versions[evidence.ref] = datum.version

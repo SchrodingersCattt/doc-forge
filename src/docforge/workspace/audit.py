@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import Digest, ResourceRef, parse_ref, version_id
-from ..data import DataError, DataResolver, load_lock, load_registry
+from ..data import KEYED_FORMATS, DataError, DataResolver, load_lock, load_registry
 from ..data.formats import table_delimiter
 from ..obligations import AuditPolicy, EvidenceError, EvidenceResolver, FileEvidenceResolver, ReceiptStore, load_policy
 from ..obligations.resolver import ArtifactEntry, artifact_name
@@ -67,7 +67,7 @@ class _ScientificEvidenceResolver(FileEvidenceResolver):
         version = None
         if artifact is not None:
             try:
-                current = self._data.resolve_table(ref) if artifact.format == "table" else self._data.resolve(ref)
+                current = self._data.resolve_table(ref) if artifact.format in KEYED_FORMATS else self._data.resolve(ref)
             except DataError:
                 raise EvidenceError("audit evidence could not resolve against the scientific data snapshot") from None
             if self._digests[entry.ref] != current.payload_digest:

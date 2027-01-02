@@ -293,11 +293,11 @@ def selectors_overlap(artifact_format: str, first: str, second: str) -> bool:
     if not first or not second:
         return True
     try:
-        if artifact_format == "json":
+        if artifact_format in {"json", "npy", "npz", "cif"}:
             one, two = parse_pointer(first), parse_pointer(second)
             shared = min(len(one), len(two))
             return one[:shared] == two[:shared]
-        if artifact_format == "table":
+        if artifact_format in {"table", "jsonl"}:
             left, right = parse_table_selector(first), parse_table_selector(second)
             if left.column and right.column and left.column != right.column:
                 return False

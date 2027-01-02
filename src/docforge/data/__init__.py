@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from .emit import RECEIPT_SUFFIX, RecordedRun, import_artifact, receipt_path_for, recorded_run
 from .errors import DataError
+from .adapters import KEYED_FORMATS, SHIPPED_FORMATS
 from .formats import BUILTIN_FORMATS, Table, parse_payload, register_format, registered_formats
 from .lineage import (
     USAGE_SCHEMA,
@@ -85,8 +86,8 @@ from .selectors import (
 )
 
 __all__ = [
-    "BUILTIN_FORMATS", "CONVENTIONAL_ROLES", "DATA_SCHEMA", "DEFAULT_LOCK", "DEFAULT_REGISTRY", "LOCK_SCHEMA",
-    "LOCK_STATES", "RECEIPT_SUFFIX", "RESOLVE_MODES", "UNCERTAINTY_NOTATIONS", "USAGE_SCHEMA", "VALUE_KINDS",
+    "BUILTIN_FORMATS", "CONVENTIONAL_ROLES", "DATA_SCHEMA", "DEFAULT_LOCK", "DEFAULT_REGISTRY", "KEYED_FORMATS", "LOCK_SCHEMA",
+    "LOCK_STATES", "RECEIPT_SUFFIX", "RESOLVE_MODES", "SHIPPED_FORMATS", "UNCERTAINTY_NOTATIONS", "USAGE_SCHEMA", "VALUE_KINDS",
     "ArtifactStatus", "Consumer", "Conversion", "DataArtifact", "DataError", "DataLock", "DataRegistry",
     "DataResolver", "DerivedArtifact", "FormattedQuantity", "Impact", "Lineage", "LockChange", "LockDiff",
     "LockEntry", "LockReport", "Observation", "Quantity", "RecordedRun", "ResolvedDatum", "ResolvedTable", "Table",
