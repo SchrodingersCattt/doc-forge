@@ -93,6 +93,8 @@ class DocumentProjection:
     canonical_revision: str | None = None
     source_identity: tuple[tuple[str, str], ...] = ()
     citation_record: Mapping[str, Any] | None = None
+    # Formatted entries for HTML whose citation numbers come from the DOCX build.
+    reference_texts: Mapping[str, str] | None = None
 
     def figure_sizes(self, root: Path) -> dict[Path, tuple[int, int]]:
         return {confined_path(root, asset.path, allow_missing=False): asset.size
@@ -752,12 +754,21 @@ def prepare_workspace(
         )
         for id, projection in projections.items()
     }
+    from .backends import HtmlConfig
+    from .citations import apply_html_citations, reference_texts
+
     docx_citation_owners = {
         item.target for item in builds if item.output_format == "docx" and item.writes_citations
     }
+    for target in docx_citation_owners & projections.keys():
+        sources = {item.output_format: item.config.value for item in builds if item.target == target}
+        if isinstance(sources.get("html"), HtmlConfig):
+            config = sources["html"] if sources["html"].bibliography is not None else sources["docx"]
+            if config.bibliography is not None and Path(config.bibliography).suffix.lower() == ".json":
+                projections[target] = replace(projections[target], reference_texts=reference_texts(
+                    root, str(config.bibliography), config.bibliography_profile,
+                ))
     citation_records: dict[str, Mapping[str, Any]] = {}
-    from .backends import HtmlConfig
-    from .citations import apply_html_citations
 
     for item in builds:
         if item.output_format != "html" or item.target in docx_citation_owners or item.target not in projections:
