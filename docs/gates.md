@@ -320,6 +320,14 @@ Not covered: captions in text boxes, headers or table cells; vector (EMF/WMF)
 figures and equation-only captions that do not map (they are `unverified`);
 wide tables and figure width; and floating (anchored) figures.
 
+Known limits of the measurements:
+
+- Blank lines with line spacing of 1.5 or more between a figure and its caption
+  can put them over 48 pt apart, which is reported as detached.
+- Tables in the right column of a two-column page, and table rows that break
+  across pages, are reported `unverified`.
+- The near-empty check uses the margins of the last section for every page.
+
 The near-empty check is a height threshold: it does not prove that a better
 break exists. Table row checks match the cells of each row, so tables with math or generated numbering in cells are `unverified`.
 Each caption record also has the section's `columns` and `column_span` (`full`

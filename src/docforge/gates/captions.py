@@ -36,8 +36,9 @@ STAGE_KIND = "caption-layout"
 
 _EMU_PER_POINT = 12700
 _LABEL = re.compile(
-    r"^\s*(?:Supplementary\s+|Supporting\s+|Extended\s+Data\s+)?(Figure|Fig\.|Scheme|Chart|Table)"
-    r"\s*[A-Z]?\d+(?:\.\d+)*\s*[.:|]",
+    r"^\s*(?:(?:Supplementary\s+|Supporting\s+|Extended\s+Data\s+)?(Figure|Fig\.|Scheme|Chart|Table)"
+    r"\s*[A-Z]?\d+(?:\.\d+)*\s*[.:|]"
+    r"|([\u56fe\u8868])\s*[A-Z]?\d+(?:[.-]\d+)*(?:\s|[.:|\uff1a\u3001]|$))",
     re.IGNORECASE,
 )
 # Style ids that template layout already treats as figure captions without
@@ -273,7 +274,7 @@ def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int, list[st
             continue
         label = _LABEL.match(text)
         before, after = neighbour(position, -1), neighbour(position, 1)
-        table_label = bool(label) and label[1].casefold() == "table"
+        table_label = bool(label) and (label[1] or label[2]).casefold() in {"table", "\u8868"}
         beside = [at for at in (before, after) if at is not None]
         adjacent = any(data_table(at) for at in beside) if table_label else (
             position in owned or any(at in owned for at in beside)
@@ -284,7 +285,7 @@ def _read_docx(path: Path) -> tuple[list[_Caption], list[_Drawing], int, list[st
             label is None and after is not None and data_table(after) and before not in owned
         )
         kinds[position] = "table" if table else "figure"
-        labels[position] = label[0].strip().rstrip(".:|") if label else ""
+        labels[position] = label[0].strip().rstrip(".:|\uff1a\u3001") if label else ""
 
     follows = {
         position: neighbour(position, -1) for position in kinds
@@ -479,18 +480,29 @@ def _row_pages(
     return (pages, start, at) if pages else None
 
 
+def _running_art(path: Path) -> list[tuple[float, float]]:
+    """Sizes in points of the drawings placed in headers and footers."""
+
+    from docx.oxml.ns import qn
+
+    sizes: list[tuple[float, float]] = []
+    for section in _open_docx(path).sections:
+        for part in (
+            section.header, section.footer, section.first_page_header, section.first_page_footer,
+            section.even_page_header, section.even_page_footer,
+        ):
+            if not part.is_linked_to_previous:
+                sizes += [
+                    (int(e.get("cx", 0)) / _EMU_PER_POINT, int(e.get("cy", 0)) / _EMU_PER_POINT)
+                    for e in part._element.iter(qn("wp:extent"))
+                ]
+    return sizes
+
+
 def _near_empty_pages(
     document: Any, lines: list[_Line], section: _Section, forced: list[str], fraction: float,
+    running: list[tuple[float, float]],
 ) -> list[tuple[int, float]]:
-    art = [
-        [tuple(info["bbox"]) for info in page.get_image_info()] + [tuple(item["rect"]) for item in page.get_drawings()]
-        for page in document
-    ]
-    # Art at the same place on several pages is a running header or footer.
-    counts: dict[tuple[int, ...], int] = {}
-    for boxes in art:
-        for key in {tuple(round(value) for value in box) for box in boxes}:
-            counts[key] = counts.get(key, 0) + 1
     found = []
     for number, page in enumerate(document, 1):
         if number == 1:
@@ -498,13 +510,21 @@ def _near_empty_pages(
         low, high = section.top - 2, page.rect.height - section.bottom + 2
         own = [line for line in lines if line.page == number and line.y0 >= low and line.y1 <= high]
         spans = [(line.y0, line.y1) for line in own]
-        spans += [
-            (box[1], box[3]) for box in art[number - 1]
-            if box[1] >= low and box[3] <= high and counts[tuple(round(value) for value in box)] == 1
-        ]
+        # Only art inside the body area counts; body figures may repeat a size
+        # and place from page to page, so only header and footer sizes are skipped.
+        art = [tuple(info["bbox"]) for info in page.get_image_info()]
+        art = [
+            box for box in art
+            if not any(abs(box[2] - box[0] - w) <= 2 and abs(box[3] - box[1] - h) <= 2 for w, h in running)
+        ] + [tuple(item["rect"]) for item in page.get_drawings()]
+        spans += [(box[1], box[3]) for box in art if box[1] >= low and box[3] <= high]
         used = (max(b for _, b in spans) - min(a for a, _ in spans)) / section.height if spans else 0.0
         first = own[0].norm if own else ""
-        if used < fraction and not (first and any(text.startswith(first) for text in forced)):
+        # A list number may precede the text of a paragraph after a break.
+        intended = first and any(
+            text.startswith(first) or (len(text) >= 4 and 0 <= first.find(text) <= 8) for text in forced
+        )
+        if used < fraction and not intended:
             found.append((number, round(used, 3)))
     return found
 
@@ -618,7 +638,7 @@ def _figure_place(
 
 def _check_table(
     caption: _Caption, found: list[_Line], pieces: list[_Line], section: _Section, document: Any,
-    record: dict[str, Any], name: str, add: Any,
+    record: dict[str, Any], name: str, add: Any, *, chained: bool = False,
 ) -> None:
     """Keep a table caption with the rows next to it and flag one-row continuations."""
 
@@ -650,7 +670,7 @@ def _check_table(
         return
     near = pages[-2:] if above else pages[:2]
     edge = found[0].page if above else found[-1].page
-    attached = all(page == edge for page in near)
+    attached = all(page == edge for page in near) and (not chained or first.page == last.page)
     data = [page for page, header in zip(pages, caption.headers) if not header]
     short = len(data) > 1 and data[-1] != data[0] and data.count(data[-1]) == 1
     record.update(table_rows_attached=attached, one_row_continuation=short)
@@ -682,6 +702,8 @@ def measure_captions(
         add("unverified", "unchecked", f"{label or 'a caption paragraph'}: looks like a caption but was not checked "
             "(inside a table or content control, or not next to a figure or table)")
     ends: dict[int, _Line] = {}
+    starts: dict[int, _Line] = {}
+    table_checks: list[tuple[_Caption, list[_Line], _Section, dict[str, Any], str]] = []
     with fitz.open(pdf) as document:
         lines = _pdf_lines(document, sections[-1])
         pieces = _pdf_lines(document, merge=False)
@@ -708,7 +730,7 @@ def measure_captions(
                 add("unverified", "mapping", f"{name}: cannot map to the rendered PDF, {reason}", record)
                 continue
             found = [lines[index] for index in matches[0]]
-            ends[caption.index] = found[-1]
+            starts[caption.index], ends[caption.index] = found[0], found[-1]
             section = sections[owner[caption.position]]
             width = (section.width - section.gap * (section.columns - 1)) / section.columns
             extent = max(line.x1 for line in found) - min(line.x0 for line in found)
@@ -730,7 +752,8 @@ def measure_captions(
             if len(record["pages"]) > 1 and not policy.allow_caption_page_split:
                 add("failed", "page_split", f"{name}: caption is split across pages {record['pages']}", record)
             if caption.kind == "table":
-                _check_table(caption, found, pieces, section, document, record, name, add)
+                if caption.follows is None:
+                    table_checks.append((caption, found, section, record, name))
             elif policy.keep_with_figure and caption.follows is not None:
                 last = ends.get(caption.follows)
                 if last is None:
@@ -758,10 +781,17 @@ def measure_captions(
                 if not adjacent:
                     add("failed", "figure_detached",
                         f"{name}: caption is not next to its figure (pages {figure_pages})", record)
+        for caption, found, section, record, name in table_checks:
+            # Continuation paragraphs (a translation) belong to the caption.
+            last, tail = caption.index, found
+            for other in captions:
+                if other.follows == last and other.index in ends:
+                    last, tail = other.index, [found[0], ends[other.index]]
+            _check_table(caption, tail, pieces, section, document, record, name, add, chained=last != caption.index)
         pages = len(document)
         if policy.near_empty_page_fraction is not None:
             for number, used in _near_empty_pages(
-                document, lines, sections[-1], forced, policy.near_empty_page_fraction,
+                document, lines, sections[-1], forced, policy.near_empty_page_fraction, _running_art(Path(docx)),
             ):
                 add("failed", "near_empty_page", f"page {number} is nearly empty: {used:.0%} of the text height is used")
     states = {item["status"] for item in findings}
@@ -854,8 +884,12 @@ def _apply_controls(source: Path, output: Path, policy: CaptionPolicy, scales: M
         if not policy.allow_caption_page_split:
             keep(paragraph, lines=True)
             actions.append(f"{name}: keep lines together")
-        if caption.follows is not None and policy.keep_with_figure:
+        if caption.follows is not None and (policy.keep_with_figure or caption.kind == "table"):
             keep(blocks[captions[caption.follows - 1].position], following=True)
+            if caption.kind == "table":
+                after = next((b for b in blocks[caption.position + 1:] if b.tag == qn("w:tbl") or _element_text(b).strip()), None)
+                if after is not None and after.tag == qn("w:tbl"):
+                    keep(paragraph, following=True)
         if caption.kind == "figure" and policy.keep_with_figure and caption.drawings:
             positions = [caption.position, *(at for _, at in caption.drawings)]
             for block in blocks[min(positions):max(positions)]:

@@ -479,6 +479,8 @@ def test_running_header_art_does_not_hide_a_near_empty_page(tmp_path: Path) -> N
     document = Document()
     document.add_paragraph("Opening.")
     document.sections[0].top_margin = Inches(0.5)
+    header = document.sections[0].header.paragraphs[0]
+    header.add_run().add_picture(str(_png(tmp_path / "f.png")), width=Pt(200), height=Pt(100))
     document.save(tmp_path / "logo.docx")
     pages = [[("img", 90, 40), ("text", 90, 400, "Opening.")], [("img", 90, 40), ("text", 90, 300, "Stray.")]]
     report = measure_captions(
@@ -539,6 +541,53 @@ def test_identical_headers_below_captioned_tables_use_the_own_table(tmp_path: Pa
              [*_cells(90, "Sample", "Area"), *_cells(110, "s2", "20"), ("text", 90, 130, "Table 2. Second.")]]
     report = _check(docx, _placed(tmp_path, pages))
     assert [item["table_rows_attached"] for item in report["captions"]] == [True, True]
+
+
+def test_repeated_body_images_are_content_not_running_art(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, ["img", "img"])
+    pages = [[("img", 90, 80)], [("img", 90, 80)], [("img", 90, 80)]]
+    report = measure_captions(docx, _placed(tmp_path, pages), CaptionPolicy(near_empty_page_fraction=0.1))
+    assert "caption.near_empty_page" not in _codes(report), report["findings"]
+
+
+def test_auto_numbered_heading_after_a_break_is_intentional(tmp_path: Path) -> None:
+    document = Document()
+    document.add_paragraph("Opening.").add_run().add_break(WD_BREAK.PAGE)
+    document.add_paragraph("Methods section")
+    document.save(tmp_path / "numbered.docx")
+    pages = [[("text", 90, 100, "Opening.")], [("text", 90, 100, "2. Methods section")]]
+    report = measure_captions(
+        tmp_path / "numbered.docx", _placed(tmp_path, pages), CaptionPolicy(near_empty_page_fraction=0.1),
+    )
+    assert "caption.near_empty_page" not in _codes(report), report["findings"]
+
+
+def test_bilingual_table_captions_use_the_table_budget_and_stay_with_the_table(tmp_path: Path) -> None:
+    docx = _flow_docx(tmp_path, [
+        ("cap", "表1 Values measured."), ("cap", "Table 1. Values measured."), ("table", [["alpha"], ["beta"]]),
+    ])
+    together = [[("text", 90, 100, "表1 Values measured."), ("text", 90, 116, "Table 1. Values measured."),
+                 ("text", 90, 132, "alpha"), ("text", 90, 148, "beta")]]
+    policy = CaptionPolicy(figure_max_lines=5, table_max_lines=2, keep_with_figure=False)
+
+    def run(pages: list) -> dict:
+        document = fitz.open()
+        for items in pages:
+            page = document.new_page(width=612, height=792)
+            for _, x, y, text in items:
+                page.insert_text((x, y), text, fontsize=10, fontname="china-s")
+        document.save(tmp_path / "bilingual.pdf")
+        return measure_captions(docx, tmp_path / "bilingual.pdf", policy)
+
+    report = run(together)
+    assert report["status"] == "passed", report["findings"]
+    assert [item["kind"] for item in report["captions"]] == ["table", "table"]
+    split = [together[0][:1], together[0][1:]]
+    assert _codes(run(split)) == ["caption.table_detached"]
+    strict = CaptionPolicy(table_max_lines=1)
+    wrapped = [[("text", 90, 86, "表1 Values"), ("text", 90, 100, "measured."), *together[0][1:]]]
+    policy = strict
+    assert _codes(run(wrapped)) == ["caption.line_budget"]
 
 
 LIBREOFFICE = pytest.mark.skipif(_soffice() is None, reason="LibreOffice (soffice) is unavailable")
