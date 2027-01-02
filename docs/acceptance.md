@@ -34,7 +34,8 @@ Test names below refer to these files: **E** `tests/test_epic_acceptance.py`,
 | V4 insets | met | E `test_inset_sits_on_its_host_keeps_its_identity_and_cannot_hide_a_record` |
 | V4 layout constraints | met | E `test_layout_constraints_that_cannot_hold_are_refused` |
 | V4 external SVG | met | E `test_external_svg_stays_vector_in_svg_and_reports_raster_elsewhere`, E `test_hostile_svg_asset_is_refused` |
-| V4 vector content in PDF figure exports | open | The PDF export is a raster page. Its capability report says so. |
+| V4 vector content in PDF figure exports | met with PyMuPDF installed, otherwise reported as unavailable | E `test_pdf_export_keeps_vector_marks_text_and_size_or_reports_the_loss` |
+| V4 vector figure content inside manuscripts | open | HTML keeps native marks as vectors. DOCX and its PDF embed the PNG export at the saved dpi. |
 | V4 structured captions and rendered layout | open in this ledger | Tracked in #85 |
 | V5 claims, relations, scope, impact and review freshness | met | S `test_scientific_tensor_review_invalidates_equal_rounding_after_reanalysis`, `tests/test_arguments_*.py` |
 | V5 anchors on figures and tables in TeX | met | E `test_float_labels_are_anchors_links_and_survive_a_latex_round_trip` |

@@ -493,6 +493,33 @@ def test_external_svg_stays_vector_in_svg_and_reports_raster_elsewhere(tmp_path:
         assert raster.getpixel((raster.width // 4, raster.height // 2))[:3] == pytest.approx((0xDD, 0x88, 0x33), abs=3)
 
 
+def test_pdf_export_keeps_vector_marks_text_and_size_or_reports_the_loss(plots: Path, monkeypatch) -> None:
+    fitz = pytest.importorskip("fitz")
+    (plots / "scheme.svg").write_text(SVG.format(""), encoding="utf-8")
+    spec = _pair(legend="top", extra=(PanelSpec("scheme", "asset", path="scheme.svg"),))
+    figure = resolve_figure(spec, workspace=plots)
+    artifact = render_figure(figure, format="pdf")
+    assert artifact.payload == render_figure(figure, format="pdf").payload
+    with fitz.open(stream=artifact.payload, filetype="pdf") as pdf:
+        page = pdf[0]
+        assert not page.get_images() and len(page.get_drawings()) >= 7
+        assert {"low", "high", "mid"} <= set(page.get_text().split())
+        size = tuple(value * 25.4 / 72 for value in (page.rect.width, page.rect.height))
+        assert size == pytest.approx((140, 70), abs=0.01)
+    written = write_figure(artifact, plots / "pair.pdf")
+    assert written.digest == digest_bytes((plots / "pair.pdf").read_bytes())
+
+    def status(item) -> str:
+        return next(entry.status for entry in item.capabilities.capabilities if entry.name == "figure.vector")
+
+    assert status(artifact) == "supported"
+    monkeypatch.setitem(sys.modules, "fitz", None)
+    native = resolve_figure(_pair(), workspace=plots)
+    raster = render_figure(native, format="pdf")
+    assert status(raster) == "unavailable"
+    assert write_figure(raster, plots / "raster.pdf").output.is_file()
+
+
 @pytest.mark.parametrize("hostile", [
     "<script>alert(1)</script>", '<rect onload="alert(1)"/>', '<image href="https://example.invalid/a.png"/>',
     '<use xlink:href="other.svg#part"/>', '<rect style="fill:url(https://example.invalid/a)"/>',

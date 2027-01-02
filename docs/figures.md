@@ -132,8 +132,8 @@ figure saved before the composition fields existed keeps its version.
 
 An SVG asset must embed everything it uses. Scripts, event handlers,
 animation, foreign content, entity declarations and outside references are
-refused. SVG exports keep the asset as vector content with ids scoped to
-its panel. HTML, PNG and PDF use a raster drawn by the optional PyMuPDF
+refused. SVG and vector PDF exports keep the asset as vector content with ids scoped to
+its panel. HTML and PNG use a raster drawn by the optional PyMuPDF
 renderer (`docforge[pdf]`), so resolution fails without it. That renderer
 ignores gradients, patterns, filters, masks and style sheets. An asset with one of
 these is refused, except for the line join and cap defaults that plotting
@@ -218,8 +218,9 @@ docforge figure export trend --workspace project -o dist/trend.html
 `--registry` and `--lock` name workspace-relative data files. The extension
 selects the export format unless `--format` is supplied. `--force` replaces
 an existing export only after verification. PNG records pixel dimensions
-and density, SVG keeps native marks and axes as vectors, and PDF is a raster
-representation. Raster formats round physical dimensions to their pixel
+and density, SVG keeps native marks and axes as vectors, and so does PDF when the
+optional PyMuPDF renderer is installed. Without it, PDF is a raster page and
+the capability report states `unavailable` for vector content. Raster formats round physical dimensions to their pixel
 grid. Embedded assets and scene captures remain raster in all formats.
 
 `render_figure` returns the rendered bytes, SHA-256 digest, a
