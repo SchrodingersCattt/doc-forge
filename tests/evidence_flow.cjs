@@ -12,6 +12,7 @@ class El {
 global.document={createElement:t=>new El(t)};
 global.window={};
 require('../src/docforge/html/static/provenance.js');
+require('../src/docforge/html/static/source-links.js');
 const root=new El('div');
 const source={title:'Input',kind:'entity',stage:'Raw file'};
 const action={title:'clean.py',kind:'activity',summary:'Drop empty records'};
@@ -23,6 +24,7 @@ const inspector=new window.ProvenanceInspector(root,{nodes:{a:source,b:action,c:
 function labels(){
  return root.all().filter(n=>n.className==='df-node' || n.className?.startsWith('df-node ')).map(n=>n.children[1].textContent);
 }
+inspector.onReferences=window.DocForgeSourceLinks;
 inspector.inspect('c');
 assert.deepEqual(labels(),['Input','clean.py','Report']);
 assert.deepEqual(root.all().filter(n=>n.tag==='a').map(n=>n.textContent),['code']);

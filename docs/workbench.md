@@ -176,7 +176,10 @@ path is navigation history, not another set of scientific dependencies.
 
 A node can carry a flow list of stage, title and detail strings for a
 reader-facing explanation, plus links with label and HTTPS url. Link text
-uses textContent and links with credentials or non-HTTPS schemes are ignored.
+uses textContent and links with credentials or non-HTTPS schemes are ignored. The multi-file reader
+shows these links. The single-page inspector does not. A page that embeds
+provenance.js can also load source-links.js and set
+inspector.onReferences=window.DocForgeSourceLinks.
 ReviewGraph occurrences inherit these fields from their first applicable
 source. A binder can expose table(document_id, number) to attach table-level
 sources, verification, flow and source references independently of cell bindings.

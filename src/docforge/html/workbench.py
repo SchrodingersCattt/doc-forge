@@ -426,7 +426,7 @@ def _page(tree, out, doc, index, panels, assets, standalone=False, compact=False
     _save(tree, out, scripts)
 
 
-_CORE = ("provenance.js", "figures.js", "workbench.js")
+_CORE = ("provenance.js", "source-links.js", "figures.js", "workbench.js")
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'"
