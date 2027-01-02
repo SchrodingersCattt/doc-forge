@@ -55,7 +55,7 @@ docforge = "docforge.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-docforge = ["html/vendor/katex/*", "html/static/*"]
+docforge = ["html/vendor/katex/*", "html/static/*", "workbench/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
