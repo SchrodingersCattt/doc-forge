@@ -169,6 +169,8 @@ class AssemblyResult:
     metadata_style_conflicts: tuple[Mapping[str, object], ...] = ()
     caption_prototype_roles: tuple[str, ...] = ()
     require_author_info: bool = False
+    captions: Mapping[str, object] | None = None
+    caption_inputs: tuple[Path, tuple[Path, ...], tuple[Path, ...]] | None = None
 
 
 def sha256_file(path: Path) -> str:
@@ -2721,6 +2723,11 @@ def assemble_markdown_template(
     style_authority: object | None = None,
     figure_sizes: FigureSizes | None = None,
     clean_core_comments: bool = False,
+    captions_path: Path | None = None,
+    caption_figures: Sequence[Path] = (),
+    caption_companions: Sequence[Path] = (),
+    companion_prefix: str = "",
+    companion_end_matter_placement: str = "source",
 ) -> AssemblyResult:
     requested_style_profile = style_profile
     validate_output_path(output)
@@ -2803,11 +2810,29 @@ def assemble_markdown_template(
         )
     else:
         citation_style = CitationStyle.by_name(citation_format)
+    caption_texts: list[str | None] = [None] * len(inputs)
+    caption_record = None
+    if captions_path is not None:
+        from ..captions import expand_captions, reject_leftover_directives
+
+        if metadata_path is not None:
+            reject_leftover_directives(metadata_path.name, metadata_path.read_text(encoding="utf-8-sig"))
+        caption_texts, caption_record = expand_captions(
+            inputs, captions_path, numbering_prefix=numbering_prefix, figures=caption_figures,
+            companions=caption_companions, companion_prefix=companion_prefix,
+            end_matter_placement=end_matter_placement,
+            companion_end_matter_placement=companion_end_matter_placement,
+        )
+    elif metadata_path is not None:
+        from ..captions import reject_leftover_directives
+
+        reject_leftover_directives(metadata_path.name, metadata_path.read_text(encoding="utf-8-sig"))
     blocks = tuple(
         block
-        for path in inputs
+        for path, caption_text in zip(inputs, caption_texts)
         for block in parse_markdown(
             path,
+            text=caption_text,
             strip_comments=not keep_comments,
             table_notes=table_notes,
             table_note_diagnostics=table_note_diagnostics,
@@ -3581,6 +3606,11 @@ def assemble_markdown_template(
     verification["metadata_style_conflicts"] = [dict(item) for item in metadata_style_conflicts]
     verification["caption_prototype_roles"] = list(caption_prototype_roles)
     return AssemblyResult(
+        captions=caption_record,
+        caption_inputs=(
+            (Path(captions_path), tuple(map(Path, caption_figures)), tuple(map(Path, caption_companions)))
+            if captions_path is not None else None
+        ),
         output=output,
         title=resolved_title,
         citation_map=mapping,
@@ -3999,6 +4029,11 @@ def write_assembly_sidecars(
         descriptors["bibliography"] = _descriptor(bibliography_path)
     if citation_base_path is not None:
         descriptors["citation_base"] = _descriptor(citation_base_path)
+    if result.caption_inputs is not None:
+        sidecar, figures, companions = result.caption_inputs
+        descriptors["captions"] = _descriptor(sidecar)
+        descriptors["caption_figures"] = [_descriptor(path) for path in figures]
+        descriptors["caption_companions"] = [_descriptor(path) for path in companions]
     manifest_path, checksum_file = _assembly_sidecar_destinations(
         result.output,
         manifest_dir=manifest_dir,
@@ -4058,6 +4093,7 @@ def write_assembly_sidecars(
         "figures": [dict(figure) for figure in result.figures],
         "tables": [dict(table) for table in result.tables],
         "numbering_prefix": result.numbering_prefix,
+        **({"structured_captions": result.captions} if result.captions is not None else {}),
         "template_sections": {
             "before": result.template_sections_before,
             "after": result.template_sections_after,

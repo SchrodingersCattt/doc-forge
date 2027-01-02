@@ -267,7 +267,37 @@ def _bundle_file(bundle: Path, value: object, *, entry: str) -> Path:
 
 
 class _Writer:
-    def __init__(self, bundle: Path, document: dict) -> None:
+    def _resolve_captions(self, parts: list, texts: list[str]) -> list[str]:
+        """Expand the document's structured captions; bundle files stay untouched."""
+
+        from ..captions import expand_bundle_parts
+
+        sidecar = self._bundle_file(self.document["captions"], entry="bundle.json captions")
+        figures = [
+            self._bundle_file(name, entry="bundle.json caption_figures")
+            for name in self.document.get("caption_figures", [])
+        ]
+        companion_parts: list[Path] = []
+        prefix = ""
+        companion = self.document.get("caption_companion")
+        if companion is not None:
+            other = next((doc for doc in self.documents if doc.get("id") == companion), None)
+            if other is None:
+                raise ValueError(f"bundle.json caption_companion {companion!r} is not a document")
+            prefix = other.get("caption_prefix", "")
+            companion_parts = [
+                self._bundle_file(name, entry="bundle.json companion parts") for name in other.get("parts", [])
+            ]
+        paths = [self._bundle_file(name, entry="bundle.json parts") for name in parts]
+        texts, self.caption_record = expand_bundle_parts(
+            paths, texts, sidecar, numbering_prefix=self.document.get("caption_prefix", ""),
+            figures=figures, companion_parts=companion_parts, companion_prefix=prefix,
+        )
+        self.inputs += [sidecar, *figures]
+        return texts
+
+    def __init__(self, bundle: Path, document: dict, documents: list = ()) -> None:
+        self.documents = documents
         self.bundle = bundle
         self.document = document
         # Every file the build reads, so the output cannot overwrite one.
@@ -289,6 +319,13 @@ class _Writer:
             self._bundle_file(name, entry=f"bundle.json parts[{index}]").read_text(encoding="utf-8")
             for index, name in enumerate(parts)
         ]
+        self.caption_record = None
+        if document.get("captions") is not None:
+            texts = self._resolve_captions(parts, texts)
+        from ..captions import reject_leftover_in_bundle
+
+        for name, text in zip(parts, texts):
+            reject_leftover_in_bundle(str(name), text)
         self.parts = [parse_part(text) for text in texts]
         self._numbered_comments = {
             int(value)
@@ -753,10 +790,17 @@ def build_docx(bundle: Path, doc_id: str, output: Path, *, overwrite: bool = Fal
     document = next((doc for doc in manifest["documents"] if doc["id"] == doc_id), None)
     if document is None:
         raise ValueError(f"Document {doc_id!r} is not in {manifest_path}")
-    writer = _Writer(bundle, document)
+    writer = _Writer(bundle, document, manifest["documents"])
     package = writer.build()
     validate_output_path(output, sources=(manifest_path, *writer.inputs))
+    record_path = Path(output).with_suffix(".captions-manifest.json")
+    if writer.caption_record is not None and record_path.exists() and not overwrite:
+        raise FileExistsError(f"Output exists: {record_path}")
     package.write(output, overwrite=overwrite)
+    if writer.caption_record is not None:
+        from ..captions import write_caption_manifest
+
+        write_caption_manifest(Path(output).with_suffix(".captions-manifest.json"), writer.caption_record)
     return output
 
 

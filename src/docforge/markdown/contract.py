@@ -71,10 +71,10 @@ def _role(block: Block) -> str:
     }.get(block.kind, "body")
 
 
-def _block_audit(inputs: Sequence[Path], *, keep_comments: bool) -> tuple[dict[str, Any], ...]:
+def _block_audit(inputs: Sequence[Path], *, keep_comments: bool, texts: Sequence[str] = ()) -> tuple[dict[str, Any], ...]:
     records: list[dict[str, Any]] = []
     for source_index, source in enumerate(inputs):
-        blocks = parse_markdown(source, strip_comments=not keep_comments)
+        blocks = parse_markdown(source, strip_comments=not keep_comments, text=texts[source_index] if texts else None)
         for index, block in enumerate(blocks):
             record = {
                 "source_index": source_index,
@@ -296,7 +296,18 @@ def build_docx_contract(
     # assembly path.  Opening a real DOTX directly with python-docx fails on
     # its template content type before semantic preflight can run.
     roles = discover_template_styles(_load_template_document(template_path), strict=True)
-    blocks = _block_audit(source_paths, keep_comments=bool(options.get("keep_comments", False)))
+    texts: list[str] = []
+    if options.get("captions_path") is not None:
+        from ..captions import expand_captions
+
+        texts, _record = expand_captions(
+            source_paths, options["captions_path"], numbering_prefix=options.get("numbering_prefix", ""),
+            figures=options.get("caption_figures", ()), companions=options.get("caption_companions", ()),
+            companion_prefix=options.get("companion_prefix", ""),
+            companion_end_matter_placement=options.get("companion_end_matter_placement", "source"),
+            end_matter_placement=options.get("end_matter_placement", "source"),
+        )
+    blocks = _block_audit(source_paths, keep_comments=bool(options.get("keep_comments", False)), texts=texts)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".docforge-contract-", dir=output.parent) as temporary:
         stage = Path(temporary)
