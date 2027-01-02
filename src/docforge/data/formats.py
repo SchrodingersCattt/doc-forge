@@ -84,11 +84,20 @@ class Table:
                 )
             index[identity] = number
         object.__setattr__(self, "_positions", positions)
+        object.__setattr__(self, "_index", index)
 
     def key_of(self, row: tuple[Any, ...]) -> dict[str, str]:
         """The key of *row* as ``{key column: value}``."""
 
         return {name: row[position] for name, position in zip(self.key, self._positions)}  # type: ignore[attr-defined]
+
+    def find(self, key: dict[str, str]) -> tuple[Any, ...] | None:
+        """The one record whose complete key is *key*, without scanning the table."""
+
+        if set(key) != set(self.key):
+            raise ValueError(f"find needs a value for every key column: {', '.join(self.key)}")
+        number = self._index.get(tuple(key[name] for name in self.key))  # type: ignore[attr-defined]
+        return None if number is None else self.rows[number]
 
     def record(self, row: tuple[Any, ...]) -> dict[str, Any]:
         """*row* as ``{column: value}``."""
@@ -151,6 +160,9 @@ def _load_json(payload: bytes, artifact: "DataArtifact") -> Any:
 Loader = Callable[[bytes, "DataArtifact"], Any]
 
 _LOADERS: dict[str, Loader] = {"json": _load_json, "table": _load_table}
+# Adapters that come with the package. A consumer may register its own loader
+# under one of these names exactly as before they were shipped.
+_SHIPPED: set[str] = set()
 
 
 def register_format(name: str, loader: Loader, *, replace: bool = False) -> None:
@@ -160,8 +172,9 @@ def register_format(name: str, loader: Loader, *, replace: bool = False) -> None
     (built with the artifact's ``key``) or a JSON-like tree of ``dict``,
     ``list``, ``str``, ``int``, ``float``/``Decimal``, ``bool`` and ``None``,
     and raises ``ValueError`` for a payload it cannot read.  The built-in
-    formats cannot be replaced.  The registry is per process: the
-    ``docforge data`` command sees only the built-in formats.
+    formats cannot be replaced; a shipped adapter (``docforge.data.adapters``)
+    can.  The registry is per process: the ``docforge data`` command sees only
+    the built-in and shipped formats.
     """
 
     validate_id(name, label="format name")
@@ -169,9 +182,15 @@ def register_format(name: str, loader: Loader, *, replace: bool = False) -> None
         raise ValueError(f"the built-in format {name!r} cannot be replaced")
     if not callable(loader):
         raise TypeError(f"loader for format {name!r} must be callable")
-    if name in _LOADERS and not replace:
+    if name in _LOADERS and name not in _SHIPPED and not replace:
         raise ValueError(f"format {name!r} is already registered; pass replace=True to replace it")
     _LOADERS[name] = loader
+    _SHIPPED.discard(name)
+
+
+def _register_shipped(name: str, loader: Loader) -> None:
+    register_format(name, loader)
+    _SHIPPED.add(name)
 
 
 def registered_formats() -> tuple[str, ...]:

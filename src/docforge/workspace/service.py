@@ -17,7 +17,7 @@ from ..arguments.model import scientific_basis
 from ..compile.config import MarkdownDocxConfig, TexDocxConfig
 from ..compile.inputs import expand_confined_tex, implicit_files, materialized_inputs, tex_graphic_paths
 from ..contracts import Digest, InputPin, ResourceRef, digest_bytes, digest_json, parse_ref, portable_path, read_receipt
-from ..data import DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
+from ..data import KEYED_FORMATS, DataError, DataRegistry, DataResolver, ResolvedDatum, load_lock, load_registry
 from ..obligations import evaluate, gate_report
 from ..pipeline.models import Diagnostic, GateSpec, PipelineSpec, StageContext, ValidationReport, confined_path
 from ..pipeline.runner import Registry
@@ -218,7 +218,7 @@ def _asset_path(source: str, id: str, *, tex: bool) -> tuple[str, ...]:
 def _figure(
     inputs: WorkspaceInputs, id: str, path: str, lock: Any, providers: Mapping[str, FigureProvider] | None,
 ) -> FigureProjection:
-    from ..figures import inspect_figure, load_figure, render_figure, resolve_figure
+    from ..figures import capture_files, inspect_figure, load_figure, render_figure, resolve_figure
 
     inputs.add(f"figure-spec.{id}", path)
     spec = load_figure(confined_path(inputs.root, path, allow_missing=False))
@@ -228,12 +228,19 @@ def _figure(
         for name, relative in panel.input_files().items():
             identity = f"figure-asset.{id}.{panel.id}" if panel.kind == "asset" else f"figure-scene.{id}.{panel.id}.{name}"
             inputs.add(identity, relative)
+        if panel.kind == "scene" and panel.provider not in (providers or {}):
+            for name, relative in zip(("capture", "capture-receipt"), capture_files(spec.id, panel)):
+                if confined_path(inputs.root, relative).is_file():
+                    inputs.add(f"figure-scene.{id}.{panel.id}.{name}", relative)
     resolved = resolve_figure(spec, workspace=inputs.root, lock=lock, registry=inputs.registry, providers=providers)
     ref = parse_ref(resolved.ref)
     if ref.id != id:
         raise ValueError(f"declared figure {id!r} resolves to {ref.id!r}")
     usage = tuple(record.to_dict() for record in resolved.usage.records)
     datasets = tuple(panel.dataset for panel in spec.panels if panel.dataset)
+    # Provider marks carry record values, so they need the same explicit grant
+    # as a plotted dataset: ``figure:<id>/<panel>`` in public_evidence.
+    datasets += tuple(str(resolved.panel_ref(panel.spec.id).unpinned()) for panel in resolved.panels if panel.marks)
     view = inspect_figure(resolved)
     rendered = render_figure(resolved, format="png")
     payload = rendered.payload
@@ -553,7 +560,7 @@ def _arguments(
                 inputs.data(ref.id)
                 try:
                     artifact = inputs.registry.get(ref.id)
-                    datum = resolver.resolve_table(ref) if artifact.format == "table" and not ref.selector else resolver.resolve(ref)
+                    datum = resolver.resolve_table(ref) if artifact.format in KEYED_FORMATS and not ref.selector else resolver.resolve(ref)
                 except DataError:
                     continue
                 versions[evidence.ref] = datum.version
@@ -629,6 +636,15 @@ def _public_projection(projection: DocumentProjection, policy: TargetPolicy, *, 
     return replace(projection, document=document, inspection=inspection)
 
 
+def _audit_subject(details: Mapping[str, Any]) -> str:
+    """Name the unmet obligation. Evidence values stay out of release reports."""
+
+    if "obligation" not in details:
+        return ""
+    requirement = f" requirement {details['requirement']}" if "requirement" in details else ""
+    return f" for obligation {details['obligation']}{requirement}"
+
+
 def _audit(
     inputs: WorkspaceInputs, policy: ScientificPolicy, data: DataResolver, strict: bool,
 ) -> tuple[dict[str, Any], tuple[Diagnostic, ...]]:
@@ -642,7 +658,7 @@ def _audit(
         Diagnostic(item.severity, item.code,
                    "scientific audit evidence differs from the materialized data; update the artifact map and issue current evidence"
                    if MAPPING_MISMATCH in item.message else
-                   f"scientific audit reported {item.code}; run docforge obligations plan --spec <pipeline-spec> "
+                   f"scientific audit reported {item.code}{_audit_subject(item.details)}; run docforge obligations plan --spec <pipeline-spec> "
                    "to inspect the affected requirement and record current evidence",
                    details={key: item.details[key] for key in ("obligation", "requirement") if key in item.details})
         for item in report.diagnostics if item.severity in {"error", "warning"}
@@ -729,7 +745,7 @@ def prepare_workspace(
     for id, projection in projections.items():
         policy = settings.targets.get(id, TargetPolicy())
         if isinstance(projection.inspection, dict):
-            expand_lineage(projection.inspection, resolver, policy.permits)
+            expand_lineage(projection.inspection, resolver, policy.permits, authorize_operation=policy.permits_operation)
     projections = {
         id: _public_projection(
             projection, settings.targets.get(id, TargetPolicy()), markdown=chosen[id].source.format == "markdown",

@@ -140,8 +140,15 @@ An input the target's `public_evidence` does not grant is unavailable, and an
 input that is not in the registry is unknown. Either way the page records
 only that status: the identifier is not an upstream reference or a resource
 key. Receipt parameters and limitations are not copied into the page; a
-resource grant does not publish receipt metadata. Selecting a derived value
-does not publish the rest of an upstream table or an unplotted sibling
+resource grant does not publish receipt metadata. A target may also set
+`public_operations` to whole, versionless data IDs (e.g.,
+`["data:result.summary"]`). If that target separately allows the exact data
+reference through `public_evidence`, this adds the producer's explicitly
+recorded title, stage, summary, and code basenames to the inspector.
+Directory paths, hashes, script contents, and other run parameters are not
+included in this description. Review the summary and basenames before
+granting it; leave the list empty to keep them private. Selecting a derived
+value does not publish the rest of an upstream table or an unplotted sibling
 column. The walk is deduplicated. Values the document itself binds stay in
 the page. Newly expanded upstream evidence stops at 24 nodes or depth 8.
 A repeated visit of a node already recorded, including a shared ancestor,

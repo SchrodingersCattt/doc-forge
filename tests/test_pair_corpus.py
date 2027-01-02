@@ -293,18 +293,17 @@ def test_tex_to_docx_projection_api_and_cli(tmp_path: Path) -> None:
     before = source.read_bytes()
     bib_before = (ROOT / "refs.bib").read_bytes()
     semantic = read(source)
-    assert "latex.float_label" in _codes(semantic.diagnostics)
-    assert {item.details.get("label") for item in semantic.diagnostics if item.code == "latex.float_label"} == {
-        "fig:mark",
-        "tab:ions",
-    }
+    labels = {block.kind: [node.attr("label") for node in block.inlines]
+              for block in semantic.document.walk() if block.kind in {"figure", "table"}}
+    assert labels == {"figure": ["fig:mark"], "table": ["tab:ions"]}
+    assert "latex.float_label" not in _codes(semantic.diagnostics)
     assert any(block.kind == "table" and _grid(block) == [["ion", "charge"], ["Na", "+1"]] for block in semantic.document.blocks)
     assert any(item.key == "ada2024" for item in semantic.document.references)
 
     output = tmp_path / "layout.docx"
     result = convert(source, output, bib=ROOT / "refs.bib", force=True)
     assert result.execution_mode == "REBUILD"
-    assert "latex.float_label" in _codes(result.loss_report.diagnostics)
+    assert "latex.float_label" not in _codes(result.loss_report.diagnostics)
     assert audit(output).ok
     loaded = read(output)
     assert [(block.attr("level"), block.plain()) for block in loaded.document.blocks if block.kind == "heading"] == [
