@@ -33,7 +33,13 @@ from ..pipeline.models import confined_path
 # Arguments of the commands that describe one invocation, not a configuration.
 # ``roundtrip_manifest`` selects the exact-reuse shortcut of one docx2md
 # round trip; it is not an option of a build from sources.
-MARKDOWN_DOCX_INVOCATION_ARGUMENTS = ("inputs", "output", "force", "roundtrip_manifest")
+# The structured-caption options are per invocation: compile does not yet track
+# the sidecar as an input, so it always builds without one.
+_CAPTION_ARGUMENTS = {
+    "captions": None, "figure_manifest": (), "companion": (), "companion_prefix": "",
+    "companion_end_matter_placement": "source",
+}
+MARKDOWN_DOCX_INVOCATION_ARGUMENTS = ("inputs", "output", "force", "roundtrip_manifest", *_CAPTION_ARGUMENTS)
 TEX_DOCX_INVOCATION_ARGUMENTS = ("main", "output", "force")
 
 _COMMAND = ("docforge", "compile")
@@ -260,6 +266,7 @@ class MarkdownDocxConfig:
             force=force,
             roundtrip_manifest=None,
             _command_argv=list(_COMMAND),
+            **_CAPTION_ARGUMENTS,
             **values,
         )
 

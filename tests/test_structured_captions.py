@@ -423,3 +423,19 @@ def test_more_own_number_spellings(tmp_path, lead):
 def test_decimal_after_table_word_is_not_a_number(tmp_path):
     _, sidecar = _write(tmp_path, "", [_figure(lead="Table 3.5 K data")])
     assert load_captions(sidecar)
+
+
+def test_parser_accepts_a_path_stand_in_without_a_name(tmp_path):
+    md = tmp_path / "x.md"
+    md.write_text("Text.\n", encoding="utf-8")
+
+    class StandIn:
+        parent = tmp_path
+
+        def read_text(self, *, encoding):
+            return md.read_text(encoding=encoding)
+
+        def __str__(self):
+            return str(md)
+
+    assert parse_markdown(StandIn())[0].text == "Text."

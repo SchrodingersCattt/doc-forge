@@ -471,7 +471,8 @@ def parse_markdown(
     if check_placeholders:
         from ..captions import reject_leftover_directives
 
-        reject_leftover_directives(path.name, original)
+        # ``path`` may be a confined stand-in that has no ``name``.
+        reject_leftover_directives(Path(str(path)).name, original)
     text, origins = clean_markdown_mapped(original, strip_comments)
     lines = text.splitlines()
     line_starts = [0]
