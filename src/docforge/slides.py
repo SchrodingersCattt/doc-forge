@@ -272,7 +272,11 @@ def _zip_bytes(parts: Mapping[str, str]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, payload in parts.items():
-            archive.writestr(_part_name(name), payload.encode("utf-8"))
+            # A fixed date makes the same slides the same bytes.
+            info = zipfile.ZipInfo(_part_name(name), (1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            archive.writestr(info, payload.encode("utf-8"))
     return buffer.getvalue()
 
 

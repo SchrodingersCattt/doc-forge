@@ -32,3 +32,8 @@ def test_median_rows_uses_the_middle_run() -> None:
         "bytes": 4,
         "runs": 3,
     }]
+
+
+def test_data_resolution_case_reads_every_requested_record(tmp_path: Path) -> None:
+    row = run_case("data-resolve", "small", tmp_path)
+    assert float(row["seconds"]) > 0 and int(row["bytes"]) == (tmp_path / "points.csv").stat().st_size

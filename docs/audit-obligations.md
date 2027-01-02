@@ -443,7 +443,9 @@ each unmet requirement and its next action.
   the receipts and the approvals, the gate cannot defend against that actor:
   it can write any policy, register any validator and record any review.
   Stronger trust needs a protected policy, protected execution of the
-  validators and separation of authority, outside this package.
+  validators and separation of authority. The optional
+  [release authorization](protected.md) pins the policy digest and requires
+  signed independent approvals when an operator controls publication.
 - Receipt digests show that a file was not changed after it was written;
   they are not signatures.  Anyone can write a receipt and compute its
   digest.  For the built-in checks evaluation re-runs the check, so a

@@ -21,7 +21,10 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from ..contracts import digest_file, portable_path, validate_id
 from ..pipeline.adapters import ArtifactPresenceValidator, CopyArtifactStage
-from ..pipeline.models import Diagnostic, PipelineSpec, StageContext, StageResult, ValidationReport, confined_path, new_run_id
+from ..pipeline.models import (
+    RELEASE_GATE_KIND, RELEASE_POLICY_KEY, Diagnostic, GateSpec, PipelineSpec, StageContext, StageResult, ValidationReport,
+    confined_path, new_run_id,
+)
 from ..pipeline.runner import PipelineResult, PipelineRunner, Registry
 from .backends import BackendResult, BuildContext, get_backend
 from .inputs import declared_input_files, implicit_files, materialized_inputs
@@ -34,6 +37,7 @@ from .spec import read_spec_file
 
 if TYPE_CHECKING:
     from ..figures import FigureProvider
+    from ..protected.release import ReleaseGuard
 
 
 SPEC_FILE_NAMES = ("docforge.pipeline.json", "docforge.pipeline.yaml", "docforge.pipeline.yml")
@@ -316,6 +320,7 @@ def run_plan(
     output_dir: Path | str | None = None,
     registry: Registry | None = None,
     run_id: str | None = None,
+    release_guard: ReleaseGuard | None = None,
 ) -> BuildResult:
     """Run *plan* with ``PipelineRunner`` and return the result.
 
@@ -324,6 +329,10 @@ def run_plan(
     stages, gates and validators and is not modified.  ``output_dir``
     defaults to ``<workspace>/dist`` as for ``docforge pipeline``. A modified
     pipeline declaration raises ``PlanningError`` before execution.
+
+    With *release_guard* the build is published only if the guard verifies
+    the release approvals; a specification that declares
+    ``policy.protected_release`` cannot be published without one.
     """
 
     if not isinstance(plan, BuildPlan):
@@ -337,7 +346,21 @@ def run_plan(
     if plan.scientific is not None:
         run_id = run_id or new_run_id()
         _check_scientific_output(plan, Path(workspace), output_dir, run_id)
-    runner = PipelineRunner(_registry(plan, registry), toolchain=plan.scientific.toolchain if plan.scientific else None)
+    stages = _registry(plan, registry)
+    if plan.request.publish and (release_guard is not None or RELEASE_POLICY_KEY in pipeline.policy):
+        destination = Path(output_dir or Path(workspace) / "dist")
+
+        def authorized(_context: StageContext) -> ValidationReport:
+            if release_guard is None:
+                return ValidationReport("fail", (Diagnostic(
+                    "error", "release.unauthorized",
+                    "this specification requires an authorized release; use 'docforge protected release'",
+                ),))
+            return release_guard.check(plan, Path(workspace), destination)
+
+        stages.register_gate(RELEASE_GATE_KIND, authorized)
+        pipeline = replace(pipeline, gates=(*pipeline.gates, GateSpec(RELEASE_GATE_KIND, RELEASE_GATE_KIND)))
+    runner = PipelineRunner(stages, toolchain=plan.scientific.toolchain if plan.scientific else None)
     result = runner.run(
         pipeline,
         Path(workspace),

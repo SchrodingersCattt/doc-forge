@@ -34,7 +34,7 @@ only ids, roles, descriptions and units.
 | --- | --- |
 | `id` | Logical id; the reference is `data:<id>`. |
 | `path` | Workspace-relative payload path.  Absolute paths, `..` that leaves the workspace, and links or junctions are refused. |
-| `format` | `json`, `table` (CSV with a header row; TSV for `.tsv`/`.tab`), or a format added with `register_format`. |
+| `format` | `json`, `table` (CSV with a header row; TSV for `.tsv`/`.tab`), `npy`, `npz`, `jsonl` and `cif` ([interoperability.md](interoperability.md)), or a format added with `register_format`. |
 | `key` | For a table: the column(s) whose values identify a record.  Required for `table`, refused for `json`. |
 | `role` | Open label.  Conventional values (`CONVENTIONAL_ROLES`): `observation`, `analysis`, `plot-data`, `asset`.  Default `analysis`. |
 | `description` | One line of text. |
@@ -69,7 +69,7 @@ assert read_registry(workspace) == registry
 `register_format(name, loader)` adds a payload format for the current
 process.  A loader is a Python function the consumer registers; nothing in a
 data file names code to run.  The `docforge data` command sees only the
-built-in `json` and `table`.
+built-in `json` and `table` and the shipped `npy`, `npz`, `jsonl` and `cif`.
 
 ## Selectors
 
