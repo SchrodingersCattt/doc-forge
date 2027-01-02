@@ -144,6 +144,15 @@ def _check_entry(section: str, key: str, entry: Any) -> None:
                 ResourceRef.parse(ref_text)
             except ValueError as error:
                 raise ValueError(f"inspection {section} entry {key!r} upstream[{index}] is not a resource reference") from error
+    if "panels" in entry:
+        panels = entry["panels"]
+        if ref is None or ref.kind != "figure" or ref.part or not isinstance(panels, list):
+            raise ValueError(f"inspection {section} entry {key!r} panels require a whole figure reference and an array")
+        for index, text in enumerate(panels):
+            panel = ResourceRef.parse(text)
+            if (panel.kind != "figure" or panel.id != ref.id or panel.version != ref.version
+                    or not panel.part or "/" in panel.part):
+                raise ValueError(f"inspection {section} entry {key!r} panels[{index}] must identify its own panel")
     if "gaps" in entry:
         gaps = entry["gaps"]
         if not isinstance(gaps, list):

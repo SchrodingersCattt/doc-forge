@@ -60,7 +60,8 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
 
     resources: dict[str, Any] = {
         str(figure.ref): {"state": "current", "version": figure.version, "width_mm": figure.spec.width_mm,
-                          "height_mm": figure.spec.height_mm},
+                          "height_mm": figure.spec.height_mm,
+                          "panels": [str(figure.panel_ref(panel.spec.id)) for panel in figure.panels]},
     }
     for panel in figure.panels:
         panel_ref = str(figure.panel_ref(panel.spec.id))
@@ -97,20 +98,35 @@ def inspect_figure(figure: ResolvedFigure) -> FigureInspection:
     return FigureInspection(html_fragment(figure), inspection)
 
 
-def _capabilities(figure: ResolvedFigure, format: str) -> CapabilityReport:
+def _vector_pdf(figure: ResolvedFigure) -> bytes | None:
+    """Convert the composed SVG with the optional renderer, or return None when it is not installed."""
+
+    try:
+        import fitz
+    except ImportError:
+        return None
+    svg = etree.tostring(svg_tree(figure, interactive=False), encoding="utf-8")
+    with fitz.open(stream=svg, filetype="svg") as drawing, fitz.open(stream=drawing.convert_to_pdf(), filetype="pdf") as document:
+        return document.tobytes(garbage=3, deflate=True, no_new_id=True)
+
+
+def _capabilities(figure: ResolvedFigure, format: str, *, vector_pdf: bool = False) -> CapabilityReport:
     interactive = format == "html"
     selectable = [bool(panel.points or panel.marks) for panel in figure.panels]
     native = any(selectable)
     raster = any(panel.raster for panel in figure.panels)
     selection = "supported" if interactive and all(selectable) else "degraded" if interactive and native else "unsupported"
-    vector = "degraded" if format in {"svg", "html"} and raster else "supported" if format in {"svg", "html"} else "unsupported"
+    raster_only = any(panel.raster and not (panel.vector and format != "html") for panel in figure.panels)
+    drawn = format in {"svg", "html"} or vector_pdf
+    vector = "degraded" if drawn and raster_only else "supported" if drawn else "unavailable" if format == "pdf" else "unsupported"
     return CapabilityReport(f"figure-{format}", (
-        Capability("figure.composition", "supported", "saved ordered grid with stable panel ids"),
+        Capability("figure.composition", "supported", "saved grid, insets, shared domains and legend with stable panel ids"),
         Capability("figure.mark-selection", selection, "native marks and the data table link to their locked rows"
                    if interactive and native else "this rendition has no interactive mark selection"),
         Capability("figure.zoom", "unsupported", "no plot or scene zoom control in this rendition"),
         Capability("figure.vector", vector, "vector axes and marks with raster assets" if vector == "degraded"
-                   else "vector axes and marks" if vector == "supported" else "all panels are rasterized"),
+                   else "vector axes and marks" if vector == "supported" else "all panels are rasterized; vector PDF needs the optional PyMuPDF renderer"
+                   if vector == "unavailable" else "all panels are rasterized"),
         Capability("figure.physical-size", "degraded" if interactive else "supported",
                    "responsive offline layout uses the saved aspect ratio" if interactive else "saved dimensions are encoded"),
     ))
@@ -141,6 +157,7 @@ def render_figure(figure: ResolvedFigure, *, format: str = "png", actor: Actor |
     actor = actor or Actor("tool", "docforge.figures")
     if absolute_path_problems(actor.to_dict()):
         raise ValueError("figure render actor contains a machine path")
+    vector_pdf = _vector_pdf(figure) if format == "pdf" else None
     if format == "html":
         view = inspect_figure(figure)
         rendered = render_resource_page(view.fragment, ref=figure.ref, inspection=view.inspection, title=figure.spec.id)
@@ -149,6 +166,8 @@ def render_figure(figure: ResolvedFigure, *, format: str = "png", actor: Actor |
         payload = rendered.html.encode("utf-8")
     elif format == "svg":
         payload = etree.tostring(svg_tree(figure, interactive=False), encoding="utf-8", xml_declaration=True)
+    elif vector_pdf is not None:
+        payload = vector_pdf
     else:
         stream = BytesIO()
         image = raster_tree(figure)
@@ -161,7 +180,7 @@ def render_figure(figure: ResolvedFigure, *, format: str = "png", actor: Actor |
     digest = digest_bytes(payload)
     size = (figure.spec.width_mm, figure.spec.height_mm)
     pixels = _pixels(figure.spec)
-    capabilities = _capabilities(figure, format)
+    capabilities = _capabilities(figure, format, vector_pdf=vector_pdf is not None)
     spec_pin = figure.pins[0]
     receipt = Receipt(
         kind="figure.render", subject=str(figure.ref), actor=actor,
@@ -174,6 +193,7 @@ def render_figure(figure: ResolvedFigure, *, format: str = "png", actor: Actor |
             "width_px": pixels[0], "height_px": pixels[1],
             "pins": [pin.to_dict() for pin in figure.pins],
             "capabilities": capabilities.to_dict(),
+            **({"pdf_content": "raster" if vector_pdf is None else "vector"} if format == "pdf" else {}),
             "providers": {panel.spec.id: panel.provider_report.to_dict() for panel in figure.panels
                           if panel.provider_report is not None},
         },
@@ -229,7 +249,8 @@ def _verify(artifact: FigureArtifact, payload: bytes) -> None:
         if not (payload.startswith(b"%PDF-") and payload.rstrip().endswith(b"%%EOF")):
             raise VerificationError("PDF figure has an invalid file envelope")
         page = re.search(rb"/MediaBox\s*\[\s*0(?:\.0+)?\s+0(?:\.0+)?\s+([0-9.]+)\s+([0-9.]+)\s*\]", payload)
-        expected = tuple(pixels * 72 / params["dpi"] for pixels in artifact.size_px)
+        expected = (tuple(value * 72 / 25.4 for value in artifact.size_mm) if params.get("pdf_content") == "vector"
+                    else tuple(pixels * 72 / params["dpi"] for pixels in artifact.size_px))
         if page is None or any(abs(float(actual) - target) > 0.01 for actual, target in zip(page.groups(), expected)):
             raise VerificationError("PDF figure has incorrect physical dimensions")
 
