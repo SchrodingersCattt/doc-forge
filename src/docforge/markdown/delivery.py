@@ -227,6 +227,9 @@ def _caption_options(
         prefix = other.get("options", {}).get("numbering_prefix", prefix)
         options["caption_companions"] = other["_inputs"]
         options["companion_prefix"] = other.get("numbering_prefix", prefix)
+        placement = shared.get("options", {}).get("end_matter_placement", "source")
+        placement = other.get("options", {}).get("end_matter_placement", placement)
+        options["companion_end_matter_placement"] = other.get("end_matter_placement", placement)
     return options
 
 

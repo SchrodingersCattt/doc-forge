@@ -304,6 +304,7 @@ def build_docx_contract(
             source_paths, options["captions_path"], numbering_prefix=options.get("numbering_prefix", ""),
             figures=options.get("caption_figures", ()), companions=options.get("caption_companions", ()),
             companion_prefix=options.get("companion_prefix", ""),
+            companion_end_matter_placement=options.get("companion_end_matter_placement", "source"),
             end_matter_placement=options.get("end_matter_placement", "source"),
         )
     blocks = _block_audit(source_paths, keep_comments=bool(options.get("keep_comments", False)), texts=texts)

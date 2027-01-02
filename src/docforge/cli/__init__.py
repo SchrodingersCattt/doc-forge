@@ -132,6 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--figure-manifest", type=Path, action="append", default=[], help="docforge.figure.v1 JSON used to check caption panels (repeatable)")
         command.add_argument("--companion", type=Path, action="append", default=[], help="Markdown source of the companion document (main or SI) for caption references")
         command.add_argument("--companion-prefix", default="", help="Numbering prefix of the companion document")
+        command.add_argument("--companion-end-matter-placement", choices=("source", "end"), default="source", help="End-matter placement of the companion build")
 
     docx_md = sub.add_parser("docx2md", help="DOCX -> GitHub-Flavored Markdown via Pandoc")
     docx_md.add_argument("input", type=Path, help="Input DOCX path")
@@ -573,6 +574,7 @@ def _cmd_contract(args: argparse.Namespace) -> int:
         caption_figures=args.figure_manifest,
         caption_companions=args.companion,
         companion_prefix=args.companion_prefix,
+        companion_end_matter_placement=args.companion_end_matter_placement,
     )
     print(result.output)
     print(result.manifest)

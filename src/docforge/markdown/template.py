@@ -2727,6 +2727,7 @@ def assemble_markdown_template(
     caption_figures: Sequence[Path] = (),
     caption_companions: Sequence[Path] = (),
     companion_prefix: str = "",
+    companion_end_matter_placement: str = "source",
 ) -> AssemblyResult:
     requested_style_profile = style_profile
     validate_output_path(output)
@@ -2820,7 +2821,12 @@ def assemble_markdown_template(
             inputs, captions_path, numbering_prefix=numbering_prefix, figures=caption_figures,
             companions=caption_companions, companion_prefix=companion_prefix,
             end_matter_placement=end_matter_placement,
+            companion_end_matter_placement=companion_end_matter_placement,
         )
+    elif metadata_path is not None:
+        from ..captions import reject_leftover_directives
+
+        reject_leftover_directives(metadata_path.name, metadata_path.read_text(encoding="utf-8-sig"))
     blocks = tuple(
         block
         for path, caption_text in zip(inputs, caption_texts)

@@ -12,7 +12,8 @@ def run(args: argparse.Namespace) -> int:
     record = resolve_captions(
         args.inputs, args.captions, numbering_prefix=args.numbering_prefix,
         figures=args.figure_manifest, companions=args.companion, companion_prefix=args.companion_prefix,
-        end_matter_placement=args.end_matter_placement, manifest=args.manifest, force=args.force,
+        end_matter_placement=args.end_matter_placement,
+        companion_end_matter_placement=args.companion_end_matter_placement, manifest=args.manifest, force=args.force,
     )
     for source in record["sources"]:
         print(source["output"])
@@ -28,6 +29,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--companion-prefix", default="", help="Numbering prefix of the companion document")
     parser.add_argument("--end-matter-placement", choices=("source", "end"), default="source", help="Same choice as the build")
     parser.add_argument("--numbering-prefix", default="", help="Same prefix as the build, e.g. S")
+    parser.add_argument("--companion-end-matter-placement", choices=("source", "end"), default="source")
     parser.add_argument("--manifest", type=Path, help="Manifest path (default: beside the first source)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing outputs")
     parser.set_defaults(handler=run)

@@ -94,6 +94,7 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
             caption_figures=getattr(args, "figure_manifest", ()),
             caption_companions=getattr(args, "companion", ()),
             companion_prefix=getattr(args, "companion_prefix", ""),
+            companion_end_matter_placement=getattr(args, "companion_end_matter_placement", "source"),
             clean_core_comments=getattr(args, "_clean_core_comments", False),
             numbering_prefix=args.numbering_prefix,
             bibliography_scope=args.bibliography_scope,
@@ -140,13 +141,17 @@ def run_md2docx(args: argparse.Namespace, *, echo: bool = True) -> int:
     caption_texts: list[str | None] = [None] * len(args.inputs)
     caption_record = None
     if getattr(args, "captions", None) is not None:
-        if args.output.with_suffix(".captions-manifest.json").is_dir():
+        sidecar_record = args.output.with_suffix(".captions-manifest.json")
+        if sidecar_record.is_dir():
             raise ValueError("The caption manifest path is a directory")
+        if sidecar_record.exists() and not args.force:
+            raise FileExistsError(f"Output exists; pass --force to overwrite: {sidecar_record}")
         from ..captions import expand_captions
 
         caption_texts, caption_record = expand_captions(
             args.inputs, args.captions, numbering_prefix=args.numbering_prefix, figures=args.figure_manifest,
             companions=args.companion, companion_prefix=args.companion_prefix,
+            companion_end_matter_placement=args.companion_end_matter_placement,
         )
     blocks = [
         block

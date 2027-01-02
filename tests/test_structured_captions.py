@@ -91,7 +91,7 @@ def test_rejects_duplicate_panels_and_unresolved_build(tmp_path):
     md, sidecar = _write(tmp_path, "![x](p.png)\n\n{{caption:fig-a}}\n", [duplicate])
     with pytest.raises(ValueError, match="duplicate panel"):
         load_captions(sidecar)
-    with pytest.raises(ValueError, match="docforge captions"):
+    with pytest.raises(ValueError, match="unresolved"):
         parse_markdown(md)
 
 
@@ -329,3 +329,97 @@ def test_failed_write_leaves_no_partial_outputs(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         resolve_captions([md], sidecar)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["captions.json", "main.md", "p.png"]
+
+
+@pytest.mark.parametrize("body", ["{{ref:f}}", "{{ ref:f }}", "{{caption:f}}", "x {{caption:f}} y"])
+def test_every_build_rejects_placeholders_without_a_sidecar(tmp_path, body):
+    from docforge.captions import reject_leftover_in_bundle
+
+    md, _ = _write(tmp_path, body + "\n", [])
+    assert main(["md2docx", str(md), "-o", str(tmp_path / "o.docx")]) == 2
+    assert not (tmp_path / "o.docx").exists()
+    with pytest.raises(ValueError, match="unresolved"):
+        parse_markdown(md)
+    with pytest.raises(ValueError, match="unresolved"):
+        reject_leftover_in_bundle("part.md", f"`{body}`")
+    reject_leftover_in_bundle("part.md", "\\{\\{ref:f\\}\\} <!-- {{ref:f}} -->")
+
+
+def test_bundle_without_captions_key_rejects_directives(tmp_path):
+    from docforge.docxmd import ExportOptions, build_docx, export_docx
+
+    source = Document()
+    source.add_paragraph("PLACEHOLDER")
+    source.save(tmp_path / "s.docx")
+    export_docx(tmp_path / "s.docx", tmp_path / "b", ExportOptions("main"))
+    manifest = json.loads((tmp_path / "b" / "bundle.json").read_text(encoding="utf-8"))
+    part = tmp_path / "b" / manifest["documents"][0]["parts"][0]
+    part.write_text(part.read_text(encoding="utf-8").replace("PLACEHOLDER", "{{caption:f}}"), encoding="utf-8")
+    with pytest.raises(ValueError, match="unresolved"):
+        build_docx(tmp_path / "b", "main", tmp_path / "o.docx")
+
+
+def test_companion_end_matter_prefix_and_abstract(tmp_path):
+    from docforge.captions import expand_captions
+
+    one, two = _figure(id="a", panels=[]), _figure(id="b", panels=[])
+    si, sidecar = _write(tmp_path, "See {{ref:b}}.\n", [one, two])
+    other = tmp_path / "other.md"
+    other.write_text("# Graphical abstract\n\n![x](p.png)\n\n{{caption:a}}\n\n# R\n\n![x](p.png)\n\n{{caption:b}}\n",
+                     encoding="utf-8")
+
+    def run(**extra):
+        return expand_captions([si], sidecar, companions=[other], numbering_prefix="S", **extra)[0][0]
+
+    assert run() == "See Figure 2.\n"
+    assert run(companion_end_matter_placement="end") == "See Figure 1.\n"
+    si.write_text("![x](p.png)\n\n{{caption:a}}\n", encoding="utf-8")
+    other.write_text("![x](p.png)\n\n{{caption:b}}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="numbering prefix"):
+        expand_captions([si], sidecar, companions=[other])
+    si.write_text("# Abstract\n\n![x](p.png)\n\n# R\n\n![x](p.png)\n\n{{caption:a}}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Abstract"):
+        expand_captions([si], sidecar)
+
+
+@pytest.mark.parametrize("parts", [
+    "Figure 1 No period\n\n@", "Figure 1 – Dash.\n\n@", "Figure 1a. Sub.\n\n@", "Fig. 1. Short.\n\n@",
+    "@\n\nText.\n\nFigure 1. After.", "Figure 3. Skipped.\n\n@",
+])
+def test_bundle_numbering_conflicts_are_errors(tmp_path, parts):
+    from docforge.captions import expand_bundle_parts
+
+    _, sidecar = _write(tmp_path, "", [_figure(id="f", panels=[])])
+    content = parts.replace("@", "![x](p.png)\n\n{{caption:f}}") + "\n"
+    with pytest.raises(ValueError, match="numbering|competing"):
+        expand_bundle_parts([tmp_path / "part.md"], [content], sidecar)
+
+
+def test_bundle_scheme_captions_count_separately(tmp_path):
+    from docforge.captions import expand_bundle_parts
+
+    _, sidecar = _write(tmp_path, "", [_figure(id="f", panels=[])])
+    content = "Scheme 1. Route.\n\n![x](p.png)\n\n{{caption:f}}\n"
+    (tmp_path / "part.md").write_text(content, encoding="utf-8")
+    assert expand_bundle_parts([tmp_path / "part.md"], [content], sidecar)[1]["captions"][0]["number"] == "Figure 1"
+
+
+def test_existing_caption_manifest_needs_force(tmp_path):
+    md, sidecar = _write(tmp_path, "![x](p.png)\n\n{{caption:f}}\n", [_figure(id="f", panels=[])])
+    record = tmp_path / "o.captions-manifest.json"
+    record.write_text("keep", encoding="utf-8")
+    command = ["md2docx", str(md), "-o", str(tmp_path / "o.docx"), "--captions", str(sidecar)]
+    assert main(command) == 2 and record.read_text(encoding="utf-8") == "keep"
+    assert main([*command, "--force"]) == 0
+
+
+@pytest.mark.parametrize("lead", ["Fig. 3. x", "Figure 3 x", "Figure 3a. x", "Supplementary Figure 3. x", "图 3. 内容", "图3反应"])
+def test_more_own_number_spellings(tmp_path, lead):
+    _, sidecar = _write(tmp_path, "", [_figure(lead=lead)])
+    with pytest.raises(ValueError, match="its own number"):
+        load_captions(sidecar)
+
+
+def test_decimal_after_table_word_is_not_a_number(tmp_path):
+    _, sidecar = _write(tmp_path, "", [_figure(lead="Table 3.5 K data")])
+    assert load_captions(sidecar)

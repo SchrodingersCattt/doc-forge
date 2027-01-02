@@ -85,6 +85,13 @@ def _text(payload: Mapping[str, Any], key: str, where: str, *, required: bool = 
     return value.strip()
 
 
+_OWN_NUMBER = re.compile(
+    r"^(?:(?:Supplementary|Supp\.?|Extended\s+Data)\s+)?(?:Figure|Fig\.?|Scheme|Chart|Table)\s*"
+    r"[A-Za-z]{0,2}\d+(?-i:[a-z])?(?![A-Za-z0-9_]|\.\d)|^(?:补充|附)?[图表]\s*[A-Za-z]{0,2}\d+(?!\.\d|\d)",
+    re.IGNORECASE,
+)
+
+
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -130,7 +137,7 @@ def load_captions(path: Path) -> dict[str, Caption]:
         for name, values in (("label", [p.label for p in panels]), ("id", [p.id for p in panels])):
             if len(values) != len(set(values)):
                 raise ValueError(f"{where}: duplicate panel {name}")
-        if _LITERAL_CAPTION.match(_MARKUP.sub("", _text(item, "lead", where)).strip()):
+        if _OWN_NUMBER.match(_MARKUP.sub("", _text(item, "lead", where)).strip()):
             raise ValueError(f"{where}: 'lead' must not carry its own number; numbers are generated")
         metadata = item.get("metadata")
         if metadata is not None and not isinstance(metadata, dict):
@@ -182,20 +189,28 @@ def _sub_refs(text: str, replace) -> str:
     return "".join(pieces) + text[end:]
 
 
-def _reject_leftover(name: str, text: str) -> None:
+def _reject_leftover(name: str, text: str, mask=_mask) -> None:
     """Fail on any directive spelling that would otherwise be printed or dropped."""
 
-    masked = _mask(text)
+    if "{{" not in text:
+        return
+    masked = mask(text)
     match = _LEFTOVER.search(masked)
     if match:
         line = masked.count("\n", 0, match.start()) + 1
         raise ValueError(
             f"{name}:{line}: unresolved {text[match.start():].splitlines()[0][:40]!r}; "
-            "write {{ref:ID}} or {{ref:ID.PANEL}}, and {{caption:ID}} alone on its line"
+            "write {{ref:ID}} or {{ref:ID.PANEL}}, and {{caption:ID}} alone on its line, and supply the sidecar (--captions)"
         )
 
 
 reject_leftover_directives = _reject_leftover
+
+
+def reject_leftover_in_bundle(name: str, text: str) -> None:
+    """The same check for bundle parts, which have comments but no code syntax."""
+
+    _reject_leftover(name, text, lambda value: _COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), value))
 
 
 def _authored_kind(line: str) -> str:
@@ -295,7 +310,13 @@ def _numbers(
 
     blocks: list = []
     for text, source in zip(texts, sources):
-        blocks += parse_markdown(source, text=text)
+        blocks += parse_markdown(source, text=text, check_placeholders=False)
+    in_abstract = False
+    for block in blocks:
+        if block.kind == "heading" and block.level == 1:
+            in_abstract = block.text.strip().lower() == "abstract"
+        elif in_abstract and block.kind == "image" and sentinels:
+            raise ValueError("Structured captions cannot be numbered when the Abstract holds a figure; move it out")
     blocks = _build_order(blocks, end_matter_placement)
     reserved = _reserved_table_labels(blocks)
     counters: dict[tuple[str, str], int] = {}
@@ -440,14 +461,24 @@ def _finish(originals, placements, known, numbers, external, names: Sequence[str
 
 
 _LITERAL_CAPTION = re.compile(r"^(Figure|Scheme|Chart|Table)\s+([A-Za-z]*?)(\d+)\s*[.:|]", re.IGNORECASE)
+# Looks like a hand-written caption but is not in the countable form above.
+_LOOSE_CAPTION = re.compile(
+    r"^(?:(?i:Supplementary|Extended\s+Data)\s+)?(?:(?i:Figure|Fig\.?|Scheme|Chart|Table)|图|表)\s*[A-Za-z]{0,2}\d+[a-z]?"
+    r"(?:\s*$|\s*[.:|–—：。．-]|\s+(?=[A-Z\u4e00-\u9fff]))"
+)
 _MARKUP = re.compile(r"<[^>]*>|\{[^{}]*\}|[*_\[\]]")
 
 
 def _literal_numbers(originals, placements, prefix: str) -> dict[str, str]:
-    """Number bundle captions, which are literal text, in document order."""
+    """Number bundle captions, which are literal text, in document order.
+
+    A kind that holds a structured caption must come out as 1, 2, 3, ...;
+    anything else means hand-written numbers would be duplicated or skipped.
+    """
 
     sequence: list[Any] = []
     reserved: set[str] = set()
+    unclear: list[str] = []
     for lines, found in zip(originals, placements):
         visible = _visible_lines(lines)
         for index, line in enumerate(lines):
@@ -455,26 +486,51 @@ def _literal_numbers(originals, placements, prefix: str) -> dict[str, str]:
                 sequence.append(found[index])
                 reserved.add(found[index].label)
                 continue
-            match = _LITERAL_CAPTION.match(_MARKUP.sub("", line).strip()) if visible[index] else None
+            plain = _MARKUP.sub("", line).strip() if visible[index] else ""
+            match = _LITERAL_CAPTION.match(plain)
             if match:
-                kind = match.group(1).capitalize()
-                sequence.append(("table" if kind == "Table" else "figure", int(match.group(3))))
-                reserved.add(f"{kind} {match.group(2)}{match.group(3)}")
-    counters = {"figure": 0, "table": 0}
+                kind = match.group(1).lower()
+                sequence.append((kind, match.group(2), int(match.group(3))))
+                reserved.add(f"{kind.capitalize()} {match.group(2)}{match.group(3)}")
+            elif _LOOSE_CAPTION.match(plain):
+                unclear.append(plain[:40])
+    structured = {item.kind for item in sequence if not isinstance(item, tuple)}
+    if structured and unclear:
+        raise ValueError(f"Caption numbering is ambiguous; write these as 'Figure N.' or structure them: {unclear}")
+    counters: dict[str, int] = {}
+    used: dict[str, list[tuple[str, int]]] = {}
+    authored: set[str] = set()
     numbers: dict[str, str] = {}
     for item in sequence:
         if isinstance(item, tuple):
-            counters[item[0]] = item[1]
+            kind, shown_prefix, value = item
         elif item.label:
+            kind = item.kind
+            authored.add(kind)
             numbers[item.id] = item.label
-            counters[item.kind] = int(re.search(r"\d+$", item.label).group())
+            match = re.match(r"Table ([A-Za-z]*?)(\d+)$", item.label)
+            shown_prefix, value = match.group(1), int(match.group(2))
         else:
-            name = item.kind.capitalize()
-            counters[item.kind] += 1
-            while f"{name} {prefix}{counters[item.kind]}" in reserved:
-                counters[item.kind] += 1
-            numbers[item.id] = f"{name} {prefix}{counters[item.kind]}"
+            kind, shown_prefix = item.kind, prefix
+            value = counters.get(kind, 0) + 1
+            while f"{kind.capitalize()} {prefix}{value}" in reserved:
+                value += 1
+            numbers[item.id] = f"{kind.capitalize()} {prefix}{value}"
+        counters[kind] = value
+        used.setdefault(kind, []).append((shown_prefix, value))
+    for kind in sorted(structured):
+        seen = used[kind]
+        expected = list(dict.fromkeys(seen)) if kind in authored else [(prefix, n + 1) for n in range(len(seen))]
+        if seen != expected:
+            shown = [f"{kind.capitalize()} {p}{n}" for p, n in seen]
+            raise ValueError(f"Hand-written and structured captions conflict in numbering: {shown}")
     return numbers
+
+
+def _reject_shared_numbers(numbers: Mapping[str, str], external: Mapping[str, str]) -> None:
+    shared = sorted(set(numbers.values()) & set(external.values()))
+    if shared:
+        raise ValueError(f"This document and its companion both number {shared}; set the companion's numbering prefix")
 
 
 def expand_bundle_parts(
@@ -498,6 +554,7 @@ def expand_bundle_parts(
         if set(placed) & set(other_placed):
             raise ValueError("Captions placed in both this document and its companion")
         external = _literal_numbers(other, other_placements, companion_prefix)
+        _reject_shared_numbers(numbers, external)
     texts, used_external = _finish(
         originals, placements, known, numbers, external, [Path(part).name for part in parts], literal=True,
     )
@@ -516,6 +573,7 @@ def expand_captions(
     companions: Sequence[Path] = (),
     companion_prefix: str = "",
     end_matter_placement: str = "source",
+    companion_end_matter_placement: str = "source",
 ) -> tuple[list[str], dict[str, Any]]:
     """Return each source with its captions resolved, plus the dependency record.
 
@@ -538,7 +596,8 @@ def expand_captions(
         repeated = sorted(set(placed) & set(other_placed))
         if repeated:
             raise ValueError(f"Captions placed in both this document and its companion: {repeated}")
-        external = _number_sources(companions, other, other_placements, other_placed, companion_prefix, end_matter_placement)
+        external = _number_sources(companions, other, other_placements, other_placed, companion_prefix, companion_end_matter_placement)
+    _reject_shared_numbers(numbers, external)
     texts, used_external = _finish(
         originals, placements, known, numbers, external, [source.name for source in sources],
     )

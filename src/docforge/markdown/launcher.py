@@ -444,6 +444,7 @@ def parse_markdown(
     table_notes: str = "legacy",
     table_note_diagnostics: str = "warn",
     text: str | None = None,
+    check_placeholders: bool = True,
 ) -> list[Block]:
     """Parse a Markdown file into the block model (see ``Block``).
 
@@ -467,6 +468,10 @@ def parse_markdown(
     if table_note_diagnostics not in TABLE_NOTE_DIAGNOSTIC_POLICIES:
         raise ValueError("table_note_diagnostics must be one of: warn, error, ignore")
     original = path.read_text(encoding="utf-8-sig") if text is None else text
+    if check_placeholders:
+        from ..captions import reject_leftover_directives
+
+        reject_leftover_directives(path.name, original)
     text, origins = clean_markdown_mapped(original, strip_comments)
     lines = text.splitlines()
     line_starts = [0]
@@ -507,10 +512,6 @@ def parse_markdown(
         if paragraph_lines:
             joined = " ".join(line.strip() for line in paragraph_lines if line.strip()).strip()
             if joined:
-                if re.match(r"\{\{caption:[^{}]*\}\}", joined):
-                    raise ValueError(
-                        f"Unresolved structured caption {joined!r} in {path}; run 'docforge captions' first"
-                    )
                 ensure_layout_consumed()
                 blocks.append(Block("paragraph", joined))
                 note_window_open = False

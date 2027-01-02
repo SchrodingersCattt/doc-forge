@@ -73,7 +73,10 @@ printed. `--skip-images` keeps the numbers of the full document. A figure that
 is not placed has no number, so a reference to it fails.
 
 Main and SI are separate builds. Give the other document's sources with
-`--companion` (repeatable) and its prefix with `--companion-prefix`:
+`--companion` (repeatable), its prefix with `--companion-prefix`, and
+`--companion-end-matter-placement end` if its build uses that. Equal numbers in
+both documents are an error, and so is a figure inside `# Abstract` when
+captions are structured:
 
 ```text
 docforge md2docx si.md -o si.docx --captions captions.json --numbering-prefix S --companion main.md
@@ -95,7 +98,8 @@ reads it. Paths are bundle-relative.
 
 `caption_figures` lists figure declarations. Bundle captions are literal text,
 so a structured caption takes the number after the previous caption of its
-kind. The directive keeps the attribute line below it:
+kind. A bundle whose hand-written captions would then duplicate or skip a
+number, or are not in the `Figure N.` form, is rejected. The directive keeps the attribute line below it:
 
 ```text
 {{caption:fig-response}}

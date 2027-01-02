@@ -322,6 +322,10 @@ class _Writer:
         self.caption_record = None
         if document.get("captions") is not None:
             texts = self._resolve_captions(parts, texts)
+        from ..captions import reject_leftover_in_bundle
+
+        for name, text in zip(parts, texts):
+            reject_leftover_in_bundle(str(name), text)
         self.parts = [parse_part(text) for text in texts]
         self._numbered_comments = {
             int(value)
@@ -789,6 +793,9 @@ def build_docx(bundle: Path, doc_id: str, output: Path, *, overwrite: bool = Fal
     writer = _Writer(bundle, document, manifest["documents"])
     package = writer.build()
     validate_output_path(output, sources=(manifest_path, *writer.inputs))
+    record_path = Path(output).with_suffix(".captions-manifest.json")
+    if writer.caption_record is not None and record_path.exists() and not overwrite:
+        raise FileExistsError(f"Output exists: {record_path}")
     package.write(output, overwrite=overwrite)
     if writer.caption_record is not None:
         from ..captions import write_caption_manifest
