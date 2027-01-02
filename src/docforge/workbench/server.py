@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import secrets
 import sys
 import threading
@@ -81,6 +82,8 @@ _ROUTES: dict[tuple[str, str], tuple[frozenset[str], frozenset[str], _Operation]
 
 class WorkbenchServer(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows this option would let another program bind the same port.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, workbench: Workbench, port: int = 0) -> None:
         if not 0 <= port <= 65535:

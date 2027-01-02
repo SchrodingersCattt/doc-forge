@@ -6,10 +6,12 @@ import http.client
 import json
 import os
 import socket
+import subprocess
+import sys
 import threading
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 from docx import Document
@@ -24,7 +26,8 @@ from docforge.workbench import Conflict, Workbench, WorkbenchError
 from docforge.workbench.server import MAX_BODY, MAX_VIEWS, WorkbenchServer
 from docforge.workspace import load_workspace_audit
 
-MAIN = """# Study {#title}
+MAIN = """<!-- #title -->
+# Study
 
 The signal rises with load.
 
@@ -257,7 +260,7 @@ def test_block_patch_survives_other_edits_and_refuses_ambiguous_changed_or_delet
     source = client.get("source", path="main.md")[1]
     blocks = {item["text"].splitlines()[0]: item for item in source["blocks"]}
     target = blocks["The signal rises with load."]
-    title = blocks["# Study {#title}"]
+    title = blocks["<!-- #title -->"]
     assert title["anchor"] == "#title" and not blocks["Repeated line."]["unique"]
 
     path = root / "main.md"
@@ -278,9 +281,9 @@ def test_block_patch_survives_other_edits_and_refuses_ambiguous_changed_or_delet
     assert _tree(root) == before
 
     path.write_bytes(path.read_bytes().replace(b"# Study", b"# Revised study"))
-    status, answer = client.post("source/patch", {**patch, "anchor": "#title", "block_digest": title["digest"], "text": "# Mine {#title}"})
+    status, answer = client.post("source/patch", {**patch, "anchor": "#title", "block_digest": title["digest"], "text": "<!-- #title -->\n# Mine"})
     assert (status, answer["error"]["code"]) == (409, "anchor.changed")
-    assert answer["error"]["current_text"].startswith("# Revised") and answer["error"]["submitted_text"].startswith("# Mine")
+    assert answer["error"]["current_text"].endswith("# Revised study") and answer["error"]["submitted_text"].endswith("# Mine")
 
 
 def test_edits_cannot_silently_remove_an_anchor_or_binding(client: Client, root: Path) -> None:
@@ -434,8 +437,6 @@ def test_claim_review_binds_the_revision_the_reviewer_saw(client: Client, root: 
 
 
 def test_changes_surface_reports_an_absent_store(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-
     monkeypatch.setitem(sys.modules, "docforge.changes", None)
     assert client.get("changes")[1]["state"] == "unavailable"
 
@@ -540,6 +541,29 @@ def test_edit_compile_and_open_every_output(tmp_path: Path) -> None:
         assert (status, answer["error"]["code"]) == (409, "artifact.tampered")
         server.shutdown()
         thread.join()
+
+
+def test_command_serves_a_private_loopback_address(root: Path) -> None:
+    environment = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    with subprocess.Popen([sys.executable, "-m", "docforge", "workbench", "--root", str(root)], env=environment,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as process:
+        try:
+            address = urlsplit(process.stdout.readline().split()[-1])
+            assert address.hostname == "127.0.0.1" and address.fragment.startswith("token=")
+            connection = http.client.HTTPConnection("127.0.0.1", address.port, timeout=30)
+            connection.request("GET", "/api/overview", headers={"X-Docforge-Token": address.fragment.removeprefix("token=")})
+            assert json.loads(connection.getresponse().read())["root"] == "study"
+            connection.close()
+        finally:
+            process.terminate()
+
+
+def test_documented_service_example_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (Path(__file__).resolve().parents[1] / "docs" / "local-workbench.md").read_text(encoding="utf-8")
+    source = text.split("```python\n", 1)[1].split("```", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    exec(compile(source, "docs/local-workbench.md", "exec", dont_inherit=True), {"__name__": "workbench_docs"})
+    assert (tmp_path / "study" / "dist" / "paper.docx").is_file()
 
 
 def test_views_are_unguessable_and_bounded(client: Client) -> None:

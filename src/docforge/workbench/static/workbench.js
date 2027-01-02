@@ -11,6 +11,9 @@
     history.replaceState(null, "", "/");
   } else token = sessionStorage.getItem("docforge-token") || "";
 
+  // A new private address opened in this tab changes only the fragment.
+  addEventListener("hashchange", () => location.reload());
+
   function el(name, props = {}, ...children) {
     const node = document.createElement(name);
     for (const [key, value] of Object.entries(props)) {

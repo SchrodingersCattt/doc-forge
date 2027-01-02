@@ -19,7 +19,7 @@ from ..contracts import digest_bytes
 from ..publish import publish_file, staging_path
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_MARKDOWN_LABEL = re.compile(r"\{#([A-Za-z][\w:.-]*)[^{}]*\}")
+_MARKDOWN_LABEL = re.compile(r"(?:<!--\s*|\{)#([A-Za-z][\w:.-]*)(?:\s*-->|[^{}\n]*\})")
 _TEX_LABEL = re.compile(r"\\label\s*\{([^{}]+)\}")
 _BINDING = re.compile(r"\{\{df\s+([^\s{}]+)|\\df\w+\s*(?:\[[^\]]*\])?\{([^{}]+)\}")
 
